@@ -35,7 +35,7 @@ dev = [
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 select = [
@@ -55,10 +55,11 @@ ban-relative-imports = "all"
 strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code"]
-files = ["src", "tests"]
+files = ["src", "tests", "benchmarks"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = ["-ra", "-m", "not live", "--disable-socket", "--allow-hosts=127.0.0.1"]
 filterwarnings = ["error"]
 markers = [
@@ -102,3 +103,9 @@ forbidden_modules = [
     "anthropic",
     "openai",
 ]
+
+[[tool.importlinter.contracts]]
+name = "The product does not import the benchmark"
+type = "forbidden"
+source_modules = ["muninn.core", "muninn.flow", "muninn.adapters"]
+forbidden_modules = ["benchmarks"]
