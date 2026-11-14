@@ -5,6 +5,11 @@ requires-python = ">=3.13"
 dependencies = [
     "typer>=0.15",
     "rich>=13",
+    "langgraph>=1.2.22",
+    "langchain-core>=1.8.0",
+    "langgraph-checkpoint-sqlite>=3.1.3",
+    "pyyaml>=6.0.3",
+    "pydantic>=2.14.3",
 ]
 
 [project.scripts]
@@ -22,6 +27,7 @@ dev = [
     "pytest",
     "pytest-socket",
     "hypothesis",
+    "types-pyyaml>=6.0.12.20261113",
 ]
 
 [tool.ruff]
@@ -77,10 +83,19 @@ forbidden_modules = [
     "langchain_community",
     "langchain_anthropic",
     "langchain_openai",
+    "langgraph_sdk",
+    "langsmith",
 ]
 
 [[tool.importlinter.contracts]]
 name = "flow does not import provider SDKs"
 type = "forbidden"
 source_modules = ["muninn.flow"]
-forbidden_modules = ["langchain_anthropic", "langchain_openai", "anthropic", "openai"]
+forbidden_modules = [
+    "langchain",
+    "langchain_community",
+    "langchain_anthropic",
+    "langchain_openai",
+    "anthropic",
+    "openai",
+]
