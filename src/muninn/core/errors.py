@@ -1,3 +1,6 @@
+from datetime import datetime
+
+
 class InvalidIdentifierError(ValueError):
     pass
 
@@ -23,4 +26,18 @@ class ModelUnavailableError(Exception):
 
 
 class RunNotResumableError(Exception):
+    pass
+
+
+class UsageLimitError(Exception):
+    def __init__(self, message: str, resets_at: datetime | None = None) -> None:
+        super().__init__(message)
+        self.resets_at = resets_at
+
+
+class ModelCallError(Exception):
+    pass
+
+
+class LoginError(Exception):
     pass

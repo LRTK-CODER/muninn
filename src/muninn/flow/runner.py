@@ -10,7 +10,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from muninn.core.errors import FlowLoadError, RunNotResumableError
+from muninn.core.errors import FlowLoadError, RunNotResumableError, UsageLimitError
 from muninn.core.flow import AgentNode, Flow
 from muninn.core.models import (
     JsonObject,
@@ -117,6 +117,8 @@ class Engine:
             self._graph(run.id, steps).invoke(graph_input, config, durability="sync")
         except KeyboardInterrupt:
             status, reason = RunStatus.STOPPED, "interrupted"
+        except UsageLimitError as error:
+            status, reason = RunStatus.STOPPED, str(error)
         except Exception as error:  # noqa: BLE001
             status, reason = RunStatus.FAILED, str(error)
         finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
@@ -221,6 +223,9 @@ class Engine:
                 self.store.write_node_result(run_id, node.id, result)
             except KeyboardInterrupt:
                 record(NodeStatus.FAILED, "interrupted")
+                raise
+            except UsageLimitError as error:
+                record(NodeStatus.FAILED, str(error))
                 raise
             except Exception as error:
                 record(NodeStatus.FAILED, str(error))

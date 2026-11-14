@@ -150,6 +150,26 @@ def test_a_failed_node_stops_the_run_and_resume_reruns_only_that_node(env: Env) 
     assert env.store.read_node_result(failed.id, "report") is not None
 
 
+def test_a_usage_limit_stops_the_run_and_resume_continues_from_that_node(env: Env) -> None:
+    env.model.limited.add("AUTH")
+    stopped = env.engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    assert stopped.status is RunStatus.STOPPED
+    assert stopped.stop_reason == "usage limit reached for AUTH"
+    assert node_statuses(env, stopped.id) == {
+        "list": NodeStatus.SUCCEEDED,
+        "auth": NodeStatus.FAILED,
+        "report": NodeStatus.PENDING,
+    }
+
+    env.model.limited.clear()
+    env.model.calls.clear()
+    resumed = env.engine.resume(stopped.id)
+
+    assert resumed.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"AUTH", "REPORT"}
+
+
 def test_a_node_whose_saved_result_no_longer_validates_reruns_with_everything_after_it(
     env: Env,
 ) -> None:

@@ -53,13 +53,11 @@ def start(flow: Path, model: ScriptedChatModel) -> Result:
     )
 
 
-def test_start_fails_clearly_when_no_model_provider_exists(
-    store: LocalRunStore, flow: Path
-) -> None:
+def test_start_tells_a_logged_out_user_to_log_in(store: LocalRunStore, flow: Path) -> None:
     result = runner.invoke(app, ["run", "start", "demo", "--flow", str(flow)])
 
     assert result.exit_code == 1
-    assert "error: no model provider is available yet" in result.output
+    assert "error: not logged in to Codex; run `muninn auth login codex` first" in result.output
     assert store.list_runs() == []
 
 
@@ -120,6 +118,31 @@ def test_a_failed_run_exits_one_and_resume_finishes_it(
     assert all(n.status is NodeStatus.SUCCEEDED for n in store.list_node_runs(run_id))
 
 
+def test_a_usage_limit_stops_the_run_with_exit_130_and_resume_finishes_it(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    model.limited.add("AUTH")
+    stopped = start(flow, model)
+    run_id = run_id_in(stopped)
+
+    assert stopped.exit_code == 130
+    assert f"Run {run_id}: stopped" in stopped.output
+    assert "Stopped because: usage limit reached for AUTH" in stopped.output
+    assert f"Resume with: muninn run resume {run_id}" in stopped.output
+
+    logged_out = runner.invoke(app, ["run", "resume", run_id])
+    assert logged_out.exit_code == 1
+    assert "muninn auth login codex" in logged_out.output
+
+    model.limited.clear()
+    resumed = runner.invoke(
+        app, ["run", "resume", run_id], obj={"model_provider": provider_for(model)}
+    )
+
+    assert resumed.exit_code == 0, resumed.output
+    assert f"Run {run_id}: succeeded" in resumed.output
+
+
 def test_resume_refuses_a_finished_run_and_an_unknown_run(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
@@ -128,14 +151,11 @@ def test_resume_refuses_a_finished_run_and_an_unknown_run(
 
     finished = runner.invoke(app, ["run", "resume", run_id], obj=obj)
     unknown = runner.invoke(app, ["run", "resume", "20260101-000000-abcd"], obj=obj)
-    without_provider = runner.invoke(app, ["run", "resume", run_id])
 
     assert finished.exit_code == 1
     assert "nothing to resume" in finished.output
     assert unknown.exit_code == 1
     assert "does not exist" in unknown.output
-    assert without_provider.exit_code == 1
-    assert "no model provider" in without_provider.output
 
 
 def test_run_list_and_show_read_the_run_record(
