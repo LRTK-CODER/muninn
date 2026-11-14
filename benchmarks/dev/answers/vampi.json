@@ -1,0 +1,341 @@
+{
+  "format_version": 1,
+  "project": "vampi",
+  "service": "vampi",
+  "cell": "connexion",
+  "origin": {
+    "repository": "https://github.com/erev0s/VAmPI",
+    "commit": "f16052dce83f05847133ec98f01c5193a41de7d8",
+    "path": ""
+  },
+  "snapshot": {
+    "kind": "content-sha256",
+    "value": "dd8c81ea8880c84e977d8544fcb95ec2a0608bdf8ac93f96d8cf615d14e67326"
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 35,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/main.py",
+          "line": 14,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/books/v1",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 487,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/books.py",
+          "line": 12,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/books/v1",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 518,
+          "kind": "route"
+        },
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 519,
+          "kind": "auth_check"
+        },
+        {
+          "file": "api_views/books.py",
+          "line": 23,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/books/v1/{book_title}",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 586,
+          "kind": "route"
+        },
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 587,
+          "kind": "auth_check"
+        },
+        {
+          "file": "api_views/books.py",
+          "line": 46,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/createdb",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 17,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/main.py",
+          "line": 6,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": "DB를 지우고 다시 만든다(README는 설치 단계로 적음)",
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/me",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 216,
+          "kind": "route"
+        },
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 217,
+          "kind": "auth_check"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 29,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/users/v1",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 63,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 19,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": "사용자 목록을 돌려준다",
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/users/v1/_debug",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 89,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 24,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": "모든 사용자의 비밀번호·관리자 여부를 돌려준다(README가 취약점으로 적음)",
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/users/v1/login",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 163,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 85,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/users/v1/register",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 121,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 52,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/users/v1/{username}",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 307,
+          "kind": "route"
+        },
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 308,
+          "kind": "auth_check"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 207,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/users/v1/{username}",
+      "status": "no_check_found",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 264,
+          "kind": "route"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 45,
+          "kind": "route"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "명세에 security가 없고(전역 security도 없음) 핸들러도 토큰을 확인하지 않는다",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "PUT",
+      "path": "/users/v1/{username}/email",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 367,
+          "kind": "route"
+        },
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 368,
+          "kind": "auth_check"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 138,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "PUT",
+      "path": "/users/v1/{username}/password",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 427,
+          "kind": "route"
+        },
+        {
+          "file": "openapi_specs/openapi3.yml",
+          "line": 428,
+          "kind": "auth_check"
+        },
+        {
+          "file": "api_views/users.py",
+          "line": 181,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    }
+  ]
+}
