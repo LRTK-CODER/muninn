@@ -1,0 +1,332 @@
+import base64
+import hashlib
+import json
+import socket
+import stat
+import threading
+import urllib.parse
+import urllib.request
+import webbrowser
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
+from langchain_openai import chatgpt_oauth
+from langchain_openai.chat_models import codex as codex_library
+from langchain_openai.chatgpt_oauth import _ChatGPTToken, _FileChatGPTOAuthTokenProvider
+from pydantic import BaseModel
+
+from fake_codex import (
+    REVOKED_PATH,
+    FakeCodex,
+    call_reply,
+    error_reply,
+    fake_codex,
+    id_token,
+    text_reply,
+    usage_limit_reply,
+)
+from muninn.adapters.codex import (
+    CodexProvider,
+    auth_path,
+    codex_account,
+    login_codex,
+    logout_codex,
+)
+from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
+from muninn.core.flow import ModelSpec
+from muninn.core.models import Billing
+
+RESET_EPOCH = 1_900_000_000
+
+
+@pytest.fixture
+def server() -> Iterator[FakeCodex]:
+    with fake_codex() as fake:
+        yield fake
+
+
+def log_in(home: Path, *, expires_in: timedelta = timedelta(hours=1)) -> None:
+    _FileChatGPTOAuthTokenProvider(path=auth_path(home)).save(
+        _ChatGPTToken(
+            access_token="FAKE-ACCESS",
+            refresh_token="FAKE-REFRESH",
+            expires_at=datetime.now(UTC) + expires_in,
+            account_id="acct-fake",
+            plan_type="plus",
+            id_token=id_token(),
+        )
+    )
+
+
+@pytest.fixture
+def provider(muninn_home: Path, server: FakeCodex) -> CodexProvider:
+    log_in(muninn_home)
+    return CodexProvider(muninn_home, http_client=server.client(), token_url=server.token_url)
+
+
+def model_for(provider: CodexProvider) -> Any:
+    return provider.chat_model(ModelSpec.parse("codex:gpt-fake")).model
+
+
+class Finding(BaseModel):
+    title: str
+    severity: str
+
+
+@tool
+def read_file(path: str) -> str:
+    """Read a file."""
+    return path
+
+
+def test_without_a_login_the_provider_says_how_to_log_in(muninn_home: Path) -> None:
+    with pytest.raises(ModelUnavailableError, match="muninn auth login codex"):
+        CodexProvider(muninn_home).chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+
+def test_other_providers_are_not_served(provider: CodexProvider) -> None:
+    with pytest.raises(ModelUnavailableError, match="only codex"):
+        provider.chat_model(ModelSpec.parse("anthropic:claude"))
+
+
+def test_the_chat_model_is_billed_to_the_subscription(provider: CodexProvider) -> None:
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+    assert chat.billing is Billing.SUBSCRIPTION
+
+
+def test_a_call_sends_the_codex_request_and_returns_text_and_usage(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(text_reply("hello"))
+
+    reply = model_for(provider).invoke([SystemMessage("You audit code."), HumanMessage("hi")])
+
+    assert reply.text == "hello"
+    assert reply.usage_metadata is not None
+    assert (reply.usage_metadata["input_tokens"], reply.usage_metadata["output_tokens"]) == (10, 5)
+    [seen] = server.requests
+    assert seen.path.endswith("/responses")
+    assert seen.headers["authorization"] == "Bearer FAKE-ACCESS"
+    assert seen.headers["chatgpt-account-id"] == "acct-fake"
+    assert "originator" in seen.headers
+    body = seen.payload
+    assert body["model"] == "gpt-fake"
+    assert body["instructions"] == "You audit code."
+    assert [item["role"] for item in body["input"]] == ["user"]
+    assert body["stream"] is True
+    assert body["store"] is False
+    assert body["include"] == ["reasoning.encrypted_content"]
+    assert "max_output_tokens" not in body
+    assert "temperature" not in body
+
+
+def test_a_tool_call_round_trips(provider: CodexProvider, server: FakeCodex) -> None:
+    server.replies.extend([call_reply("read_file", {"path": "app.py"}), text_reply("done")])
+    chat = model_for(provider).bind_tools([read_file])
+    question = [SystemMessage("audit"), HumanMessage("look at app.py")]
+
+    asked = chat.invoke(question)
+    answered = chat.invoke(
+        [*question, asked, ToolMessage("print(1)", tool_call_id=asked.tool_calls[0]["id"])]
+    )
+
+    assert asked.tool_calls[0]["name"] == "read_file"
+    assert asked.tool_calls[0]["args"] == {"path": "app.py"}
+    assert answered.text == "done"
+    types = [item.get("type") for item in server.payloads()[-1]["input"]]
+    assert types == ["message", "function_call", "function_call_output"]
+
+
+def test_structured_output_works_through_function_calling(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(call_reply("Finding", {"title": "SQLi", "severity": "high"}))
+    chat = model_for(provider).with_structured_output(
+        Finding, method="function_calling", include_raw=True
+    )
+
+    answer = chat.invoke([SystemMessage("audit"), HumanMessage("report")])
+
+    assert answer["parsed"] == Finding(title="SQLi", severity="high")
+    assert answer["parsing_error"] is None
+    [tool_spec] = server.payloads()[0]["tools"]
+    assert tool_spec["name"] == "Finding"
+
+
+def test_a_usage_limit_becomes_a_core_error_with_its_reset_time_and_is_not_retried(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(usage_limit_reply(RESET_EPOCH))
+
+    with pytest.raises(UsageLimitError, match="usage limit reached") as raised:
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert raised.value.resets_at == datetime.fromtimestamp(RESET_EPOCH, tz=UTC)
+    assert "2030-03-17 17:46 UTC" in str(raised.value)
+    assert len(server.requests) == 1
+
+
+def test_a_usage_limit_without_a_reset_time_still_maps(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(error_reply(429, {"type": "usage_limit_reached", "message": "limit"}))
+
+    with pytest.raises(UsageLimitError, match="reset time unknown") as raised:
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert raised.value.resets_at is None
+
+
+def test_a_server_error_becomes_a_model_call_error_and_is_not_retried(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(error_reply(500, {"message": "boom"}))
+
+    with pytest.raises(ModelCallError, match="status 500: boom"):
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert len(server.requests) == 1
+
+
+def test_other_rate_limits_are_not_usage_limits(provider: CodexProvider, server: FakeCodex) -> None:
+    server.replies.append(error_reply(429, {"type": "rate_limit_exceeded", "message": "slow"}))
+
+    with pytest.raises(ModelCallError, match="status 429: slow"):
+        model_for(provider).invoke([HumanMessage("x")])
+
+
+def test_a_rejected_login_tells_the_user_to_log_in_again(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(error_reply(401, {"message": "expired"}))
+
+    with pytest.raises(ModelCallError, match="muninn auth login codex"):
+        model_for(provider).invoke([HumanMessage("x")])
+
+
+def test_a_revoked_refresh_token_tells_the_user_to_log_in_again(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    log_in(muninn_home, expires_in=timedelta(minutes=1))
+    bad_token_url = f"http://127.0.0.1:{server.port}{REVOKED_PATH}"
+    chat = CodexProvider(muninn_home, server.client(), bad_token_url)
+
+    with pytest.raises(ModelCallError, match="muninn auth login codex"):
+        model_for(chat).invoke([HumanMessage("x")])
+
+
+def test_an_expiring_token_is_refreshed_once_and_the_new_one_is_sent_and_saved(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    log_in(muninn_home, expires_in=timedelta(minutes=1))
+    chat = model_for(CodexProvider(muninn_home, server.client(), server.token_url))
+    server.replies.extend([text_reply("one"), text_reply("two")])
+
+    chat.invoke([HumanMessage("x")])
+    chat.invoke([HumanMessage("y")])
+
+    assert server.token_requests == [
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "FAKE-REFRESH",
+            "client_id": chatgpt_oauth.CHATGPT_CLIENT_ID,
+        }
+    ]
+    assert [seen.headers["authorization"] for seen in server.requests] == [
+        "Bearer FAKE-ACCESS-1"
+    ] * 2
+    saved = json.loads(auth_path(muninn_home).read_text())
+    assert saved["refresh_token"] == "FAKE-REFRESH-1"
+    assert stat.S_IMODE(auth_path(muninn_home).stat().st_mode) == 0o600
+
+
+def test_building_the_model_does_not_leak_the_library_warning(
+    provider: CodexProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_library, "_experimental_warning_emitted", False)
+
+    model_for(provider)
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_login_runs_the_pkce_flow_and_saves_a_private_token(
+    muninn_home: Path,
+    server: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(chatgpt_oauth, "CHATGPT_TOKEN_URL", server.token_url)
+    opened: list[dict[str, str]] = []
+
+    def browser(url: str) -> bool:
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        opened.append(query)
+        callback = f"{query['redirect_uri']}?code=FAKE-CODE&state={query['state']}"
+        loopback = callback.replace("localhost", "127.0.0.1")
+        threading.Timer(0.2, lambda: urllib.request.urlopen(loopback, timeout=5).read()).start()  # noqa: S310
+        return True
+
+    monkeypatch.setattr(webbrowser, "open", browser)
+
+    account = login_codex(muninn_home, port=free_port(), timeout=20)
+
+    [query] = opened
+    assert query["code_challenge_method"] == "S256"
+    assert query["redirect_uri"].startswith("http://localhost:")
+    [exchange] = server.token_requests
+    assert exchange["grant_type"] == "authorization_code"
+    assert exchange["code"] == "FAKE-CODE"
+    digest = hashlib.sha256(exchange["code_verifier"].encode()).digest()
+    assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == query["code_challenge"]
+    assert (account.email, account.plan_type, account.account_id) == (
+        "dev@example.test",
+        "plus",
+        "acct-fake",
+    )
+    assert stat.S_IMODE(auth_path(muninn_home).stat().st_mode) == 0o600
+    assert "https://auth.openai.com/oauth/authorize?" in capsys.readouterr().out
+
+
+def test_login_reports_a_busy_port_as_a_login_error(muninn_home: Path) -> None:
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = int(busy.getsockname()[1])
+
+        with pytest.raises(LoginError, match="Could not bind"):
+            login_codex(muninn_home, open_browser=False, port=port, timeout=1)
+
+
+def test_the_account_is_read_without_refreshing_and_logout_deletes_the_token(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    assert codex_account(muninn_home) is None
+    assert logout_codex(muninn_home) is False
+    log_in(muninn_home, expires_in=timedelta(seconds=1))
+
+    account = codex_account(muninn_home)
+
+    assert account is not None
+    assert (account.email, account.plan_type) == ("dev@example.test", "plus")
+    assert server.token_requests == []
+    assert logout_codex(muninn_home) is True
+    assert not auth_path(muninn_home).exists()
+
+
+def test_a_corrupt_token_file_is_reported_not_treated_as_logged_out(muninn_home: Path) -> None:
+    auth_path(muninn_home).parent.mkdir(parents=True)
+    auth_path(muninn_home).write_text("{not json")
+
+    with pytest.raises(LoginError, match="not valid JSON"):
+        codex_account(muninn_home)

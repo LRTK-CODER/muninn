@@ -1,0 +1,156 @@
+import warnings
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import openai
+from langchain_core.outputs import ChatGenerationChunk
+from langchain_openai import chatgpt_oauth
+from langchain_openai.chat_models.codex import _ChatOpenAICodex
+from langchain_openai.chatgpt_oauth import (
+    _ChatGPTOAuthRefreshError,
+    _FileChatGPTOAuthTokenProvider,
+)
+
+from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
+from muninn.core.flow import ModelSpec
+from muninn.core.models import Billing
+from muninn.flow.ports import ChatModel
+
+CALLBACK_PORT = chatgpt_oauth.DEFAULT_REDIRECT_PORT
+LOGIN_COMMAND = "muninn auth login codex"
+USAGE_LIMIT = "usage_limit_reached"
+
+
+def auth_path(home: Path) -> Path:
+    return home / "auth" / "codex.json"
+
+
+class CodexChatModel(_ChatOpenAICodex):
+    """The library's Codex chat model with provider errors mapped to core errors.
+
+    The Codex backend only accepts streaming requests, so every call goes through
+    `_stream` or `_astream`.
+    """
+
+    def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
+        try:
+            yield from super()._stream(*args, **kwargs)
+        except (openai.APIError, httpx.HTTPError, _ChatGPTOAuthRefreshError) as error:
+            raise _translate(error) from error
+
+    async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+        try:
+            async for chunk in super()._astream(*args, **kwargs):
+                yield chunk
+        except (openai.APIError, httpx.HTTPError, _ChatGPTOAuthRefreshError) as error:
+            raise _translate(error) from error
+
+
+def _translate(error: Exception) -> Exception:
+    if isinstance(error, _ChatGPTOAuthRefreshError):
+        return ModelCallError(f"the Codex login could not be refreshed; run `{LOGIN_COMMAND}`")
+    if isinstance(error, openai.APIStatusError):
+        body = error.body if isinstance(error.body, dict) else {}
+        message = str(body.get("message") or error)
+        if error.status_code == 429 and body.get("type") == USAGE_LIMIT:
+            return _usage_limit(body)
+        if error.status_code == 401:
+            return ModelCallError(f"Codex rejected the login ({message}); run `{LOGIN_COMMAND}`")
+        return ModelCallError(f"Codex returned status {error.status_code}: {message}")
+    return ModelCallError(f"Codex call failed: {error}")
+
+
+def _usage_limit(body: dict[str, Any]) -> UsageLimitError:
+    resets_at = _resets_at(body)
+    when = f"resets at {resets_at:%Y-%m-%d %H:%M} UTC" if resets_at else "reset time unknown"
+    return UsageLimitError(f"ChatGPT usage limit reached; {when}", resets_at)
+
+
+def _resets_at(body: dict[str, Any]) -> datetime | None:
+    at, after = body.get("resets_at"), body.get("resets_in_seconds")
+    if isinstance(at, int | float):
+        return datetime.fromtimestamp(at, tz=UTC)
+    if isinstance(after, int | float):
+        return datetime.now(UTC) + timedelta(seconds=after)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CodexProvider:
+    home: Path
+    http_client: httpx.Client | None = None
+    token_url: str = chatgpt_oauth.CHATGPT_TOKEN_URL
+
+    def chat_model(self, spec: ModelSpec) -> ChatModel:
+        if spec.provider != "codex":
+            raise ModelUnavailableError(
+                f"{spec} is not available: only codex:<model> can run for now"
+            )
+        path = auth_path(self.home)
+        if not path.exists():
+            raise ModelUnavailableError(f"not logged in to Codex; run `{LOGIN_COMMAND}` first")
+        tokens = _FileChatGPTOAuthTokenProvider(path=path, token_url=self.token_url)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="`_ChatOpenAICodex` is experimental")
+            model = CodexChatModel(
+                model=spec.name,
+                token_provider=tokens,
+                http_client=self.http_client,
+                max_retries=0,
+                include=["reasoning.encrypted_content"],
+            )
+        return ChatModel(model=model, billing=Billing.SUBSCRIPTION)
+
+
+@dataclass(frozen=True, slots=True)
+class CodexAccount:
+    email: str | None
+    plan_type: str | None
+    account_id: str | None
+    expires_at: datetime
+
+
+def login_codex(
+    home: Path, *, open_browser: bool = True, port: int = CALLBACK_PORT, timeout: float = 300.0
+) -> CodexAccount:
+    try:
+        chatgpt_oauth.login_chatgpt(
+            store_path=auth_path(home), port=port, open_browser=open_browser, timeout=timeout
+        )
+    except (RuntimeError, TimeoutError, httpx.HTTPError) as error:
+        raise LoginError(f"Codex login failed: {error}") from error
+    account = codex_account(home)
+    if account is None:
+        raise LoginError("Codex login finished but no token was saved")
+    return account
+
+
+def codex_account(home: Path) -> CodexAccount | None:
+    """Read the stored login without refreshing it, or return None when logged out."""
+    path = auth_path(home)
+    try:
+        token = _FileChatGPTOAuthTokenProvider(path=path)._read_from_disk()
+    except RuntimeError as error:
+        raise LoginError(f"{error} Or run `muninn auth logout` and log in again.") from error
+    if token is None:
+        return None
+    claims = chatgpt_oauth.decode_jwt_claims(token.id_token or "")
+    email = claims.get("email")
+    return CodexAccount(
+        email=email if isinstance(email, str) else None,
+        plan_type=token.plan_type,
+        account_id=token.account_id,
+        expires_at=token.expires_at,
+    )
+
+
+def logout_codex(home: Path) -> bool:
+    path = auth_path(home)
+    if not path.exists():
+        return False
+    path.unlink()
+    return True
