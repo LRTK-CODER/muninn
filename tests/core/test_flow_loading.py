@@ -4,7 +4,7 @@ from typing import ClassVar
 import pytest
 
 from muninn.core.errors import FlowLoadError
-from muninn.core.flow import load_flow
+from muninn.core.flow import BUNDLED_FLOWS, bundled_flow_names, load_flow, resolve_flow
 from muninn.core.results import RESULT_SCHEMAS, NodeResult
 
 
@@ -114,3 +114,36 @@ def test_a_flow_needs_at_least_one_node(tmp_path: Path) -> None:
 
     with pytest.raises(FlowLoadError, match="nodes: List should have at least 1 item"):
         load_flow(path, SCHEMAS)
+
+
+def test_the_bundled_auth_flow_loads_with_the_default_registry() -> None:
+    flow = load_flow(resolve_flow("auth"))
+
+    assert flow.name == "auth"
+    assert [(node.id, node.output) for node in flow.nodes] == [
+        ("endpoints", "endpoints"),
+        ("auth", "endpoint-auth"),
+        ("report", "report"),
+    ]
+    assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-5.6-sol"
+    assert all(node.prompt.strip() for node in flow.nodes)
+
+
+def test_every_bundled_flow_loads() -> None:
+    for name in bundled_flow_names():
+        load_flow(BUNDLED_FLOWS / name / "flow.yaml")
+
+
+def test_a_file_path_wins_over_a_bundled_name(
+    flow_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(flow_file.parent)
+    (flow_file.parent / "auth").write_text("name: mine\n", encoding="utf-8")
+
+    assert resolve_flow("auth") == (flow_file.parent / "auth").resolve()
+    assert resolve_flow(str(flow_file)) == flow_file.resolve()
+
+
+def test_an_unknown_flow_reference_lists_the_bundled_names(tmp_path: Path) -> None:
+    with pytest.raises(FlowLoadError, match="not a flow file or a bundled flow; bundled: auth"):
+        resolve_flow(str(tmp_path / "none.yaml"))

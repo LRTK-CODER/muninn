@@ -34,6 +34,23 @@ class Evidence(BaseModel):
     line: int = Field(ge=1)
 
 
+class ListedEndpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str
+    path: str
+    evidence: list[Evidence]
+
+
+class Endpoints(NodeResult):
+    """The HTTP endpoints of the project, found before anyone judges their access."""
+
+    name: ClassVar[str] = "endpoints"
+    version: ClassVar[int] = 1
+
+    endpoints: list[ListedEndpoint]
+
+
 class AuthenticatedEndpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -54,4 +71,15 @@ class EndpointAuth(NodeResult):
     endpoints: list[AuthenticatedEndpoint]
 
 
-RESULT_SCHEMAS: dict[str, type[NodeResult]] = {EndpointAuth.name: EndpointAuth}
+class Report(NodeResult):
+    """A short written summary of the earlier results, for a person to read."""
+
+    name: ClassVar[str] = "report"
+    version: ClassVar[int] = 1
+
+    text: str
+
+
+RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
+    schema.name: schema for schema in (Endpoints, EndpointAuth, Report)
+}

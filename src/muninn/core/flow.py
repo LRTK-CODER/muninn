@@ -11,6 +11,8 @@ from muninn.core.results import RESULT_SCHEMAS, NodeResult
 PROVIDERS = ("anthropic", "openai", "codex")
 TOOL_NAMES = ("list_files", "read_file", "grep")
 
+BUNDLED_FLOWS = Path(__file__).resolve().parents[1] / "flows"
+
 _NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 
 
@@ -74,6 +76,23 @@ class Flow(BaseModel):
 
     def model_for(self, node: AgentNode) -> ModelSpec:
         return ModelSpec.parse(node.model or self.model)
+
+
+def bundled_flow_names() -> list[str]:
+    return sorted(
+        entry.name for entry in BUNDLED_FLOWS.glob("*") if (entry / "flow.yaml").is_file()
+    )
+
+
+def resolve_flow(reference: str) -> Path:
+    """Turn a --flow value into a flow file. A file path wins over a bundled name."""
+    path = Path(reference)
+    if path.is_file():
+        return path.resolve()
+    if reference in bundled_flow_names():
+        return BUNDLED_FLOWS / reference / "flow.yaml"
+    names = ", ".join(bundled_flow_names()) or "none"
+    raise FlowLoadError(f"{reference!r} is not a flow file or a bundled flow; bundled: {names}")
 
 
 def load_flow(path: Path, schemas: dict[str, type[NodeResult]] | None = None) -> Flow:
