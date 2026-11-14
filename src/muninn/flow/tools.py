@@ -1,0 +1,136 @@
+import functools
+import re
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from langchain_core.tools import BaseTool, StructuredTool
+
+MAX_LIST_ENTRIES = 500
+MAX_READ_LINES = 2000
+MAX_READ_CHARS = 100_000
+MAX_GREP_MATCHES = 200
+
+
+class SandboxError(Exception):
+    pass
+
+
+class SourceSandbox:
+    """Read-only file access confined to one directory tree."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root.resolve()
+
+    def list_files(self, path: str = ".") -> str:
+        directory = self._resolve(path)
+        if not directory.is_dir():
+            raise SandboxError(f"{path!r} is not a directory")
+        entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+        lines = [
+            entry.name + "/" if entry.is_dir() else entry.name
+            for entry in entries[:MAX_LIST_ENTRIES]
+        ]
+        if len(entries) > MAX_LIST_ENTRIES:
+            lines.append(f"... {len(entries) - MAX_LIST_ENTRIES} more entries")
+        return "\n".join(lines) or "(empty directory)"
+
+    def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
+        file = self._resolve(path)
+        if not file.is_file():
+            raise SandboxError(f"{path!r} is not a file")
+        if start_line < 1 or (end_line is not None and end_line < start_line):
+            raise SandboxError("line range must satisfy 1 <= start_line <= end_line")
+        lines = _read_lines(file)
+        if lines is None:
+            raise SandboxError(f"{path!r} is not a UTF-8 text file")
+        last = min(end_line or len(lines), start_line + MAX_READ_LINES - 1, len(lines))
+        out: list[str] = []
+        size = 0
+        for number in range(start_line, last + 1):
+            line = f"{number}: {lines[number - 1]}"
+            size += len(line) + 1
+            if size > MAX_READ_CHARS:
+                out.append(f"... output cut at line {number - 1}; read the next range")
+                break
+            out.append(line)
+        header = f"{path} ({len(lines)} lines)"
+        return "\n".join([header, *out]) if out else f"{header}\n(no lines in range)"
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        try:
+            expression = re.compile(pattern)
+        except re.error as error:
+            raise SandboxError(f"invalid regular expression: {error}") from error
+        start = self._resolve(path)
+        files = [start] if start.is_file() else sorted(self._walk(start))
+        matches: list[str] = []
+        for file in files:
+            lines = _read_lines(file)
+            if lines is None:
+                continue
+            for number, line in enumerate(lines, start=1):
+                if expression.search(line):
+                    matches.append(f"{file.relative_to(self._root).as_posix()}:{number}:{line}")
+                    if len(matches) >= MAX_GREP_MATCHES:
+                        matches.append(f"... stopped after {MAX_GREP_MATCHES} matches")
+                        return "\n".join(matches)
+        return "\n".join(matches) or "(no matches)"
+
+    def _resolve(self, path: str) -> Path:
+        candidate = (self._root / path).resolve()
+        if not candidate.is_relative_to(self._root):
+            raise SandboxError(f"{path!r} is outside the project source")
+        if not candidate.exists():
+            raise SandboxError(f"{path!r} does not exist")
+        return candidate
+
+    def _walk(self, directory: Path) -> list[Path]:
+        found: list[Path] = []
+        for entry in directory.rglob("*"):
+            resolved = entry.resolve()
+            if resolved.is_file() and resolved.is_relative_to(self._root):
+                found.append(entry)
+        return found
+
+
+def _read_lines(file: Path) -> list[str] | None:
+    try:
+        return file.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None
+
+
+def _reporting_errors(function: Callable[..., str]) -> Callable[..., str]:
+    @functools.wraps(function)
+    def wrapper(*args: object, **kwargs: object) -> str:
+        try:
+            return function(*args, **kwargs)
+        except SandboxError as error:
+            return f"error: {error}"
+
+    return wrapper
+
+
+def build_tools(sandbox: SourceSandbox, names: Sequence[str]) -> list[BaseTool]:
+    available: dict[str, tuple[Callable[..., str], str]] = {
+        "list_files": (
+            sandbox.list_files,
+            "List the entries of a directory in the project source.",
+        ),
+        "read_file": (
+            sandbox.read_file,
+            "Read a file in the project source, with 1-based line numbers. "
+            "Use start_line and end_line to read a range.",
+        ),
+        "grep": (
+            sandbox.grep,
+            "Search the project source with a Python regular expression. "
+            "Returns path:line:text for each match.",
+        ),
+    }
+    return [
+        StructuredTool.from_function(
+            func=_reporting_errors(function), name=name, description=description
+        )
+        for name, (function, description) in ((n, available[n]) for n in names)
+    ]
