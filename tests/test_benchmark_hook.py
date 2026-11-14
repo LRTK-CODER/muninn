@@ -12,18 +12,22 @@ HOOK = REPOSITORY / ".claude" / "hooks" / "block_benchmark_data.py"
 BLOCKED = 2
 
 
-def run_hook(
-    tool: str, arguments: dict[str, Any], *, allow: bool = False, cwd: Path = REPOSITORY
-) -> subprocess.CompletedProcess[str]:
+def hook_environment(*, allow: bool = False) -> dict[str, str]:
     environment = {**os.environ, "CLAUDE_PROJECT_DIR": str(REPOSITORY)}
     environment.pop("MUNINN_BENCHMARK_DATA", None)
     if allow:
         environment["MUNINN_BENCHMARK_DATA"] = "allow"
+    return environment
+
+
+def run_hook(
+    tool: str, arguments: dict[str, Any], *, allow: bool = False, cwd: Path = REPOSITORY
+) -> subprocess.CompletedProcess[str]:
     call = {"tool_name": tool, "tool_input": arguments, "cwd": str(cwd)}
     return subprocess.run(  # noqa: S603
         [sys.executable, str(HOOK)],
         input=json.dumps(call),
-        env=environment,
+        env=hook_environment(allow=allow),
         capture_output=True,
         text=True,
         check=False,
@@ -224,6 +228,7 @@ def test_the_hook_also_runs_on_the_older_system_python() -> None:
     result = subprocess.run(  # noqa: S603
         ["/usr/bin/python3", str(HOOK)],
         input=json.dumps(call),
+        env=hook_environment(),
         capture_output=True,
         text=True,
         check=False,
@@ -260,7 +265,12 @@ def test_other_tools_are_not_judged() -> None:
 
 def test_unreadable_input_does_not_block_and_says_so() -> None:
     result = subprocess.run(  # noqa: S603
-        [sys.executable, str(HOOK)], input="not json", capture_output=True, text=True, check=False
+        [sys.executable, str(HOOK)],
+        input="not json",
+        env=hook_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
     assert result.returncode == 1
