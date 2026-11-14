@@ -1,0 +1,38 @@
+name: Research
+description: A decision that needs investigation and evidence
+labels: ["research"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Post findings and evidence as comments on this issue.
+        When a decision is made, add `docs/decisions/NNNN-short-title.md` and link it here before closing.
+        Add one `area:*` label after you submit.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: The decision to make, as one question.
+    validations:
+      required: true
+  - type: textarea
+    id: blocks
+    attributes:
+      label: What this blocks
+      description: The work that waits on this decision.
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: Known options so far. More can be added in comments.
+    validations:
+      required: false
+  - type: textarea
+    id: criteria
+    attributes:
+      label: How to decide
+      description: The criteria or evidence that will settle it.
+    validations:
+      required: true

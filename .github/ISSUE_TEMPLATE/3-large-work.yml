@@ -1,0 +1,37 @@
+name: Large work
+description: Work that spans several pull requests
+labels: ["feature"]
+body:
+  - type: markdown
+    attributes:
+      value: Add one or more `area:*` labels after you submit.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What exists when this is done, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What it covers and what it deliberately leaves out.
+    validations:
+      required: true
+  - type: textarea
+    id: prs
+    attributes:
+      label: Planned pull requests
+      description: One line per PR, in order.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A check anyone can run to confirm it is finished.
+    validations:
+      required: true

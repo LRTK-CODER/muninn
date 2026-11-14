@@ -1,0 +1,38 @@
+name: Bug
+description: Something does not work as intended
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Add one `area:*` label after you submit.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What went wrong, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, flow, and target repository.
+      placeholder: |
+        1. muninn scan ./vampi --flow default
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Run record or logs
+      description: Run id, node, and the relevant output.
+      render: shell
+    validations:
+      required: false

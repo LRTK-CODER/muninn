@@ -1,0 +1,17 @@
+{
+  "enabledPlugins": {
+    "pstack@cursor-plugins": true,
+    "superpowers@claude-plugins-official": false
+  },
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Bash(cat .env*)",
+      "Bash(head .env*)",
+      "Bash(tail .env*)",
+      "Bash(less .env*)",
+      "Bash(more .env*)"
+    ]
+  }
+}

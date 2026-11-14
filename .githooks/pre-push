@@ -1,0 +1,9 @@
+#!/bin/sh
+zero=0000000000000000000000000000000000000000
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "$remote_sha" != "$zero" ]; then
+    echo "pre-push: do not push to main. Open a PR and squash-merge it on GitHub." >&2
+    exit 1
+  fi
+done
+exit 0
