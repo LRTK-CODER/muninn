@@ -7,7 +7,8 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 ## 현재 상태
 
 - 첫 마일스톤을 달성했다(2026-11-15). 에이전트만 쓰는 `auth` Flow가 VAmPI를 처음부터 끝까지 스캔하고, `muninn bench run`이 점수를 낸다. 첫 점수는 재현율 8/8, 정밀도 8/8이다.
-- 이 점수는 그대로 믿기 어렵다. VAmPI는 유명한 연습용 앱이라 모델이 답을 기억했을 수 있고, 벤치마크 앱이 하나뿐이다.
+- 벤치마크 앱에 crAPI를 더했다(2026-11-15). 첫 crAPI 점수는 재현율 14/14, 정밀도 14/14이고, 빠지거나 더한 엔드포인트가 없다. 실행 비용은 API 정가로 $1.49다.
+- 이 점수도 그대로 믿기 어렵다. VAmPI와 crAPI는 둘 다 유명한 연습용 앱이라 모델이 답을 기억했을 수 있다. 모델이 모를 앱(holdout)이 아직 없다.
 - 아직 없는 것: 웹 화면, 도구 노드 실행(Docker).
 - 가장 최근 인수인계서: `docs/handoff/`(로컬 전용). 세션을 시작하면 먼저 읽는다.
 - 모든 PR이 같은 검사를 통과해야 한다: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy --strict`, `uv run lint-imports`, `uv run pytest`.
@@ -26,7 +27,7 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 - `secrets.md`: API 키와 토큰 다루기
 - `handoff.md`: 인수인계서를 언제, 어디에, 어떤 양식으로 쓰고 읽는지
 
-벤치마크 정답(`benchmarks/dev`, `benchmarks/holdout`)은 개발 에이전트가 읽을 수 없다. `Read` 금지 설정과 `.claude/hooks/block_benchmark_data.py` 훅이 막는다. 정답을 옮기는 사람이나 비개발 에이전트는 세션을 `MUNINN_BENCHMARK_DATA=allow`로 시작한다. 정답 형식은 `tests/data/benchmark/FORMAT.md`에 있다.
+벤치마크 정답(`benchmarks/dev`, `benchmarks/holdout`)은 개발 에이전트가 읽을 수 없다. `Read` 금지 설정과 `.claude/hooks/block_benchmark_data.py` 훅이 막는다. 정답을 옮기는 사람이나 비개발 에이전트는 세션을 `MUNINN_BENCHMARK_DATA=allow`로 시작한다. 개발 세션은 정답 이전을 사람에게 넘기지 않고 비개발 에이전트에게 맡긴다. 별도 worktree에서 `MUNINN_BENCHMARK_DATA=allow claude -p`로 띄우고, 보고에는 파일 이름, 개수, 해시, 커밋만 담게 한다. 정답 내용은 보고하지 않는다. PR과 머지는 개발 세션이 한다. 정답 형식은 `tests/data/benchmark/FORMAT.md`에 있다.
 
 ## 처음 받았을 때
 
