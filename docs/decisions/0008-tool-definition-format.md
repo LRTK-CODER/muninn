@@ -26,7 +26,7 @@ output: stdout-json
 | `output` | `stdout-json`: stdout is one JSON value. It is the only value for now. |
 
 - muninn looks for `~/.muninn/tools/<name>.yaml`, then for a bundled tool. If both exist, loading fails.
-- The runner code adds the fixed Docker options: a read-only source mount at `/src`, `--network none` unless `network` is `true`, `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--user` with the host UID and GID, `--pull never`, and `--rm`. A tool definition cannot change them.
+- The runner code adds the fixed Docker options: a read-only source mount at `/src`, `--network none` unless `network` is `true`, `--read-only` with a writable `--tmpfs /tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--user` with the host UID and GID, `--pull never`, and `--rm`. A tool definition cannot change them.
 - A nonzero exit code fails the node. The run record keeps the argv, the image, the image ID, the exit code, the duration, and stderr (0006).
 
 Not covered here: the first milestone runs no tool nodes, so the runner waits until a flow needs one. Output files, conversion to a muninn result schema, a per-tool timeout, a run-time choice between Docker and local, and use as an agent tool can each come later as a new optional key.
