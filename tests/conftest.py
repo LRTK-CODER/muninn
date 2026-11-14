@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 API_KEY_VARIABLES = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -27,3 +29,10 @@ def _without_api_keys(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
         return
     for name in API_KEY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def muninn_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "muninn-home"
+    monkeypatch.setenv("MUNINN_HOME", str(home))
+    return home

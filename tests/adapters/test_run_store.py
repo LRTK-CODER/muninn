@@ -1,0 +1,225 @@
+import json
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from muninn.adapters.paths import muninn_home
+from muninn.adapters.run_store import LocalRunStore
+from muninn.core.errors import (
+    InvalidIdentifierError,
+    ProjectExistsError,
+    ProjectNotFoundError,
+    RunNotFoundError,
+)
+from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus
+
+T0 = datetime(2026, 11, 14, 15, 30, 12, tzinfo=UTC)
+T1 = datetime(2026, 11, 14, 15, 31, 0, tzinfo=UTC)
+RUN_ID = "20261114-153012-7f3a"
+
+
+@pytest.fixture
+def store(muninn_home: Path) -> LocalRunStore:
+    return LocalRunStore(muninn_home)
+
+
+def project(name: str = "demo") -> Project:
+    return Project(name=name, source="/src", source_snapshot="content-sha256:ab", created_at=T0)
+
+
+def run(status: RunStatus = RunStatus.RUNNING, **fields: object) -> Run:
+    base: dict[str, object] = {
+        "id": RUN_ID,
+        "project": "demo",
+        "flow_name": "simple",
+        "flow_sha256": "f" * 64,
+        "source_snapshot": "content-sha256:ab",
+        "status": status,
+        "started_at": T0,
+    }
+    return Run(**{**base, **fields})  # type: ignore[arg-type]
+
+
+def node(node_id: str, position: int, **fields: object) -> NodeRun:
+    base: dict[str, object] = {
+        "run_id": RUN_ID,
+        "node_id": node_id,
+        "position": position,
+        "kind": "agent",
+        "status": NodeStatus.PENDING,
+    }
+    return NodeRun(**{**base, **fields})  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def started(store: LocalRunStore) -> LocalRunStore:
+    store.add_project(project())
+    store.save_run(run())
+    return store
+
+
+def test_muninn_home_defaults_to_dot_muninn_and_honors_the_variable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("MUNINN_HOME", str(tmp_path / "x"))
+    assert muninn_home() == tmp_path / "x"
+
+    monkeypatch.delenv("MUNINN_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert muninn_home() == tmp_path / ".muninn"
+
+
+def test_projects_round_trip_sorted_by_name(store: LocalRunStore) -> None:
+    store.add_project(project("zeta"))
+    store.add_project(project("alpha"))
+
+    assert [p.name for p in store.list_projects()] == ["alpha", "zeta"]
+    assert store.get_project("alpha") == project("alpha")
+
+
+def test_adding_a_project_twice_fails(store: LocalRunStore) -> None:
+    store.add_project(project())
+
+    with pytest.raises(ProjectExistsError):
+        store.add_project(project())
+
+
+def test_unknown_project_and_run_raise_not_found(store: LocalRunStore) -> None:
+    with pytest.raises(ProjectNotFoundError):
+        store.get_project("nope")
+    with pytest.raises(RunNotFoundError):
+        store.get_run(RUN_ID)
+
+
+def test_a_run_needs_an_existing_project(store: LocalRunStore) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save_run(run())
+
+
+def test_saving_a_run_again_updates_status_and_end_time(started: LocalRunStore) -> None:
+    started.save_run(run(RunStatus.FAILED, stop_reason="budget", ended_at=T1))
+
+    saved = started.get_run(RUN_ID)
+    assert (saved.status, saved.stop_reason, saved.ended_at) == (RunStatus.FAILED, "budget", T1)
+    assert saved.started_at == T0
+    assert started.list_runs("demo") == [saved]
+    assert started.list_runs("other") == []
+
+
+def test_node_runs_keep_tokens_cost_and_timing_and_list_in_flow_order(
+    started: LocalRunStore,
+) -> None:
+    started.save_node_run(node("report", 1))
+    started.save_node_run(
+        node(
+            "endpoints",
+            0,
+            status=NodeStatus.SUCCEEDED,
+            started_at=T0,
+            ended_at=T1,
+            model="gpt-5",
+            billing=Billing.SUBSCRIPTION,
+            input_tokens=1200,
+            output_tokens=80,
+            cost_usd=0.0123,
+            tool_calls=3,
+        )
+    )
+
+    first, second = started.list_node_runs(RUN_ID)
+    assert (first.node_id, second.node_id) == ("endpoints", "report")
+    assert (first.input_tokens, first.output_tokens, first.cost_usd) == (1200, 80, 0.0123)
+    assert (first.billing, first.started_at, first.ended_at) == (Billing.SUBSCRIPTION, T0, T1)
+    assert second.billing is None
+
+
+def test_saving_a_node_run_again_replaces_it(started: LocalRunStore) -> None:
+    started.save_node_run(node("auth", 0, status=NodeStatus.RUNNING))
+    started.save_node_run(node("auth", 0, status=NodeStatus.FAILED, error="boom"))
+
+    [saved] = started.list_node_runs(RUN_ID)
+    assert (saved.status, saved.error) == (NodeStatus.FAILED, "boom")
+
+
+def test_node_result_is_written_as_json_without_leftover_temp_files(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    result = {"schema": "endpoint-auth/1", "endpoints": []}
+
+    assert started.read_node_result(RUN_ID, "auth") is None
+    started.write_node_result(RUN_ID, "auth", result)
+
+    folder = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "auth"
+    assert json.loads((folder / "result.json").read_text()) == result
+    assert [p.name for p in folder.iterdir()] == ["result.json"]
+    assert started.read_node_result(RUN_ID, "auth") == result
+
+
+def test_rewriting_a_node_result_replaces_it(started: LocalRunStore) -> None:
+    started.write_node_result(RUN_ID, "auth", {"schema": "a/1", "n": 1})
+    started.write_node_result(RUN_ID, "auth", {"schema": "a/1", "n": 2})
+
+    assert started.read_node_result(RUN_ID, "auth") == {"schema": "a/1", "n": 2}
+
+
+def test_messages_append_one_per_line_and_read_back_in_order(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.append_message(RUN_ID, "auth", {"role": "muninn", "content": "context"})
+    started.append_message(RUN_ID, "auth", {"role": "assistant", "content": "한글"})
+
+    assert [m["role"] for m in started.read_messages(RUN_ID, "auth")] == ["muninn", "assistant"]
+    path = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "auth"
+    assert len((path / "conversation.jsonl").read_text().splitlines()) == 2
+
+
+def test_reading_messages_skips_a_partial_last_line(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.append_message(RUN_ID, "auth", {"role": "muninn", "content": "ok"})
+    path = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "auth"
+    with (path / "conversation.jsonl").open("a") as handle:
+        handle.write('{"role": "assist')
+
+    assert started.read_messages(RUN_ID, "auth") == [{"role": "muninn", "content": "ok"}]
+
+
+def test_appending_after_an_interrupted_write_keeps_the_log_readable(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.append_message(RUN_ID, "auth", {"role": "muninn", "content": "ok"})
+    path = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "auth"
+    with (path / "conversation.jsonl").open("a") as handle:
+        handle.write('{"role": "assist')
+
+    started.append_message(RUN_ID, "auth", {"role": "assistant", "content": "again"})
+
+    assert [m["content"] for m in started.read_messages(RUN_ID, "auth")] == ["ok", "again"]
+
+
+def test_reading_a_node_without_files_creates_nothing(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    assert started.read_messages(RUN_ID, "auth") == []
+    assert not (muninn_home / "projects" / "demo" / "runs").exists()
+
+
+def test_node_files_reject_unsafe_ids_and_unknown_runs(started: LocalRunStore) -> None:
+    with pytest.raises(InvalidIdentifierError):
+        started.write_node_result(RUN_ID, "../../escape", {})
+    with pytest.raises(RunNotFoundError):
+        started.write_node_result("20200101-000000-0000", "auth", {})
+
+
+def test_database_holds_only_muninn_tables_so_langgraph_can_share_the_file(
+    store: LocalRunStore, muninn_home: Path
+) -> None:
+    conn = sqlite3.connect(muninn_home / "muninn.db")
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        conn.close()
+
+    assert tables == {"projects", "runs", "node_runs"}

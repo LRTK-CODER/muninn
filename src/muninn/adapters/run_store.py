@@ -1,0 +1,248 @@
+import json
+import sqlite3
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from muninn.core.errors import ProjectExistsError, ProjectNotFoundError, RunNotFoundError
+from muninn.core.models import (
+    Billing,
+    JsonObject,
+    NodeRun,
+    NodeStatus,
+    Project,
+    Run,
+    RunStatus,
+    validate_identifier,
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    name TEXT PRIMARY KEY, source TEXT NOT NULL, source_snapshot TEXT NOT NULL,
+    created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name),
+    flow_name TEXT NOT NULL, flow_sha256 TEXT NOT NULL, source_snapshot TEXT NOT NULL,
+    note TEXT, status TEXT NOT NULL, stop_reason TEXT, started_at TEXT NOT NULL, ended_at TEXT);
+CREATE TABLE IF NOT EXISTS node_runs (
+    run_id TEXT NOT NULL REFERENCES runs(id), node_id TEXT NOT NULL, position INTEGER NOT NULL,
+    kind TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+    model TEXT, billing TEXT, input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0, error TEXT,
+    PRIMARY KEY (run_id, node_id));
+"""
+
+
+def _text(value: datetime | None) -> str | None:
+    return None if value is None else value.astimezone(UTC).isoformat()
+
+
+def _time(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
+
+
+class LocalRunStore:
+    def __init__(self, home: Path) -> None:
+        self._home = home
+        home.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(SCHEMA)
+
+    def project_dir(self, name: str) -> Path:
+        return self._home / "projects" / validate_identifier(name, "project name")
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._home / "muninn.db")) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            with conn:
+                yield conn
+
+    def add_project(self, project: Project) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO projects VALUES (?, ?, ?, ?)",
+                    (
+                        project.name,
+                        project.source,
+                        project.source_snapshot,
+                        _text(project.created_at),
+                    ),
+                )
+        except sqlite3.IntegrityError as error:
+            raise ProjectExistsError(f"project {project.name!r} already exists") from error
+
+    def get_project(self, name: str) -> Project:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM projects WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            raise ProjectNotFoundError(f"project {name!r} does not exist")
+        return _project(row)
+
+    def list_projects(self) -> list[Project]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM projects ORDER BY name").fetchall()
+        return [_project(row) for row in rows]
+
+    def save_run(self, run: Run) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    note = excluded.note, status = excluded.status,
+                    stop_reason = excluded.stop_reason, ended_at = excluded.ended_at
+                """,
+                (
+                    run.id,
+                    run.project,
+                    run.flow_name,
+                    run.flow_sha256,
+                    run.source_snapshot,
+                    run.note,
+                    run.status,
+                    run.stop_reason,
+                    _text(run.started_at),
+                    _text(run.ended_at),
+                ),
+            )
+
+    def get_run(self, run_id: str) -> Run:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise RunNotFoundError(f"run {run_id!r} does not exist")
+        return _run(row)
+
+    def list_runs(self, project: str | None = None) -> list[Run]:
+        query = "SELECT * FROM runs"
+        params: tuple[str, ...] = ()
+        if project is not None:
+            query += " WHERE project = ?"
+            params = (project,)
+        with self._connect() as conn:
+            rows = conn.execute(query + " ORDER BY started_at, id", params).fetchall()
+        return [_run(row) for row in rows]
+
+    def save_node_run(self, node_run: NodeRun) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO node_runs VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    node_run.run_id,
+                    node_run.node_id,
+                    node_run.position,
+                    node_run.kind,
+                    node_run.status,
+                    _text(node_run.started_at),
+                    _text(node_run.ended_at),
+                    node_run.model,
+                    node_run.billing,
+                    node_run.input_tokens,
+                    node_run.output_tokens,
+                    node_run.cost_usd,
+                    node_run.tool_calls,
+                    node_run.error,
+                ),
+            )
+
+    def list_node_runs(self, run_id: str) -> list[NodeRun]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM node_runs WHERE run_id = ? ORDER BY position", (run_id,)
+            ).fetchall()
+        return [_node_run(row) for row in rows]
+
+    def write_node_result(self, run_id: str, node_id: str, result: Mapping[str, object]) -> None:
+        directory = self._node_path(run_id, node_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "result.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        temporary.replace(path)
+
+    def read_node_result(self, run_id: str, node_id: str) -> JsonObject | None:
+        path = self._node_path(run_id, node_id) / "result.json"
+        if not path.exists():
+            return None
+        loaded: JsonObject = json.loads(path.read_text(encoding="utf-8"))
+        return loaded
+
+    def append_message(self, run_id: str, node_id: str, message: Mapping[str, object]) -> None:
+        directory = self._node_path(run_id, node_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "conversation.jsonl"
+        _drop_partial_last_line(path)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(message) + "\n")
+
+    def read_messages(self, run_id: str, node_id: str) -> list[JsonObject]:
+        path = self._node_path(run_id, node_id) / "conversation.jsonl"
+        if not path.exists():
+            return []
+        text = path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        if lines and not text.endswith("\n"):
+            lines.pop()
+        return [json.loads(line) for line in lines]
+
+    def _node_path(self, run_id: str, node_id: str) -> Path:
+        project = self.get_run(run_id).project
+        return (
+            self.project_dir(project)
+            / "runs"
+            / run_id
+            / "nodes"
+            / validate_identifier(node_id, "node id")
+        )
+
+
+def _project(row: sqlite3.Row) -> Project:
+    return Project(
+        name=row["name"],
+        source=row["source"],
+        source_snapshot=row["source_snapshot"],
+        created_at=datetime.fromisoformat(row["created_at"]),
+    )
+
+
+def _run(row: sqlite3.Row) -> Run:
+    return Run(
+        id=row["id"],
+        project=row["project"],
+        flow_name=row["flow_name"],
+        flow_sha256=row["flow_sha256"],
+        source_snapshot=row["source_snapshot"],
+        note=row["note"],
+        status=RunStatus(row["status"]),
+        stop_reason=row["stop_reason"],
+        started_at=datetime.fromisoformat(row["started_at"]),
+        ended_at=_time(row["ended_at"]),
+    )
+
+
+def _node_run(row: sqlite3.Row) -> NodeRun:
+    values: dict[str, Any] = dict(row)
+    return NodeRun(
+        **{
+            **values,
+            "status": NodeStatus(values["status"]),
+            "billing": None if values["billing"] is None else Billing(values["billing"]),
+            "started_at": _time(values["started_at"]),
+            "ended_at": _time(values["ended_at"]),
+        }
+    )
+
+
+def _drop_partial_last_line(path: Path) -> None:
+    if not path.exists():
+        return
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        path.write_bytes(data[: data.rfind(b"\n") + 1])
