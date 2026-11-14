@@ -111,3 +111,29 @@ def test_a_failed_copy_leaves_no_project_behind(
     assert result.exit_code == 1
     assert LocalRunStore(muninn_home).list_projects() == []
     assert not (muninn_home / "projects" / "demo").exists()
+
+
+def test_create_refuses_a_muninn_home_inside_the_source(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MUNINN_HOME", str(source / ".muninn"))
+
+    result = runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+
+    assert result.exit_code == 1
+    assert "inside the source" in result.output
+    assert not (source / ".muninn").exists()
+
+
+def test_a_leftover_project_directory_is_reported_and_never_deleted(
+    source: Path, muninn_home: Path
+) -> None:
+    leftover = muninn_home / "projects" / "demo" / "runs"
+    leftover.mkdir(parents=True)
+
+    result = runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+    assert leftover.exists()
+    assert LocalRunStore(muninn_home).list_projects() == []

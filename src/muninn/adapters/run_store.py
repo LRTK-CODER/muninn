@@ -178,6 +178,7 @@ class LocalRunStore:
         directory = self._node_path(run_id, node_id)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / "conversation.jsonl"
+        _drop_partial_last_line(path)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(message) + "\n")
 
@@ -237,3 +238,11 @@ def _node_run(row: sqlite3.Row) -> NodeRun:
             "ended_at": _time(values["ended_at"]),
         }
     )
+
+
+def _drop_partial_last_line(path: Path) -> None:
+    if not path.exists():
+        return
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        path.write_bytes(data[: data.rfind(b"\n") + 1])

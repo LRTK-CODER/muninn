@@ -29,7 +29,10 @@ def create(
         ),
     ],
 ) -> None:
-    store = LocalRunStore(muninn_home())
+    home = muninn_home()
+    if home.resolve().is_relative_to(source):
+        _fail(f"MUNINN_HOME {home} is inside the source {source}")
+    store = LocalRunStore(home)
     try:
         validate_identifier(name, "project name")
     except InvalidIdentifierError as error:
@@ -37,6 +40,10 @@ def create(
     if any(existing.name == name for existing in store.list_projects()):
         _fail(f"project {name!r} already exists")
     project_dir = store.project_dir(name)
+    try:
+        project_dir.mkdir(parents=True)
+    except FileExistsError:
+        _fail(f"{project_dir} already exists")
     try:
         snapshot = snapshot_source(source, project_dir / "source")
     except OSError as error:

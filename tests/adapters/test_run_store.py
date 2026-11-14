@@ -186,6 +186,19 @@ def test_reading_messages_skips_a_partial_last_line(
     assert started.read_messages(RUN_ID, "auth") == [{"role": "muninn", "content": "ok"}]
 
 
+def test_appending_after_an_interrupted_write_keeps_the_log_readable(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.append_message(RUN_ID, "auth", {"role": "muninn", "content": "ok"})
+    path = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "auth"
+    with (path / "conversation.jsonl").open("a") as handle:
+        handle.write('{"role": "assist')
+
+    started.append_message(RUN_ID, "auth", {"role": "assistant", "content": "again"})
+
+    assert [m["content"] for m in started.read_messages(RUN_ID, "auth")] == ["ok", "again"]
+
+
 def test_reading_a_node_without_files_creates_nothing(
     started: LocalRunStore, muninn_home: Path
 ) -> None:
