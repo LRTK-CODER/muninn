@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol
 
@@ -15,6 +16,8 @@ class RunStore(Protocol):
     def list_projects(self) -> list[Project]: ...
 
     def save_run(self, run: Run) -> None: ...
+
+    def hold_run(self, run: Run) -> AbstractContextManager[None]: ...
 
     def get_run(self, run_id: str) -> Run: ...
 
