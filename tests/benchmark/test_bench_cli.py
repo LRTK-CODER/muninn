@@ -238,10 +238,22 @@ def test_report_lists_scores_with_change_cost_tokens_and_time(
     assert "+67pp" in second
     assert "check decorators" in second
     for line in lines:
-        assert "$0.75" in line
+        assert "$0.75 (subscription, API list price)" in " ".join(line.split())
         assert "3000/300" in line
         assert "1m30s" in line
         assert "ok" in line
+
+
+def test_report_shows_unknown_cost_when_any_node_could_not_be_priced(
+    store: LocalRunStore, data_root: Path
+) -> None:
+    record_run(store, run_id=FIRST, cost=None)
+    bench(data_root, "run")
+
+    [line] = [line for line in report().output.splitlines() if FIRST in line]
+
+    assert "unknown" in line
+    assert "$" not in line
 
 
 def test_report_filters_by_set_and_case(store: LocalRunStore, data_root: Path) -> None:

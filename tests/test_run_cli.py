@@ -70,7 +70,7 @@ def test_start_runs_the_flow_and_prints_the_nodes(
     assert f"Run {run_id_in(result)}: succeeded" in result.output
     for node in ("list", "auth", "report"):
         assert node in result.output
-    assert "Total tokens in/out: 621/54. Cost is not computed yet." in result.output
+    assert "Total tokens in/out: 621/54. Cost: unknown." in result.output
     [run] = store.list_runs()
     assert run.status is RunStatus.SUCCEEDED
 
@@ -247,3 +247,19 @@ def test_progress_goes_to_stderr_and_the_summary_stays_on_stdout(
         "[3/3] report succeeded",
     ]
     assert f"Run {run_id}: succeeded" in resumed.stdout
+
+
+def test_a_priced_model_shows_the_cost_with_its_billing_in_run_and_node_views(
+    store: LocalRunStore, model: ScriptedChatModel, tmp_path: Path
+) -> None:
+    priced = write_flow(tmp_path / "priced", "codex:gpt-5.6-sol")
+
+    started = start(priced, model)
+    run_id = run_id_in(started)
+    shown = runner.invoke(app, ["run", "show", run_id])
+    node = runner.invoke(app, ["node", "show", run_id, "list"])
+
+    assert "Cost: $0.0036 (subscription, API list price)." in " ".join(started.output.split())
+    assert "Cost: $0.0036 (subscription, API list price)." in " ".join(shown.output.split())
+    assert "tokens 307/28, $0.0018, 2 tool calls" in node.output
+    assert "gpt-5.6-sol, subscription" in node.output

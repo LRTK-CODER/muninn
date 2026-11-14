@@ -120,7 +120,21 @@ def test_tokens_and_tool_calls_are_summed_from_usage_metadata(env: Env) -> None:
         2,
     )
     assert nodes["report"].tool_calls == 0
-    assert nodes["report"].cost_usd == 0
+    assert all(n.cost_usd is None for n in nodes.values())
+
+
+def test_a_priced_model_gives_each_node_the_exact_list_price_of_its_tokens(
+    env: Env, tmp_path: Path
+) -> None:
+    flow = load_flow(write_flow(tmp_path / "priced", "codex:gpt-5.6-sol"), SCHEMAS)
+    run_id = env.engine.start(env.project, flow).id
+
+    nodes = {n.node_id: n for n in env.store.list_node_runs(run_id)}
+    assert nodes["list"].cost_usd == pytest.approx((307 * 4 + 28 * 20) / 1_000_000)
+    assert nodes["report"].cost_usd == pytest.approx((107 * 4 + 8 * 20) / 1_000_000)
+    assert all(n.billing is Billing.SUBSCRIPTION for n in nodes.values())
+    usage = env.store.read_messages(run_id, "report")[2]["usage"]
+    assert usage == {"input_tokens": 100, "output_tokens": 5, "cost_usd": pytest.approx(0.0005)}
 
 
 def test_a_failed_node_stops_the_run_and_resume_reruns_only_that_node(env: Env) -> None:

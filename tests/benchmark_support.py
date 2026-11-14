@@ -7,7 +7,7 @@ from typing import Any
 
 from benchmarks.scoring.answers import AnswerFile, Case
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.models import NodeRun, NodeStatus, Project, Run, RunStatus
+from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus
 from muninn.core.results import AuthenticatedEndpoint, EndpointAuth
 
 BENCHMARK_DATA = Path(__file__).resolve().parent / "data" / "benchmark"
@@ -69,6 +69,7 @@ def record_run(
     human_message: bool = False,
     note: str | None = None,
     with_result: bool = True,
+    cost: float | None = 0.25,
 ) -> str:
     started = T0 + timedelta(minutes=minute)
     if all(existing.name != project for existing in store.list_projects()):
@@ -98,7 +99,8 @@ def record_run(
                 status=NodeStatus.SUCCEEDED,
                 input_tokens=1000,
                 output_tokens=100,
-                cost_usd=0.25,
+                billing=Billing.SUBSCRIPTION,
+                cost_usd=cost,
             )
         )
         store.append_message(run_id, node_id, {"role": "muninn", "content": "context"})
