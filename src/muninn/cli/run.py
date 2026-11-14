@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.table import Table
 
 from muninn.adapters.checkpoints import open_checkpointer
+from muninn.adapters.codex import CodexProvider
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import fail
@@ -126,9 +127,7 @@ def show_node(
 
 def _model_provider(ctx: typer.Context) -> ModelProvider:
     provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
-    if provider is None:
-        fail("no model provider is available yet, so muninn cannot run a flow")
-    return provider
+    return provider or CodexProvider(muninn_home())
 
 
 def _finish(store: LocalRunStore, run: Run) -> None:
