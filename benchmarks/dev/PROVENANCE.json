@@ -1,0 +1,13 @@
+{
+  "files": {
+    "vampi.json": {
+      "oml_commit": "f68646a93af31de016657ad51ea58f7063a62455",
+      "sha256": "17816865236c8ff867f0b90ae973f687ea5e8f1fcd1384f0317c50b31a1b42cf",
+      "endpoints": 14,
+      "statuses": {
+        "authenticated": 6,
+        "no_check_found": 8
+      }
+    }
+  }
+}
