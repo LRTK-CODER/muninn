@@ -223,3 +223,31 @@ def test_database_holds_only_muninn_tables_so_langgraph_can_share_the_file(
         conn.close()
 
     assert tables == {"projects", "runs", "node_runs"}
+
+
+def test_the_resolved_flow_is_stored_in_the_run_folder(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.write_flow(RUN_ID, '{"name": "simple"}')
+
+    assert started.read_flow(RUN_ID) == '{"name": "simple"}'
+    run_folder = muninn_home / "projects" / "demo" / "runs" / RUN_ID
+    assert (run_folder / "flow.json").exists()
+    assert not (run_folder / "flow.json.tmp").exists()
+
+
+def test_reset_node_drops_its_result_and_conversation_only(started: LocalRunStore) -> None:
+    started.write_node_result(RUN_ID, "a", {"x": 1})
+    started.append_message(RUN_ID, "a", {"role": "muninn"})
+    started.write_node_result(RUN_ID, "b", {"y": 2})
+
+    started.reset_node(RUN_ID, "a")
+    started.reset_node(RUN_ID, "never-ran")
+
+    assert started.read_node_result(RUN_ID, "a") is None
+    assert started.read_messages(RUN_ID, "a") == []
+    assert started.read_node_result(RUN_ID, "b") == {"y": 2}
+
+
+def test_source_dir_is_inside_the_project_folder(store: LocalRunStore, muninn_home: Path) -> None:
+    assert store.source_dir("demo") == muninn_home / "projects" / "demo" / "source"

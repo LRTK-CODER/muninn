@@ -1,0 +1,121 @@
+import re
+from pathlib import Path
+from typing import Annotated, Any, Literal, Self
+
+import yaml
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from muninn.core.errors import FlowLoadError
+from muninn.core.results import RESULT_SCHEMAS, NodeResult
+
+PROVIDERS = ("anthropic", "openai", "codex")
+TOOL_NAMES = ("list_files", "read_file", "grep")
+
+_NODE_ID = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def _node_id(value: str) -> str:
+    if not _NODE_ID.fullmatch(value):
+        raise ValueError(f"{value!r} must match [a-z][a-z0-9-]*")
+    return value
+
+
+def _model_spec(value: str) -> str:
+    ModelSpec.parse(value)
+    return value
+
+
+class ModelSpec(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    provider: str
+    name: str
+
+    @classmethod
+    def parse(cls, value: str) -> Self:
+        provider, separator, name = value.partition(":")
+        if not separator or not name or provider not in PROVIDERS:
+            raise ValueError(
+                f"{value!r} must look like provider:model, with provider one of "
+                f"{', '.join(PROVIDERS)}"
+            )
+        return cls(provider=provider, name=name)
+
+    def __str__(self) -> str:
+        return f"{self.provider}:{self.name}"
+
+
+class AgentNode(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: Annotated[str, AfterValidator(_node_id)]
+    kind: Literal["agent"]
+    prompt: str
+    tools: list[Literal["list_files", "read_file", "grep"]] = Field(default_factory=list)
+    output: str
+    model: Annotated[str, AfterValidator(_model_spec)] | None = None
+
+
+class Flow(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    model: Annotated[str, AfterValidator(_model_spec)]
+    nodes: list[AgentNode] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_node_ids(self) -> Self:
+        seen: set[str] = set()
+        for node in self.nodes:
+            if node.id in seen:
+                raise ValueError(f"duplicate node id {node.id!r}")
+            seen.add(node.id)
+        return self
+
+    def model_for(self, node: AgentNode) -> ModelSpec:
+        return ModelSpec.parse(node.model or self.model)
+
+
+def load_flow(path: Path, schemas: dict[str, type[NodeResult]] | None = None) -> Flow:
+    known = RESULT_SCHEMAS if schemas is None else schemas
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as error:
+        raise FlowLoadError(f"cannot read flow {path}: {error}") from error
+    raw = _inline_prompts(raw, path.parent)
+    try:
+        flow = Flow.model_validate(raw)
+    except ValidationError as error:
+        raise FlowLoadError(_describe(path, error)) from error
+    for index, node in enumerate(flow.nodes):
+        if node.output not in known:
+            raise FlowLoadError(
+                f"{path}: nodes.{index}.output: unknown result schema {node.output!r}, "
+                f"known: {', '.join(sorted(known))}"
+            )
+    return flow
+
+
+def _inline_prompts(raw: Any, base: Path) -> Any:
+    if not isinstance(raw, dict) or not isinstance(raw.get("nodes"), list):
+        return raw
+    nodes: list[Any] = []
+    for index, node in enumerate(raw["nodes"]):
+        if isinstance(node, dict) and isinstance(node.get("prompt"), str):
+            prompt_path = base / node["prompt"]
+            try:
+                node = {**node, "prompt": prompt_path.read_text(encoding="utf-8")}  # noqa: PLW2901
+            except OSError as error:
+                raise FlowLoadError(
+                    f"{base}: nodes.{index}.prompt: cannot read {prompt_path}: {error}"
+                ) from error
+        nodes.append(node)
+    return {**raw, "nodes": nodes}
+
+
+def _describe(path: Path, error: ValidationError) -> str:
+    lines = [f"invalid flow {path}"]
+    for item in error.errors():
+        location = ".".join(str(part) for part in item["loc"]) or "(flow)"
+        lines.append(f"  {location}: {item['msg']}")
+    return "\n".join(lines)

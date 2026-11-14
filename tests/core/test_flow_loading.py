@@ -1,0 +1,116 @@
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+
+from muninn.core.errors import FlowLoadError
+from muninn.core.flow import load_flow
+from muninn.core.results import RESULT_SCHEMAS, NodeResult
+
+
+class Summary(NodeResult):
+    name: ClassVar[str] = "summary"
+    version: ClassVar[int] = 1
+
+    text: str
+
+
+SCHEMAS: dict[str, type[NodeResult]] = {**RESULT_SCHEMAS, "summary": Summary}
+
+VALID = """\
+name: demo
+model: codex:gpt-5.6-sol
+nodes:
+  - id: endpoints
+    kind: agent
+    prompt: prompts/endpoints.md
+    tools: [list_files, read_file, grep]
+    output: endpoint-auth
+  - id: report
+    kind: agent
+    prompt: prompts/endpoints.md
+    model: anthropic:claude-sonnet
+    output: summary
+"""
+
+
+@pytest.fixture
+def flow_file(tmp_path: Path) -> Path:
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "endpoints.md").write_text("Find endpoints.\n", encoding="utf-8")
+    path = tmp_path / "flow.yaml"
+    path.write_text(VALID, encoding="utf-8")
+    return path
+
+
+def rewrite(path: Path, old: str, new: str) -> Path:
+    path.write_text(VALID.replace(old, new), encoding="utf-8")
+    return path
+
+
+def test_a_valid_flow_loads_with_its_prompts_inlined(flow_file: Path) -> None:
+    flow = load_flow(flow_file, SCHEMAS)
+
+    assert flow.name == "demo"
+    assert [node.id for node in flow.nodes] == ["endpoints", "report"]
+    assert flow.nodes[0].prompt == "Find endpoints.\n"
+    assert flow.nodes[0].tools == ["list_files", "read_file", "grep"]
+    assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-5.6-sol"
+    assert str(flow.model_for(flow.nodes[1])) == "anthropic:claude-sonnet"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        ("name: demo", "name: demo\ncolour: red", "colour: Extra inputs are not permitted"),
+        (
+            "    kind: agent\n    prompt: prompts/endpoints.md\n    tools",
+            "    kind: agent\n    pront: x\n    prompt: prompts/endpoints.md\n    tools",
+            "nodes.0.pront",
+        ),
+        ("kind: agent", "kind: tool", "nodes.0.kind"),
+        ("id: report", "id: endpoints", "duplicate node id 'endpoints'"),
+        ("id: report", "id: Report", "nodes.1.id"),
+        ("codex:gpt-5.6-sol", "gpt-5.6-sol", "provider:model"),
+        ("codex:gpt-5.6-sol", "gemini:pro", "provider:model"),
+        ("anthropic:claude-sonnet", "off", "nodes.1.model"),
+        ("tools: [list_files, read_file, grep]", "tools: [rm]", "nodes.0.tools.0"),
+        ("output: summary", "output: nope", "unknown result schema 'nope'"),
+        ("prompts/endpoints.md\n    model", "prompts/missing.md\n    model", "nodes.1.prompt"),
+    ],
+)
+def test_a_bad_flow_is_rejected_with_the_field_path(
+    flow_file: Path, old: str, new: str, expected: str
+) -> None:
+    rewrite(flow_file, old, new)
+
+    with pytest.raises(FlowLoadError, match=expected):
+        load_flow(flow_file, SCHEMAS)
+
+
+def test_a_yaml_syntax_error_is_a_load_error(flow_file: Path) -> None:
+    flow_file.write_text("name: [unclosed\n", encoding="utf-8")
+
+    with pytest.raises(FlowLoadError, match="cannot read flow"):
+        load_flow(flow_file, SCHEMAS)
+
+
+def test_a_missing_flow_file_is_a_load_error(tmp_path: Path) -> None:
+    with pytest.raises(FlowLoadError, match="cannot read flow"):
+        load_flow(tmp_path / "none.yaml", SCHEMAS)
+
+
+def test_the_default_registry_knows_the_benchmark_schema(flow_file: Path) -> None:
+    rewrite(flow_file, "output: summary", "output: endpoint-auth")
+
+    flow = load_flow(flow_file)
+
+    assert [node.output for node in flow.nodes] == ["endpoint-auth", "endpoint-auth"]
+
+
+def test_a_flow_needs_at_least_one_node(tmp_path: Path) -> None:
+    path = tmp_path / "flow.yaml"
+    path.write_text("name: demo\nmodel: codex:m\nnodes: []\n", encoding="utf-8")
+
+    with pytest.raises(FlowLoadError, match="nodes: List should have at least 1 item"):
+        load_flow(path, SCHEMAS)

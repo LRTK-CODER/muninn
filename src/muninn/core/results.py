@@ -1,0 +1,57 @@
+from typing import ClassVar, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from muninn.core.models import JsonObject
+
+
+class NodeResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: ClassVar[str]
+    version: ClassVar[int]
+
+    @classmethod
+    def schema_id(cls) -> str:
+        return f"{cls.name}/{cls.version}"
+
+    def to_json(self) -> JsonObject:
+        return {"schema": self.schema_id(), **self.model_dump(mode="json")}
+
+    @classmethod
+    def from_json(cls, data: JsonObject) -> Self:
+        body = dict(data)
+        found = body.pop("schema", None)
+        if found != cls.schema_id():
+            raise ValueError(f"expected schema {cls.schema_id()!r}, found {found!r}")
+        return cls.model_validate(body)
+
+
+class Evidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file: str
+    line: int = Field(ge=1)
+
+
+class AuthenticatedEndpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str
+    path: str
+    access: Literal["public", "authenticated"]
+    reason: str
+    found_by: str
+    evidence: list[Evidence]
+
+
+class EndpointAuth(NodeResult):
+    """Which HTTP endpoints of the project need a login, and which do not."""
+
+    name: ClassVar[str] = "endpoint-auth"
+    version: ClassVar[int] = 1
+
+    endpoints: list[AuthenticatedEndpoint]
+
+
+RESULT_SCHEMAS: dict[str, type[NodeResult]] = {EndpointAuth.name: EndpointAuth}

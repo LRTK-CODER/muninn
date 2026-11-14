@@ -12,3 +12,15 @@ class ProjectNotFoundError(Exception):
 
 class RunNotFoundError(Exception):
     pass
+
+
+class FlowLoadError(Exception):
+    pass
+
+
+class ModelUnavailableError(Exception):
+    pass
+
+
+class RunNotResumableError(Exception):
+    pass
