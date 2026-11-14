@@ -162,6 +162,10 @@ def usage_limit_reply(resets_at: int) -> Reply:
     )
 
 
+def stream_error_reply(error: dict[str, Any]) -> Reply:
+    return _events([{"type": "error", "error": error}])
+
+
 @dataclass
 class FakeCodex:
     """A local stand-in for the Codex endpoint and the OAuth token endpoint."""

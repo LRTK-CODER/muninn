@@ -27,6 +27,7 @@ from fake_codex import (
     error_reply,
     fake_codex,
     id_token,
+    stream_error_reply,
     text_reply,
     usage_limit_reply,
 )
@@ -170,6 +171,21 @@ def test_a_usage_limit_becomes_a_core_error_with_its_reset_time_and_is_not_retri
     assert raised.value.resets_at == datetime.fromtimestamp(RESET_EPOCH, tz=UTC)
     assert "2030-03-17 17:46 UTC" in str(raised.value)
     assert len(server.requests) == 1
+
+
+def test_a_usage_limit_sent_as_a_stream_error_event_maps_too(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(
+        stream_error_reply(
+            {"type": "usage_limit_reached", "message": "limit", "resets_at": RESET_EPOCH}
+        )
+    )
+
+    with pytest.raises(UsageLimitError) as raised:
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert raised.value.resets_at == datetime.fromtimestamp(RESET_EPOCH, tz=UTC)
 
 
 def test_a_usage_limit_without_a_reset_time_still_maps(

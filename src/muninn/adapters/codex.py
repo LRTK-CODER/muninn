@@ -53,14 +53,16 @@ class CodexChatModel(_ChatOpenAICodex):
 def _translate(error: Exception) -> Exception:
     if isinstance(error, _ChatGPTOAuthRefreshError):
         return ModelCallError(f"the Codex login could not be refreshed; run `{LOGIN_COMMAND}`")
-    if isinstance(error, openai.APIStatusError):
+    if isinstance(error, openai.APIError):
         body = error.body if isinstance(error.body, dict) else {}
         message = str(body.get("message") or error)
-        if error.status_code == 429 and body.get("type") == USAGE_LIMIT:
+        status = error.status_code if isinstance(error, openai.APIStatusError) else None
+        if body.get("type") == USAGE_LIMIT:
             return _usage_limit(body)
-        if error.status_code == 401:
+        if status == 401:
             return ModelCallError(f"Codex rejected the login ({message}); run `{LOGIN_COMMAND}`")
-        return ModelCallError(f"Codex returned status {error.status_code}: {message}")
+        if status is not None:
+            return ModelCallError(f"Codex returned status {status}: {message}")
     return ModelCallError(f"Codex call failed: {error}")
 
 
