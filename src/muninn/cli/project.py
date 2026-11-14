@@ -1,7 +1,7 @@
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated
 
 import typer
 from rich.console import Console
@@ -10,6 +10,7 @@ from rich.table import Table
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
+from muninn.cli.common import fail
 from muninn.core.errors import InvalidIdentifierError, ProjectExistsError
 from muninn.core.models import Project, validate_identifier
 
@@ -31,24 +32,24 @@ def create(
 ) -> None:
     home = muninn_home()
     if home.resolve().is_relative_to(source):
-        _fail(f"MUNINN_HOME {home} is inside the source {source}")
+        fail(f"MUNINN_HOME {home} is inside the source {source}")
     store = LocalRunStore(home)
     try:
         validate_identifier(name, "project name")
     except InvalidIdentifierError as error:
-        _fail(str(error))
+        fail(str(error))
     if any(existing.name == name for existing in store.list_projects()):
-        _fail(f"project {name!r} already exists")
+        fail(f"project {name!r} already exists")
     project_dir = store.project_dir(name)
     try:
         project_dir.mkdir(parents=True)
     except FileExistsError:
-        _fail(f"{project_dir} already exists")
+        fail(f"{project_dir} already exists")
     try:
         snapshot = snapshot_source(source, project_dir / "source")
     except OSError as error:
         shutil.rmtree(project_dir, ignore_errors=True)
-        _fail(f"could not copy {source}: {error}")
+        fail(f"could not copy {source}: {error}")
     try:
         store.add_project(
             Project(
@@ -59,7 +60,7 @@ def create(
             )
         )
     except ProjectExistsError as error:
-        _fail(str(error))
+        fail(str(error))
     typer.echo(f"Created project {name} ({snapshot})")
 
 
@@ -79,8 +80,3 @@ def list_projects() -> None:
             project.created_at.strftime("%Y-%m-%d %H:%M"),
         )
     Console().print(table)
-
-
-def _fail(message: str) -> NoReturn:
-    typer.echo(f"error: {message}", err=True)
-    raise typer.Exit(1)

@@ -1,0 +1,235 @@
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Annotated, Any, TypedDict
+
+from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+
+from muninn.core.errors import FlowLoadError, RunNotResumableError
+from muninn.core.flow import AgentNode, Flow
+from muninn.core.models import (
+    JsonObject,
+    NodeRun,
+    NodeStatus,
+    Project,
+    Run,
+    RunStatus,
+    new_run_id,
+)
+from muninn.core.ports import RunStore
+from muninn.core.results import RESULT_SCHEMAS, NodeResult
+from muninn.flow.agent import AgentTask, run_agent
+from muninn.flow.ports import ChatModel, ModelProvider
+from muninn.flow.tools import SourceSandbox, build_tools
+from muninn.flow.transcript import Transcript
+
+
+def _merge(left: dict[str, JsonObject], right: dict[str, JsonObject]) -> dict[str, JsonObject]:
+    return {**left, **right}
+
+
+class FlowState(TypedDict):
+    # Node ids cannot start with "_", so this key never collides with a graph node name.
+    _results: Annotated[dict[str, JsonObject], _merge]
+
+
+class NodeFailedError(Exception):
+    def __init__(self, node_id: str, reason: str) -> None:
+        super().__init__(f"node {node_id} failed: {reason}")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    position: int
+    node: AgentNode
+    spec: str
+    chat: ChatModel | None
+    tools: list[BaseTool]
+
+
+@dataclass(frozen=True, slots=True)
+class Engine:
+    store: RunStore
+    provider: ModelProvider
+    checkpointer: BaseCheckpointSaver[Any]
+    schemas: Mapping[str, type[NodeResult]] = field(default_factory=lambda: RESULT_SCHEMAS)
+
+    def start(self, project: Project, flow: Flow) -> Run:
+        steps = self._steps(project.name, flow, resolve_from=0)
+        text = flow.model_dump_json(indent=2)
+        run = Run(
+            id=new_run_id(_now()),
+            project=project.name,
+            flow_name=flow.name,
+            flow_sha256=sha256(text.encode()).hexdigest(),
+            source_snapshot=project.source_snapshot,
+            status=RunStatus.RUNNING,
+            started_at=_now(),
+        )
+        self.store.save_run(run)
+        self.store.write_flow(run.id, text)
+        self._mark_pending(run.id, steps)
+        return self._execute(run, steps, {"_results": {}}, _config(run.id))
+
+    def resume(self, run_id: str) -> Run:
+        run = self.store.get_run(run_id)
+        flow = Flow.model_validate_json(self.store.read_flow(run_id))
+        unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
+        graph = self._graph(run_id, unresolved)
+        results = graph.get_state(_config(run_id)).values.get("_results", {})
+        first = self._first_stale(unresolved, results)
+        if first is None:
+            raise RunNotResumableError(
+                f"nothing to resume: run {run_id} has a valid result for every node"
+            )
+        steps = self._steps(run.project, flow, resolve_from=first)
+        fork = next(
+            (
+                snapshot
+                for snapshot in graph.get_state_history(_config(run_id))
+                if snapshot.next == (steps[first].node.id,)
+            ),
+            None,
+        )
+        if fork is None:
+            raise RunNotResumableError(
+                f"run {run_id} has no checkpoint before node {steps[first].node.id!r}"
+            )
+        self._mark_pending(run_id, steps[first:])
+        run = replace(run, status=RunStatus.RUNNING, stop_reason=None, ended_at=None)
+        self.store.save_run(run)
+        return self._execute(run, steps, None, fork.config)
+
+    def _execute(
+        self, run: Run, steps: Sequence[Step], graph_input: FlowState | None, config: RunnableConfig
+    ) -> Run:
+        status, reason = RunStatus.SUCCEEDED, None
+        try:
+            self._graph(run.id, steps).invoke(graph_input, config, durability="sync")
+        except KeyboardInterrupt:
+            status, reason = RunStatus.STOPPED, "interrupted"
+        except Exception as error:  # noqa: BLE001
+            status, reason = RunStatus.FAILED, str(error)
+        finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
+        self.store.save_run(finished)
+        return finished
+
+    def _steps(self, project: str, flow: Flow, resolve_from: int) -> list[Step]:
+        sandbox = SourceSandbox(self.store.source_dir(project))
+        return [
+            Step(
+                position=position,
+                node=node,
+                spec=str(flow.model_for(node)),
+                chat=self.provider.chat_model(flow.model_for(node))
+                if position >= resolve_from
+                else None,
+                tools=build_tools(sandbox, node.tools),
+            )
+            for position, node in enumerate(flow.nodes)
+        ]
+
+    def _schema(self, node: AgentNode) -> type[NodeResult]:
+        try:
+            return self.schemas[node.output]
+        except KeyError:
+            raise FlowLoadError(f"node {node.id}: unknown result schema {node.output!r}") from None
+
+    def _first_stale(self, steps: Sequence[Step], results: Mapping[str, JsonObject]) -> int | None:
+        for index, step in enumerate(steps):
+            saved = results.get(step.node.id)
+            if saved is None:
+                return index
+            try:
+                self._schema(step.node).from_json(saved)
+            except ValueError:
+                return index
+        return None
+
+    def _mark_pending(self, run_id: str, steps: Sequence[Step]) -> None:
+        for step in steps:
+            self.store.reset_node(run_id, step.node.id)
+            self.store.save_node_run(
+                NodeRun(
+                    run_id=run_id,
+                    node_id=step.node.id,
+                    position=step.position,
+                    kind=step.node.kind,
+                    status=NodeStatus.PENDING,
+                    model=step.spec,
+                    billing=step.chat.billing if step.chat else None,
+                )
+            )
+
+    def _graph(
+        self, run_id: str, steps: Sequence[Step]
+    ) -> CompiledStateGraph[FlowState, None, FlowState, FlowState]:
+        builder = StateGraph(FlowState)
+        previous = START
+        for step in steps:
+            builder.add_node(step.node.id, self._node_function(run_id, step))
+            builder.add_edge(previous, step.node.id)
+            previous = step.node.id
+        builder.add_edge(previous, END)
+        return builder.compile(checkpointer=self.checkpointer)
+
+    def _node_function(self, run_id: str, step: Step) -> RunnableLambda[FlowState, dict[str, Any]]:
+        node = step.node
+        schema = self._schema(node)
+
+        def run_node(state: FlowState) -> dict[str, Any]:
+            chat = step.chat
+            if chat is None:
+                raise NodeFailedError(node.id, "no model was resolved for this node")
+            self.store.reset_node(run_id, node.id)
+            transcript = Transcript(self.store, run_id, node.id)
+            started = _now()
+
+            def record(status: NodeStatus, error: str | None = None) -> None:
+                self.store.save_node_run(
+                    NodeRun(
+                        run_id=run_id,
+                        node_id=node.id,
+                        position=step.position,
+                        kind=node.kind,
+                        status=status,
+                        started_at=started,
+                        ended_at=None if status is NodeStatus.RUNNING else _now(),
+                        model=step.spec,
+                        billing=chat.billing,
+                        input_tokens=transcript.input_tokens,
+                        output_tokens=transcript.output_tokens,
+                        tool_calls=transcript.tool_calls,
+                        error=error,
+                    )
+                )
+
+            record(NodeStatus.RUNNING)
+            try:
+                result = run_agent(
+                    AgentTask(node, schema, state["_results"]), chat.model, step.tools, transcript
+                )
+                self.store.write_node_result(run_id, node.id, result)
+            except KeyboardInterrupt:
+                record(NodeStatus.FAILED, "interrupted")
+                raise
+            except Exception as error:
+                record(NodeStatus.FAILED, str(error))
+                raise NodeFailedError(node.id, str(error)) from error
+            record(NodeStatus.SUCCEEDED)
+            return {"_results": {node.id: result}}
+
+        return RunnableLambda(run_node, name=node.id)
+
+
+def _config(run_id: str) -> RunnableConfig:
+    return {"configurable": {"thread_id": run_id}}

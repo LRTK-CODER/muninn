@@ -1,9 +1,12 @@
 import typer
 
 from muninn.cli.project import project_app
+from muninn.cli.run import node_app, run_app
 
 app = typer.Typer(name="muninn", no_args_is_help=True)
 app.add_typer(project_app)
+app.add_typer(run_app)
+app.add_typer(node_app)
 
 
 @app.callback()

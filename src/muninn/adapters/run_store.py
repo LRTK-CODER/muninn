@@ -54,6 +54,9 @@ class LocalRunStore:
     def project_dir(self, name: str) -> Path:
         return self._home / "projects" / validate_identifier(name, "project name")
 
+    def source_dir(self, project: str) -> Path:
+        return self.project_dir(project) / "source"
+
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self._home / "muninn.db")) as conn:
@@ -192,15 +195,27 @@ class LocalRunStore:
             lines.pop()
         return [json.loads(line) for line in lines]
 
+    def write_flow(self, run_id: str, text: str) -> None:
+        directory = self._run_path(run_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "flow.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+
+    def read_flow(self, run_id: str) -> str:
+        return (self._run_path(run_id) / "flow.json").read_text(encoding="utf-8")
+
+    def reset_node(self, run_id: str, node_id: str) -> None:
+        directory = self._node_path(run_id, node_id)
+        for name in ("result.json", "conversation.jsonl"):
+            (directory / name).unlink(missing_ok=True)
+
+    def _run_path(self, run_id: str) -> Path:
+        return self.project_dir(self.get_run(run_id).project) / "runs" / run_id
+
     def _node_path(self, run_id: str, node_id: str) -> Path:
-        project = self.get_run(run_id).project
-        return (
-            self.project_dir(project)
-            / "runs"
-            / run_id
-            / "nodes"
-            / validate_identifier(node_id, "node id")
-        )
+        return self._run_path(run_id) / "nodes" / validate_identifier(node_id, "node id")
 
 
 def _project(row: sqlite3.Row) -> Project:
