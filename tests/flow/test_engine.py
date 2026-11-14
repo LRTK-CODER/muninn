@@ -10,7 +10,7 @@ from demo import SCHEMAS, Files, Summary, create_project, demo_model, write_flow
 from fakes import FakeProvider, ScriptedChatModel, provider_for, text, tool_call
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.errors import ModelUnavailableError, RunNotResumableError
+from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotResumableError
 from muninn.core.flow import load_flow
 from muninn.core.models import Billing, NodeStatus, Project, RunStatus
 from muninn.core.results import NodeResult
@@ -261,3 +261,53 @@ def test_resume_without_the_checkpoints_says_so(env: Env) -> None:
 
     with pytest.raises(RunNotResumableError, match="no checkpoint before node 'list'"):
         engine.resume(run_id)
+
+
+def test_a_failed_rerun_leaves_no_stale_artifacts_in_the_nodes_after_it(env: Env) -> None:
+    run_id = start(env)
+
+    class FilesWithCount(Files):
+        count: int
+
+    stricter: dict[str, type[NodeResult]] = {**SCHEMAS, "files": FilesWithCount}
+    engine = Engine(env.store, env.engine.provider, env.engine.checkpointer, stricter)
+    env.model.failing.add("LIST")
+
+    resumed = engine.resume(run_id)
+
+    assert resumed.status is RunStatus.FAILED
+    for node_id in ("list", "auth", "report"):
+        assert env.store.read_node_result(run_id, node_id) is None
+    for node_id in ("auth", "report"):
+        assert env.store.read_messages(run_id, node_id) == []
+    assert set(node_statuses(env, run_id).values()) == {NodeStatus.FAILED, NodeStatus.PENDING}
+
+
+def test_resume_needs_providers_only_for_the_nodes_it_reruns(env: Env) -> None:
+    both = provider_for(env.model, frozenset({"codex", "anthropic"}))
+    env.flow_path.write_text(
+        env.flow_path.read_text().replace(
+            "  - id: list\n", "  - id: list\n    model: anthropic:scripted\n"
+        ),
+        encoding="utf-8",
+    )
+    env.model.failing.add("AUTH")
+    engine = Engine(env.store, both, env.engine.checkpointer, SCHEMAS)
+    failed = engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+    env.model.failing.clear()
+
+    resumed = Engine(env.store, env.engine.provider, env.engine.checkpointer, SCHEMAS).resume(
+        failed.id
+    )
+
+    assert resumed.status is RunStatus.SUCCEEDED
+
+
+def test_a_node_id_longer_than_the_storage_limit_is_rejected_at_load(env: Env) -> None:
+    long_id = "n" * 65
+    env.flow_path.write_text(
+        env.flow_path.read_text().replace("id: list", f"id: {long_id}"), encoding="utf-8"
+    )
+
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.id"):
+        load_flow(env.flow_path, SCHEMAS)

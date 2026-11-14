@@ -11,12 +11,12 @@ from muninn.core.results import RESULT_SCHEMAS, NodeResult
 PROVIDERS = ("anthropic", "openai", "codex")
 TOOL_NAMES = ("list_files", "read_file", "grep")
 
-_NODE_ID = re.compile(r"[a-z][a-z0-9-]*")
+_NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 
 
 def _node_id(value: str) -> str:
     if not _NODE_ID.fullmatch(value):
-        raise ValueError(f"{value!r} must match [a-z][a-z0-9-]*")
+        raise ValueError(f"{value!r} must be 1-64 characters matching [a-z][a-z0-9-]*")
     return value
 
 

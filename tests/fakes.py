@@ -82,15 +82,24 @@ class ScriptedChatModel(BaseChatModel):
 
 
 class FakeProvider:
-    def __init__(self, model: ChatModel | None = None, *, unavailable: str | None = None) -> None:
+    def __init__(
+        self,
+        model: ChatModel | None = None,
+        *,
+        unavailable: str | None = None,
+        providers: frozenset[str] = frozenset({"codex"}),
+    ) -> None:
         self._model = model
         self._unavailable = unavailable
+        self._providers = providers
 
     def chat_model(self, spec: ModelSpec) -> ChatModel:
-        if self._model is None or spec.provider != "codex":
+        if self._model is None or spec.provider not in self._providers:
             raise ModelUnavailableError(self._unavailable or f"no provider for {spec}")
         return self._model
 
 
-def provider_for(model: ScriptedChatModel) -> FakeProvider:
-    return FakeProvider(ChatModel(model=model, billing=Billing.SUBSCRIPTION))
+def provider_for(
+    model: ScriptedChatModel, providers: frozenset[str] = frozenset({"codex"})
+) -> FakeProvider:
+    return FakeProvider(ChatModel(model=model, billing=Billing.SUBSCRIPTION), providers=providers)

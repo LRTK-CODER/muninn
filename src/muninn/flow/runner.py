@@ -52,7 +52,7 @@ class Step:
     position: int
     node: AgentNode
     spec: str
-    chat: ChatModel
+    chat: ChatModel | None
     tools: list[BaseTool]
 
 
@@ -64,7 +64,7 @@ class Engine:
     schemas: Mapping[str, type[NodeResult]] = field(default_factory=lambda: RESULT_SCHEMAS)
 
     def start(self, project: Project, flow: Flow) -> Run:
-        steps = self._steps(project.name, flow)
+        steps = self._steps(project.name, flow, resolve_from=0)
         text = flow.model_dump_json(indent=2)
         run = Run(
             id=new_run_id(_now()),
@@ -83,14 +83,15 @@ class Engine:
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
         flow = Flow.model_validate_json(self.store.read_flow(run_id))
-        steps = self._steps(run.project, flow)
-        graph = self._graph(run_id, steps)
+        unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
+        graph = self._graph(run_id, unresolved)
         results = graph.get_state(_config(run_id)).values.get("_results", {})
-        first = self._first_stale(steps, results)
+        first = self._first_stale(unresolved, results)
         if first is None:
             raise RunNotResumableError(
                 f"nothing to resume: run {run_id} has a valid result for every node"
             )
+        steps = self._steps(run.project, flow, resolve_from=first)
         fork = next(
             (
                 snapshot
@@ -122,14 +123,16 @@ class Engine:
         self.store.save_run(finished)
         return finished
 
-    def _steps(self, project: str, flow: Flow) -> list[Step]:
+    def _steps(self, project: str, flow: Flow, resolve_from: int) -> list[Step]:
         sandbox = SourceSandbox(self.store.source_dir(project))
         return [
             Step(
                 position=position,
                 node=node,
                 spec=str(flow.model_for(node)),
-                chat=self.provider.chat_model(flow.model_for(node)),
+                chat=self.provider.chat_model(flow.model_for(node))
+                if position >= resolve_from
+                else None,
                 tools=build_tools(sandbox, node.tools),
             )
             for position, node in enumerate(flow.nodes)
@@ -154,6 +157,7 @@ class Engine:
 
     def _mark_pending(self, run_id: str, steps: Sequence[Step]) -> None:
         for step in steps:
+            self.store.reset_node(run_id, step.node.id)
             self.store.save_node_run(
                 NodeRun(
                     run_id=run_id,
@@ -162,7 +166,7 @@ class Engine:
                     kind=step.node.kind,
                     status=NodeStatus.PENDING,
                     model=step.spec,
-                    billing=step.chat.billing,
+                    billing=step.chat.billing if step.chat else None,
                 )
             )
 
@@ -179,10 +183,13 @@ class Engine:
         return builder.compile(checkpointer=self.checkpointer)
 
     def _node_function(self, run_id: str, step: Step) -> RunnableLambda[FlowState, dict[str, Any]]:
-        node, chat = step.node, step.chat
+        node = step.node
         schema = self._schema(node)
 
         def run_node(state: FlowState) -> dict[str, Any]:
+            chat = step.chat
+            if chat is None:
+                raise NodeFailedError(node.id, "no model was resolved for this node")
             self.store.reset_node(run_id, node.id)
             transcript = Transcript(self.store, run_id, node.id)
             started = _now()
