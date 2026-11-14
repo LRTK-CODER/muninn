@@ -25,7 +25,7 @@ from benchmarks.scoring.score import CaseScore, Counts, Outcome, score_case  # n
 from benchmarks.scoring.sources import SourceFetchError, fetch_source  # noqa: E402
 from muninn.adapters.paths import muninn_home  # noqa: E402
 from muninn.adapters.run_store import LocalRunStore  # noqa: E402
-from muninn.cli.common import fail  # noqa: E402
+from muninn.cli.common import fail, format_seconds, local_time  # noqa: E402
 from muninn.core.errors import RunNotFoundError  # noqa: E402
 from muninn.core.ports import RunStore  # noqa: E402
 
@@ -243,7 +243,7 @@ def _print_history(records: list[ScoreRecord]) -> None:
             record.run_id,
             record.set_name,
             record.case_id,
-            record.started_at.strftime("%Y-%m-%d %H:%M"),
+            local_time(record.started_at),
             _recall(record.counts),
             "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
             _precision(record.counts),
@@ -272,5 +272,4 @@ def _ratio(part: int, whole: int) -> str:
 def _seconds(value: float | None) -> str:
     if value is None:
         return "-"
-    minutes, seconds = divmod(round(value), 60)
-    return f"{minutes}m{seconds:02d}s" if minutes else f"{seconds}s"
+    return format_seconds(value)

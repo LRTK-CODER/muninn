@@ -10,7 +10,7 @@ from rich.table import Table
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
-from muninn.cli.common import fail
+from muninn.cli.common import fail, local_time
 from muninn.core.errors import InvalidIdentifierError, ProjectExistsError
 from muninn.core.models import Project, validate_identifier
 
@@ -77,6 +77,6 @@ def list_projects() -> None:
             project.name,
             project.source,
             project.source_snapshot,
-            project.created_at.strftime("%Y-%m-%d %H:%M"),
+            local_time(project.created_at),
         )
     Console().print(table)
