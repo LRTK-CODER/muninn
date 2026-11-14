@@ -12,18 +12,22 @@ HOOK = REPOSITORY / ".claude" / "hooks" / "block_benchmark_data.py"
 BLOCKED = 2
 
 
-def run_hook(
-    tool: str, arguments: dict[str, Any], *, allow: bool = False, cwd: Path = REPOSITORY
-) -> subprocess.CompletedProcess[str]:
+def hook_environment(*, allow: bool = False) -> dict[str, str]:
     environment = {**os.environ, "CLAUDE_PROJECT_DIR": str(REPOSITORY)}
     environment.pop("MUNINN_BENCHMARK_DATA", None)
     if allow:
         environment["MUNINN_BENCHMARK_DATA"] = "allow"
+    return environment
+
+
+def run_hook(
+    tool: str, arguments: dict[str, Any], *, allow: bool = False, cwd: Path = REPOSITORY
+) -> subprocess.CompletedProcess[str]:
     call = {"tool_name": tool, "tool_input": arguments, "cwd": str(cwd)}
     return subprocess.run(  # noqa: S603
         [sys.executable, str(HOOK)],
         input=json.dumps(call),
-        env=environment,
+        env=hook_environment(allow=allow),
         capture_output=True,
         text=True,
         check=False,
@@ -174,6 +178,82 @@ def test_shell_commands_that_only_score_or_touch_code_are_allowed(command: str) 
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'gh issue create --title x --body "The hook guards benchmarks/dev"',
+        'gh issue create --body="guards benchmarks/holdout" -t "about benchmarks/dev"',
+        'git commit -m "mention benchmarks/dev/answers"',
+        "cat > notes.md <<'EOF'\nit's about benchmarks/dev\nEOF",
+        "gh pr create --body-file - <<EOF\nguards benchmarks/holdout\nEOF",
+        "ls benchmarks benchmarks/scoring; git log --oneline -- benchmarks/scoring/import_oml.py",
+        "ls ~/.muninn/benchmarks/sources",
+        "ls /Users/someone/other/benchmarks/sources",
+        "cd benchmarks && git status",
+        "rg --files",
+        "echo don't",
+    ],
+)
+def test_text_and_unrelated_paths_are_not_mistaken_for_the_answers(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /Users/someone/other-repo && find . -name '*x*'",
+        "cd ~/elsewhere && fd crapi",
+        "cd /Users/someone/other-repo; grep -r label .",
+        "cd /tmp/x && cd - && ls",
+        "(cd /tmp && grep -r label .)",
+        "echo ok # it's fine",
+        "uv run rg --files",
+    ],
+)
+def test_a_cd_moves_the_directory_the_later_commands_are_judged_from(command: str) -> None:
+    assert bash(command).returncode == 0, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cd {REPOSITORY} && cat benchmarks/dev/answers/x.json",
+        f"cd /tmp && grep -r label {REPOSITORY}",
+        "cd src && cd ../benchmarks/dev && ls",
+        "cd benchmarks && cat dev/answers/x.json",
+        f"cd /Users/someone/other-repo && cd {REPOSITORY} && find . -name '*.json'",
+        "ls src && cat benchmarks/holdout/answers/x.json",
+        "false || cat benchmarks/dev/answers/x.json",
+        "cat < benchmarks/dev/answers/x.json",
+        'gh issue create --body "$(cat benchmarks/dev/answers/x.json)"',
+        "gh issue create --body-file benchmarks/dev/answers/x.json",
+        "git grep label",
+        "rg --no-ignore label",
+        "rg -uu label .",
+        "grep -r x .",
+        "find . -name '*.json'",
+        "tar czf x.tgz benchmarks",
+        "cp -r benchmarks /tmp/x",
+        "head benchmarks/holdout/answers/x.json",
+        "cat 'benchmarks/dev/answers/x.json",
+        "bash <<EOF\ncat benchmarks/dev/answers/x.json\nEOF",
+        "cat <<EOF\n$(cat benchmarks/dev/answers/x.json)\nEOF",
+        "git show -m HEAD:benchmarks/dev/answers/x.json",
+        "printf '%s' \"$(grep -r label .)\"",
+        "env grep -r label .",
+        "command find . -name '*.json'",
+        "(cd /tmp); grep -r label .",
+        "cd /tmp && cd - && grep -r label .",
+        "echo ready # status\ngrep -r label .",
+        "grep $'don\\'t' benchmarks/*/answers/*.json",
+    ],
+)
+def test_commands_that_reach_the_answers_stay_blocked(command: str) -> None:
+    assert bash(command).returncode == BLOCKED, command
+
+
 SCORING = REPOSITORY / "benchmarks" / "scoring"
 
 
@@ -224,6 +304,7 @@ def test_the_hook_also_runs_on_the_older_system_python() -> None:
     result = subprocess.run(  # noqa: S603
         ["/usr/bin/python3", str(HOOK)],
         input=json.dumps(call),
+        env=hook_environment(),
         capture_output=True,
         text=True,
         check=False,
@@ -260,7 +341,12 @@ def test_other_tools_are_not_judged() -> None:
 
 def test_unreadable_input_does_not_block_and_says_so() -> None:
     result = subprocess.run(  # noqa: S603
-        [sys.executable, str(HOOK)], input="not json", capture_output=True, text=True, check=False
+        [sys.executable, str(HOOK)],
+        input="not json",
+        env=hook_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
     assert result.returncode == 1
