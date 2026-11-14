@@ -1,0 +1,96 @@
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel, Field, ValidationError
+
+from muninn.core.errors import ModelUnavailableError
+from muninn.core.flow import ModelSpec
+from muninn.core.models import Billing
+from muninn.flow.ports import ChatModel
+
+Respond = Callable[[Sequence[BaseMessage]], AIMessage]
+Answer = Callable[[Sequence[BaseMessage]], dict[str, Any]]
+
+
+def tool_call(name: str, args: dict[str, Any], call_id: str = "c1") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[{"id": call_id, "name": name, "args": args}],
+        usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
+    )
+
+
+def text(content: str) -> AIMessage:
+    return AIMessage(
+        content=content,
+        usage_metadata={"input_tokens": 100, "output_tokens": 5, "total_tokens": 105},
+    )
+
+
+class ScriptedChatModel(BaseChatModel):
+    """A chat model whose replies are computed from the conversation so far.
+
+    Stock LangChain fake models lack bind_tools and with_structured_output.
+    """
+
+    respond: Respond
+    answer: Answer
+    calls: list[str] = Field(default_factory=list)
+    failing: set[str] = Field(default_factory=set)
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        self._enter(messages)
+        return ChatResult(generations=[ChatGeneration(message=self.respond(messages))])
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        return self
+
+    def with_structured_output(self, schema: dict[str, Any] | type, **kwargs: Any) -> Any:
+        assert kwargs["include_raw"] is True
+        assert kwargs["method"] == "function_calling"
+        assert isinstance(schema, type)
+        assert issubclass(schema, BaseModel)
+
+        def structured(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+            self._enter(messages)
+            args = self.answer(messages)
+            raw = AIMessage(
+                content="",
+                tool_calls=[{"id": "final", "name": schema.__name__, "args": args}],
+                usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10},
+            )
+            try:
+                return {"raw": raw, "parsed": schema.model_validate(args), "parsing_error": None}
+            except ValidationError as error:
+                return {"raw": raw, "parsed": None, "parsing_error": error}
+
+        return RunnableLambda(structured)
+
+    def _enter(self, messages: Sequence[BaseMessage]) -> None:
+        prompt = messages[0].text
+        self.calls.append(prompt)
+        if prompt in self.failing:
+            raise RuntimeError(f"model unavailable for {prompt}")
+
+
+class FakeProvider:
+    def __init__(self, model: ChatModel | None = None, *, unavailable: str | None = None) -> None:
+        self._model = model
+        self._unavailable = unavailable
+
+    def chat_model(self, spec: ModelSpec) -> ChatModel:
+        if self._model is None or spec.provider != "codex":
+            raise ModelUnavailableError(self._unavailable or f"no provider for {spec}")
+        return self._model
+
+
+def provider_for(model: ScriptedChatModel) -> FakeProvider:
+    return FakeProvider(ChatModel(model=model, billing=Billing.SUBSCRIPTION))
