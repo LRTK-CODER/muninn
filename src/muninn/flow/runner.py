@@ -75,13 +75,19 @@ class Engine:
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
-        self.store.save_run(run)
-        self.store.write_flow(run.id, text)
-        self._mark_pending(run.id, steps)
-        return self._execute(run, steps, {"_results": {}}, _config(run.id))
+        with self.store.hold_run(run):
+            self.store.save_run(run)
+            self.store.write_flow(run.id, text)
+            self._mark_pending(run.id, steps)
+            return self._execute(run, steps, {"_results": {}}, _config(run.id))
 
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
+        with self.store.hold_run(run):
+            return self._resume(run)
+
+    def _resume(self, run: Run) -> Run:
+        run_id = run.id
         flow = Flow.model_validate_json(self.store.read_flow(run_id))
         unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
         graph = self._graph(run_id, unresolved)

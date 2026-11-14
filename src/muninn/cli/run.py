@@ -69,7 +69,8 @@ def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RU
 def list_runs(
     project: Annotated[str | None, typer.Argument(help="Only runs of this project.")] = None,
 ) -> None:
-    runs = LocalRunStore(muninn_home()).list_runs(project)
+    store = LocalRunStore(muninn_home())
+    runs = store.list_runs(project)
     if not runs:
         typer.echo("No runs.")
         return
@@ -80,7 +81,7 @@ def list_runs(
             run.id,
             run.project,
             run.flow_name,
-            run.status,
+            _status(store, run),
             run.started_at.strftime("%Y-%m-%d %H:%M"),
         )
     Console().print(table)
@@ -136,9 +137,14 @@ def _finish(store: LocalRunStore, run: Run) -> None:
         raise typer.Exit(INTERRUPTED_EXIT_CODE)
 
 
+def _status(store: LocalRunStore, run: Run) -> str:
+    stale = run.status is RunStatus.RUNNING and not store.is_run_held(run)
+    return f"{run.status} (stale)" if stale else str(run.status)
+
+
 def _print_run(store: LocalRunStore, run: Run) -> None:
     nodes = store.list_node_runs(run.id)
-    typer.echo(f"Run {run.id}: {run.status}")
+    typer.echo(f"Run {run.id}: {_status(store, run)}")
     typer.echo(f"Project {run.project}, flow {run.flow_name}, started {_stamp(run.started_at)}")
     if run.stop_reason:
         typer.echo(f"Stopped because: {run.stop_reason}")

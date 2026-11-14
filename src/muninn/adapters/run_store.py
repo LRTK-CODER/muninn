@@ -1,4 +1,6 @@
+import fcntl
 import json
+import os
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -6,7 +8,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from muninn.core.errors import ProjectExistsError, ProjectNotFoundError, RunNotFoundError
+from muninn.core.errors import (
+    ProjectExistsError,
+    ProjectNotFoundError,
+    RunInProgressError,
+    RunNotFoundError,
+)
 from muninn.core.models import (
     Billing,
     JsonObject,
@@ -34,6 +41,8 @@ CREATE TABLE IF NOT EXISTS node_runs (
     tool_calls INTEGER NOT NULL DEFAULT 0, error TEXT,
     PRIMARY KEY (run_id, node_id));
 """
+
+LOCK_FILE = "run.lock"
 
 
 def _text(value: datetime | None) -> str | None:
@@ -114,6 +123,35 @@ class LocalRunStore:
                     _text(run.ended_at),
                 ),
             )
+
+    @contextmanager
+    def hold_run(self, run: Run) -> Iterator[None]:
+        directory = self._run_dir(run)
+        directory.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RunInProgressError(
+                    f"run {run.id} is in progress in another process"
+                ) from None
+            yield
+        finally:
+            os.close(descriptor)
+
+    def is_run_held(self, run: Run) -> bool:
+        try:
+            descriptor = os.open(self._run_dir(run) / LOCK_FILE, os.O_RDONLY)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(descriptor)
+        return False
 
     def get_run(self, run_id: str) -> Run:
         with self._connect() as conn:
@@ -211,8 +249,11 @@ class LocalRunStore:
         for name in ("result.json", "conversation.jsonl"):
             (directory / name).unlink(missing_ok=True)
 
+    def _run_dir(self, run: Run) -> Path:
+        return self.project_dir(run.project) / "runs" / run.id
+
     def _run_path(self, run_id: str) -> Path:
-        return self.project_dir(self.get_run(run_id).project) / "runs" / run_id
+        return self._run_dir(self.get_run(run_id))
 
     def _node_path(self, run_id: str, node_id: str) -> Path:
         return self._run_path(run_id) / "nodes" / validate_identifier(node_id, "node id")
