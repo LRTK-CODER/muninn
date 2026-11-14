@@ -67,6 +67,7 @@ GitHub 무료 계정의 비공개 저장소라 GitHub 브랜치 보호를 쓸 �
 | `area:cli` | CLI |
 | `area:ci` | CI 연동, SARIF |
 | `area:benchmark` | 벤치마크 데이터, 점수 계산 |
+| `area:project` | 프로젝트 전체에 걸친 규칙, 결정, 설정, 도구 |
 
 ## 주석
 
