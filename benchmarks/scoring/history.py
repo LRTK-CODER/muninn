@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from benchmarks.scoring.score import Counts
+from muninn.core.models import Billing
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bench_scores (
@@ -35,7 +36,9 @@ SELECT s.run_id, s.set_name, s.case_id, s.scored_at, s.snapshot_matches,
        s.answers, s.correct, s.unknown, s.false_public, s.false_authenticated,
        s.missing, s.extra, s.public_total, s.public_caught,
        r.project, r.started_at, r.ended_at, r.note,
-       COALESCE(SUM(n.cost_usd), 0) AS cost_usd,
+       CASE WHEN COUNT(n.run_id) = COUNT(n.cost_usd)
+            THEN COALESCE(SUM(n.cost_usd), 0) END AS cost_usd,
+       GROUP_CONCAT(DISTINCT n.billing) AS billings,
        COALESCE(SUM(n.input_tokens), 0) AS input_tokens,
        COALESCE(SUM(n.output_tokens), 0) AS output_tokens
 FROM bench_scores s
@@ -59,7 +62,8 @@ class ScoreRecord:
     started_at: datetime
     ended_at: datetime | None
     note: str | None
-    cost_usd: float
+    cost_usd: float | None
+    billings: frozenset[Billing]
     input_tokens: int
     output_tokens: int
 
@@ -129,6 +133,7 @@ def _record(row: sqlite3.Row) -> ScoreRecord:
         ended_at=None if ended is None else datetime.fromisoformat(ended),
         note=row["note"],
         cost_usd=row["cost_usd"],
+        billings=frozenset(Billing(b) for b in (row["billings"] or "").split(",") if b),
         input_tokens=row["input_tokens"],
         output_tokens=row["output_tokens"],
     )

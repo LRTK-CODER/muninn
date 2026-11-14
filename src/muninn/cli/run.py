@@ -9,7 +9,7 @@ from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.codex import CodexProvider
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
-from muninn.cli.common import fail, local_time
+from muninn.cli.common import cost_text, fail, local_time, total_cost
 from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
     FlowLoadError,
@@ -152,26 +152,29 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(f"Project {run.project}, flow {run.flow_name}, started {local_time(run.started_at)}")
     if run.stop_reason:
         typer.echo(f"Stopped because: {run.stop_reason}")
-    table = Table("Node", "Status", "Time", "Tokens in/out", "Tool calls")
+    table = Table("Node", "Status", "Time", "Tokens in/out", "Cost", "Tool calls")
     for node in nodes:
         table.add_row(
             node.node_id,
             node.status,
             _duration(node),
             f"{node.input_tokens}/{node.output_tokens}",
+            cost_text(node.cost_usd, []),
             str(node.tool_calls),
         )
     Console().print(table)
     typer.echo(
         f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
-        f"{sum(n.output_tokens for n in nodes)}. Cost is not computed yet."
+        f"{sum(n.output_tokens for n in nodes)}. "
+        f"Cost: {cost_text(total_cost(n.cost_usd for n in nodes), (n.billing for n in nodes))}."
     )
 
 
 def _describe(node: NodeRun) -> str:
     return (
         f"{node.model}, {node.billing}, {_duration(node)}, tokens "
-        f"{node.input_tokens}/{node.output_tokens}, {node.tool_calls} tool calls"
+        f"{node.input_tokens}/{node.output_tokens}, "
+        f"{cost_text(node.cost_usd, [])}, {node.tool_calls} tool calls"
     )
 
 

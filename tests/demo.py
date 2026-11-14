@@ -31,7 +31,7 @@ SCHEMAS: dict[str, type[NodeResult]] = {**RESULT_SCHEMAS, "files": Files, "summa
 
 FLOW = """\
 name: demo
-model: codex:scripted
+model: MODEL
 nodes:
   - id: list
     kind: agent
@@ -50,12 +50,12 @@ nodes:
 """
 
 
-def write_flow(directory: Path) -> Path:
+def write_flow(directory: Path, model: str = "codex:scripted") -> Path:
     (directory / "prompts").mkdir(parents=True)
     for name in ("list", "auth", "report"):
         (directory / "prompts" / f"{name}.md").write_text(name.upper(), encoding="utf-8")
     path = directory / "flow.yaml"
-    path.write_text(FLOW, encoding="utf-8")
+    path.write_text(FLOW.replace("MODEL", model), encoding="utf-8")
     return path
 
 

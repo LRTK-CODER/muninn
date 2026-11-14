@@ -22,6 +22,7 @@ from muninn.core.models import (
     new_run_id,
 )
 from muninn.core.ports import RunStore
+from muninn.core.pricing import Price, price_for
 from muninn.core.results import RESULT_SCHEMAS, NodeResult
 from muninn.flow.agent import AgentTask, run_agent
 from muninn.flow.ports import (
@@ -61,6 +62,7 @@ class Step:
     spec: str
     chat: ChatModel | None
     tools: list[BaseTool]
+    price: Price | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +152,7 @@ class Engine:
                 if position >= resolve_from
                 else None,
                 tools=build_tools(sandbox, node.tools),
+                price=price_for(flow.model_for(node).name),
             )
             for position, node in enumerate(flow.nodes)
         ]
@@ -209,7 +212,7 @@ class Engine:
             if chat is None:
                 raise NodeFailedError(node.id, "no model was resolved for this node")
             self.store.reset_node(run_id, node.id)
-            transcript = Transcript(self.store, run_id, node.id, self.observer)
+            transcript = Transcript(self.store, run_id, node.id, self.observer, step.price)
             started = _now()
 
             def record(status: NodeStatus, error: str | None = None) -> None:
@@ -227,6 +230,7 @@ class Engine:
                         billing=chat.billing,
                         input_tokens=transcript.input_tokens,
                         output_tokens=transcript.output_tokens,
+                        cost_usd=transcript.cost_usd,
                         tool_calls=transcript.tool_calls,
                         error=error,
                     )

@@ -25,7 +25,16 @@ from muninn.core.models import (
     validate_identifier,
 )
 
-SCHEMA = """
+NODE_RUNS_COLUMNS = """(
+    run_id TEXT NOT NULL REFERENCES runs(id), node_id TEXT NOT NULL, position INTEGER NOT NULL,
+    kind TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+    model TEXT, billing TEXT, input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL,
+    tool_calls INTEGER NOT NULL DEFAULT 0, error TEXT,
+    PRIMARY KEY (run_id, node_id))"""
+
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS projects (
     name TEXT PRIMARY KEY, source TEXT NOT NULL, source_snapshot TEXT NOT NULL,
     created_at TEXT NOT NULL);
@@ -33,14 +42,26 @@ CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name),
     flow_name TEXT NOT NULL, flow_sha256 TEXT NOT NULL, source_snapshot TEXT NOT NULL,
     note TEXT, status TEXT NOT NULL, stop_reason TEXT, started_at TEXT NOT NULL, ended_at TEXT);
-CREATE TABLE IF NOT EXISTS node_runs (
-    run_id TEXT NOT NULL REFERENCES runs(id), node_id TEXT NOT NULL, position INTEGER NOT NULL,
-    kind TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, ended_at TEXT,
-    model TEXT, billing TEXT, input_tokens INTEGER NOT NULL DEFAULT 0,
-    output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
-    tool_calls INTEGER NOT NULL DEFAULT 0, error TEXT,
-    PRIMARY KEY (run_id, node_id));
+CREATE TABLE IF NOT EXISTS node_runs """
+    + NODE_RUNS_COLUMNS
+    + ";"
+)
+
+MAKE_COST_NULLABLE = (
+    "BEGIN IMMEDIATE; DROP TABLE IF EXISTS node_runs_new; CREATE TABLE node_runs_new "
+    + NODE_RUNS_COLUMNS
+    + """;
+INSERT INTO node_runs_new
+SELECT run_id, node_id, position, kind, status, started_at, ended_at, model, billing,
+       input_tokens, output_tokens,
+       CASE WHEN input_tokens + output_tokens > 0 AND cost_usd = 0 THEN NULL ELSE cost_usd END,
+       tool_calls, error
+FROM node_runs;
+DROP TABLE node_runs;
+ALTER TABLE node_runs_new RENAME TO node_runs;
+COMMIT;
 """
+)
 
 LOCK_FILE = "run.lock"
 
@@ -59,6 +80,7 @@ class LocalRunStore:
         home.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            _make_cost_nullable(conn)
 
     def project_dir(self, name: str) -> Path:
         return self._home / "projects" / validate_identifier(name, "project name")
@@ -294,6 +316,12 @@ def _node_run(row: sqlite3.Row) -> NodeRun:
             "ended_at": _time(values["ended_at"]),
         }
     )
+
+
+def _make_cost_nullable(conn: sqlite3.Connection) -> None:
+    columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(node_runs)")}
+    if columns["cost_usd"]["notnull"]:
+        conn.executescript(MAKE_COST_NULLABLE)
 
 
 def _drop_partial_last_line(path: Path) -> None:

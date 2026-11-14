@@ -87,7 +87,7 @@ class NodeRun:
     billing: Billing | None = None
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float | None = 0.0
     tool_calls: int = 0
     error: str | None = None
 

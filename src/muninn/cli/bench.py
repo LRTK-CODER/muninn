@@ -25,7 +25,7 @@ from benchmarks.scoring.score import CaseScore, Counts, Outcome, score_case  # n
 from benchmarks.scoring.sources import SourceFetchError, fetch_source  # noqa: E402
 from muninn.adapters.paths import muninn_home  # noqa: E402
 from muninn.adapters.run_store import LocalRunStore  # noqa: E402
-from muninn.cli.common import fail, format_seconds, local_time  # noqa: E402
+from muninn.cli.common import cost_text, fail, format_seconds, local_time  # noqa: E402
 from muninn.core.errors import RunNotFoundError  # noqa: E402
 from muninn.core.ports import RunStore  # noqa: E402
 
@@ -248,7 +248,7 @@ def _print_history(records: list[ScoreRecord]) -> None:
             "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
             _precision(record.counts),
             str(record.counts.unknown),
-            f"${record.cost_usd:.2f}" if record.cost_usd else "-",
+            cost_text(record.cost_usd, record.billings),
             f"{record.input_tokens}/{record.output_tokens}",
             _seconds(record.seconds),
             "ok" if record.snapshot_matches else "differs",

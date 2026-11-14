@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -251,3 +252,51 @@ def test_reset_node_drops_its_result_and_conversation_only(started: LocalRunStor
 
 def test_source_dir_is_inside_the_project_folder(store: LocalRunStore, muninn_home: Path) -> None:
     assert store.source_dir("demo") == muninn_home / "projects" / "demo" / "source"
+
+
+def test_an_unknown_cost_is_kept_apart_from_a_zero_cost(started: LocalRunStore) -> None:
+    started.save_node_run(node("auth", 0, cost_usd=None))
+    started.save_node_run(node("report", 1, cost_usd=0.0))
+
+    auth, report = started.list_node_runs(RUN_ID)
+    assert (auth.cost_usd, report.cost_usd) == (None, 0.0)
+
+
+OLD_NODE_RUNS = """
+CREATE TABLE node_runs (
+    run_id TEXT NOT NULL REFERENCES runs(id), node_id TEXT NOT NULL, position INTEGER NOT NULL,
+    kind TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+    model TEXT, billing TEXT, input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0, error TEXT,
+    PRIMARY KEY (run_id, node_id));
+"""
+
+
+def test_a_database_from_before_costs_were_computed_reads_them_as_unknown(
+    muninn_home: Path,
+) -> None:
+    first = LocalRunStore(muninn_home)
+    first.add_project(project())
+    first.save_run(run())
+    with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn:
+        conn.executescript("DROP TABLE node_runs;" + OLD_NODE_RUNS)
+        conn.executemany(
+            "INSERT INTO node_runs (run_id, node_id, position, kind, status, input_tokens, "
+            "output_tokens, cost_usd) VALUES (?, ?, ?, 'agent', ?, ?, ?, ?)",
+            [
+                (RUN_ID, "endpoints", 0, "succeeded", 1200, 80, 0),
+                (RUN_ID, "report", 1, "pending", 0, 0, 0),
+                (RUN_ID, "priced", 2, "succeeded", 1200, 80, 0.0123),
+            ],
+        )
+        conn.commit()
+
+    migrated = LocalRunStore(muninn_home)
+    endpoints, report, priced = migrated.list_node_runs(RUN_ID)
+
+    assert (endpoints.input_tokens, endpoints.cost_usd) == (1200, None)
+    assert report.cost_usd == 0.0
+    assert priced.cost_usd == 0.0123
+    migrated.save_node_run(node("endpoints", 0, cost_usd=None))
+    assert LocalRunStore(muninn_home).list_node_runs(RUN_ID)[0].cost_usd is None
