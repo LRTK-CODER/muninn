@@ -1,6 +1,5 @@
 import json
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -19,7 +18,7 @@ from muninn.core.errors import (
     RunNotFoundError,
     RunNotResumableError,
 )
-from muninn.core.flow import load_flow
+from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
@@ -34,10 +33,7 @@ INTERRUPTED_EXIT_CODE = 130
 def start(
     ctx: typer.Context,
     project: Annotated[str, typer.Argument(help="Project name.")],
-    flow: Annotated[
-        Path,
-        typer.Option(help="Flow file to run.", exists=True, dir_okay=False, resolve_path=True),
-    ],
+    flow: Annotated[str, typer.Option(help="Flow file, or the name of a bundled flow.")],
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -45,7 +41,7 @@ def start(
     except ProjectNotFoundError as error:
         fail(str(error))
     try:
-        loaded = load_flow(flow)
+        loaded = load_flow(resolve_flow(flow))
     except FlowLoadError as error:
         fail(str(error))
     provider = _model_provider(ctx)
