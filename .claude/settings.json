@@ -15,5 +15,18 @@
       "Read(./benchmarks/dev/**)",
       "Read(./benchmarks/holdout/**)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Glob|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_benchmark_data.py\""
+          }
+        ]
+      }
+    ]
   }
 }

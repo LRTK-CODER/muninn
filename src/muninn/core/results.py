@@ -39,7 +39,7 @@ class AuthenticatedEndpoint(BaseModel):
 
     method: str
     path: str
-    access: Literal["public", "authenticated"]
+    access: Literal["public", "authenticated", "unknown"]
     reason: str
     found_by: str
     evidence: list[Evidence]

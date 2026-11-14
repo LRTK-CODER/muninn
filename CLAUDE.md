@@ -22,6 +22,8 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 - `writing.md`: 다른 사람이 읽는 글을 쓸 때
 - `secrets.md`: API 키와 토큰 다루기
 
+벤치마크 정답(`benchmarks/dev`, `benchmarks/holdout`)은 개발 에이전트가 읽을 수 없다. `Read` 금지 설정과 `.claude/hooks/block_benchmark_data.py` 훅이 막는다. 정답을 옮기는 사람이나 비개발 에이전트는 세션을 `MUNINN_BENCHMARK_DATA=allow`로 시작한다. 정답 형식은 `tests/data/benchmark/FORMAT.md`에 있다.
+
 ## 처음 받았을 때
 
 - `git config core.hooksPath .githooks`

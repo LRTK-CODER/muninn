@@ -1,0 +1,87 @@
+{
+  "format_version": 1,
+  "project": "fakeshop",
+  "service": "shop",
+  "cell": "express",
+  "origin": {
+    "repository": "https://example.invalid/fakeshop.git",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "path": "services/shop"
+  },
+  "snapshot": {
+    "kind": "content-sha256",
+    "value": "0a509f08e6b0812a83b50a1c52bd8491d6de3892c0452520eb9ddbca4b352c8a"
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "status": "no_check_found",
+      "evidence": [{"file": "shop/routes.js", "line": 3, "kind": "route"}],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "fixture",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/products",
+      "status": "explicit_public",
+      "evidence": [{"file": "shop/routes.js", "line": 5, "kind": "public_declaration"}],
+      "sensitivity_note": null,
+      "note": "The listing is public on purpose.",
+      "labeled_by": "fixture",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/products/{product_id}",
+      "status": "no_check_found",
+      "evidence": [{"file": "shop/routes.js", "line": 7, "kind": "route"}],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "fixture",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/products",
+      "status": "authenticated",
+      "evidence": [{"file": "shop/routes.js", "line": 9, "kind": "auth_check"}],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "fixture",
+      "is_confirmed": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/products/{product_id}",
+      "status": "authenticated",
+      "evidence": [{"file": "shop/routes.js", "line": 11, "kind": "auth_check"}],
+      "sensitivity_note": "Deletes catalog data.",
+      "note": null,
+      "labeled_by": "fixture",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/admin/stats",
+      "status": "unknown",
+      "evidence": [{"file": "shop/routes.js", "line": 13, "kind": "other"}],
+      "sensitivity_note": null,
+      "note": "A gateway outside the copy may guard it.",
+      "labeled_by": "fixture",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/legacy",
+      "status": "undecided",
+      "evidence": [{"file": "shop/routes.js", "line": 15, "kind": "route"}],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "fixture",
+      "is_confirmed": false
+    }
+  ]
+}
