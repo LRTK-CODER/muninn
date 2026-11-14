@@ -1,68 +1,11 @@
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from benchmark_support import FAKESHOP_SNAPSHOT, FAKESHOP_SOURCE
+from benchmark_support import PINNED_HASH, case_for, commit_all, make_repository
 from benchmarks.scoring.answers import AnswerFile, Case
 from benchmarks.scoring.sources import SourceFetchError, fetch_source, sources_dir
-
-PINNED_HASH = FAKESHOP_SNAPSHOT.removeprefix("content-sha256:")
-GIT = shutil.which("git") or "git"
-
-
-def git(directory: Path, *arguments: str) -> str:
-    done = subprocess.run(  # noqa: S603
-        [
-            GIT,
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "user.name=fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            *arguments,
-        ],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return done.stdout.strip()
-
-
-def make_repository(root: Path, subdirectory: str) -> tuple[Path, str]:
-    repository = root / "origin"
-    repository.mkdir()
-    git(repository, "init", "--quiet", "--initial-branch", "trunk")
-    shutil.copytree(FAKESHOP_SOURCE, repository / subdirectory, symlinks=True, dirs_exist_ok=True)
-    return repository, commit_all(repository)
-
-
-def commit_all(repository: Path) -> str:
-    git(repository, "add", "--all")
-    git(repository, "commit", "--quiet", "--message", "fixture")
-    return git(repository, "rev-parse", "HEAD")
-
-
-def case_for(
-    fakeshop_raw: dict[str, Any],
-    repository: Path,
-    commit: str,
-    *,
-    path: str,
-    snapshot: dict[str, str] | None = None,
-) -> Case:
-    raw = {
-        **fakeshop_raw,
-        "origin": {"repository": str(repository), "commit": commit, "path": path},
-        "snapshot": snapshot or {"kind": "content-sha256", "value": PINNED_HASH},
-    }
-    return Case(id="fakeshop", answers=AnswerFile.model_validate(raw))
 
 
 def test_the_pinned_commit_is_fetched_verified_and_kept_under_its_content_hash(

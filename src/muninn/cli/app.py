@@ -10,6 +10,14 @@ app.add_typer(project_app)
 app.add_typer(run_app)
 app.add_typer(node_app)
 
+try:
+    from muninn.cli.bench import bench_app
+except ModuleNotFoundError as error:
+    if error.name != "benchmarks":
+        raise
+else:
+    app.add_typer(bench_app)
+
 
 @app.callback()
 def main() -> None:
