@@ -7,7 +7,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, Field, ValidationError
 
-from muninn.core.errors import ModelUnavailableError
+from muninn.core.errors import ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.flow.ports import ChatModel
@@ -41,6 +41,7 @@ class ScriptedChatModel(BaseChatModel):
     answer: Answer
     calls: list[str] = Field(default_factory=list)
     failing: set[str] = Field(default_factory=set)
+    limited: set[str] = Field(default_factory=set)
 
     @property
     def _llm_type(self) -> str:
@@ -77,6 +78,8 @@ class ScriptedChatModel(BaseChatModel):
     def _enter(self, messages: Sequence[BaseMessage]) -> None:
         prompt = messages[0].text
         self.calls.append(prompt)
+        if prompt in self.limited:
+            raise UsageLimitError(f"usage limit reached for {prompt}")
         if prompt in self.failing:
             raise RuntimeError(f"model unavailable for {prompt}")
 
