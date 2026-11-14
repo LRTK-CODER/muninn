@@ -1,0 +1,25 @@
+[project]
+name = "muninn"
+version = "0.0.0"
+requires-python = ">=3.13"
+dependencies = [
+    "typer>=0.15",
+    "rich>=13",
+]
+
+[project.scripts]
+muninn = "muninn.cli.app:app"
+
+[build-system]
+requires = ["uv_build>=0.12.13,<0.13"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "mypy",
+    "import-linter",
+    "pytest",
+    "pytest-socket",
+    "hypothesis",
+]
