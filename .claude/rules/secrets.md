@@ -5,13 +5,13 @@
 - **API 키는 환경 변수에 둔다:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
   - 로컬에서는 저장소 루트의 `.env`에서 읽는다.
   - CI에서는 CI의 비밀값 설정으로 같은 이름의 환경 변수를 넣는다.
-  - 필요한 변수 이름은 `.env.example`에 값 없이 적는다. `.env.example`만 커밋한다.
+  - 필요한 변수 이름은 `env.example`에 값 없이 적는다. 앞에 점이 없어서 `.env*` 읽기 금지와 `.gitignore`에 걸리지 않는다.
 - **Codex 로그인 토큰은 `~/.muninn/auth/codex.json`에 둔다.** 권한은 0600이다. muninn이 로그인과 토큰 갱신 때 직접 쓰고 읽는다.
 - 다른 설정도 지금은 `.env`에 둔다. 설정이 많아져 분리가 필요해지면 `~/.muninn/`으로 옮긴다.
 
 ## 새지 않게 막는 것
 
-1. `.gitignore`가 `.env`와 `.env.*`를 뺀다. `.env.example`만 예외다.
+1. `.gitignore`가 `.env`와 `.env.*`를 뺀다.
 2. 커밋 직전에 gitleaks가 스테이지된 변경을 검사한다(`.githooks/pre-commit`). 비밀값이 보이면 커밋이 막힌다.
    - 저장소를 새로 받으면 한 번 실행한다: `git config core.hooksPath .githooks`
    - gitleaks가 없으면 커밋이 막힌다. `brew install gitleaks`로 설치한다.
