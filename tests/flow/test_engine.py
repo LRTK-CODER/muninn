@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -14,6 +14,7 @@ from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotResum
 from muninn.core.flow import load_flow
 from muninn.core.models import Billing, NodeStatus, Project, RunStatus
 from muninn.core.results import NodeResult
+from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
 from muninn.flow.runner import Engine
 
 
@@ -331,3 +332,49 @@ def test_a_node_id_longer_than_the_storage_limit_is_rejected_at_load(env: Env) -
 
     with pytest.raises(FlowLoadError, match=r"nodes\.0\.id"):
         load_flow(env.flow_path, SCHEMAS)
+
+
+def test_the_observer_sees_each_node_start_progress_and_finish(env: Env) -> None:
+    events: list[RunEvent] = []
+    engine = replace(env.engine, observer=events.append)
+
+    engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    assert [e for e in events if isinstance(e, NodeStarted)] == [
+        NodeStarted("list", 0, 3),
+        NodeStarted("auth", 1, 3),
+        NodeStarted("report", 2, 3),
+    ]
+    listing = [e for e in events if isinstance(e, NodeProgress) and e.node_id == "list"]
+    assert [e.tool for e in listing] == [None, "list_files", None, "read_file", None, None]
+    assert listing[-1] == NodeProgress("list", None, 307, 28, 2)
+    done = [e for e in events if isinstance(e, NodeFinished)]
+    assert [(e.node_id, e.status, e.error) for e in done] == [
+        ("list", NodeStatus.SUCCEEDED, None),
+        ("auth", NodeStatus.SUCCEEDED, None),
+        ("report", NodeStatus.SUCCEEDED, None),
+    ]
+    assert (done[0].input_tokens, done[0].output_tokens, done[0].tool_calls) == (307, 28, 2)
+    assert events[0] == NodeStarted("list", 0, 3)
+    assert isinstance(events[-1], NodeFinished)
+
+
+def test_the_observer_sees_a_failure_and_a_resume_reports_the_real_position(env: Env) -> None:
+    events: list[RunEvent] = []
+    engine = replace(env.engine, observer=events.append)
+    env.model.failing.add("AUTH")
+    run = engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    failure = events[-1]
+    assert isinstance(failure, NodeFinished)
+    assert (failure.node_id, failure.status) == ("auth", NodeStatus.FAILED)
+    assert failure.error == "model unavailable for AUTH"
+
+    env.model.failing.clear()
+    events.clear()
+    engine.resume(run.id)
+
+    assert [e for e in events if isinstance(e, NodeStarted)] == [
+        NodeStarted("auth", 1, 3),
+        NodeStarted("report", 2, 3),
+    ]

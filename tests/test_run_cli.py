@@ -218,3 +218,32 @@ def test_checkpoints_live_in_the_same_database_as_the_run_record(
     with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
     assert {"runs", "node_runs", "checkpoints", "writes"} <= tables
+
+
+def test_progress_goes_to_stderr_and_the_summary_stays_on_stdout(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    model.failing.add("AUTH")
+
+    failed = start(flow, model)
+    run_id = run_id_in(failed)
+    model.failing.clear()
+    resumed = runner.invoke(
+        app, ["run", "resume", run_id], obj={"model_provider": provider_for(model)}
+    )
+
+    assert failed.stderr.splitlines()[:4] == [
+        "[1/3] list started",
+        "[1/3] list succeeded  0s  2 tool calls  tokens 307/28",
+        "[2/3] auth started",
+        "[2/3] auth failed  0s  0 tool calls  tokens 0/0  error: model unavailable for AUTH",
+    ]
+    assert "[1/3]" not in failed.stdout
+    assert f"Run {run_id}: failed" in failed.stdout
+    assert [line.split("  ")[0] for line in resumed.stderr.splitlines()] == [
+        "[2/3] auth started",
+        "[2/3] auth succeeded",
+        "[3/3] report started",
+        "[3/3] report succeeded",
+    ]
+    assert f"Run {run_id}: succeeded" in resumed.stdout

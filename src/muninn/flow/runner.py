@@ -24,7 +24,14 @@ from muninn.core.models import (
 from muninn.core.ports import RunStore
 from muninn.core.results import RESULT_SCHEMAS, NodeResult
 from muninn.flow.agent import AgentTask, run_agent
-from muninn.flow.ports import ChatModel, ModelProvider
+from muninn.flow.ports import (
+    ChatModel,
+    ModelProvider,
+    NodeFinished,
+    NodeStarted,
+    RunObserver,
+    ignore_events,
+)
 from muninn.flow.tools import SourceSandbox, build_tools
 from muninn.flow.transcript import Transcript
 
@@ -62,6 +69,7 @@ class Engine:
     provider: ModelProvider
     checkpointer: BaseCheckpointSaver[Any]
     schemas: Mapping[str, type[NodeResult]] = field(default_factory=lambda: RESULT_SCHEMAS)
+    observer: RunObserver = ignore_events
 
     def start(self, project: Project, flow: Flow) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
@@ -184,13 +192,15 @@ class Engine:
         builder = StateGraph(FlowState)
         previous = START
         for step in steps:
-            builder.add_node(step.node.id, self._node_function(run_id, step))
+            builder.add_node(step.node.id, self._node_function(run_id, step, len(steps)))
             builder.add_edge(previous, step.node.id)
             previous = step.node.id
         builder.add_edge(previous, END)
         return builder.compile(checkpointer=self.checkpointer)
 
-    def _node_function(self, run_id: str, step: Step) -> RunnableLambda[FlowState, dict[str, Any]]:
+    def _node_function(
+        self, run_id: str, step: Step, total: int
+    ) -> RunnableLambda[FlowState, dict[str, Any]]:
         node = step.node
         schema = self._schema(node)
 
@@ -199,10 +209,11 @@ class Engine:
             if chat is None:
                 raise NodeFailedError(node.id, "no model was resolved for this node")
             self.store.reset_node(run_id, node.id)
-            transcript = Transcript(self.store, run_id, node.id)
+            transcript = Transcript(self.store, run_id, node.id, self.observer)
             started = _now()
 
             def record(status: NodeStatus, error: str | None = None) -> None:
+                ended = None if status is NodeStatus.RUNNING else _now()
                 self.store.save_node_run(
                     NodeRun(
                         run_id=run_id,
@@ -211,7 +222,7 @@ class Engine:
                         kind=node.kind,
                         status=status,
                         started_at=started,
-                        ended_at=None if status is NodeStatus.RUNNING else _now(),
+                        ended_at=ended,
                         model=step.spec,
                         billing=chat.billing,
                         input_tokens=transcript.input_tokens,
@@ -220,8 +231,21 @@ class Engine:
                         error=error,
                     )
                 )
+                if ended is not None:
+                    self.observer(
+                        NodeFinished(
+                            node_id=node.id,
+                            status=status,
+                            seconds=(ended - started).total_seconds(),
+                            input_tokens=transcript.input_tokens,
+                            output_tokens=transcript.output_tokens,
+                            tool_calls=transcript.tool_calls,
+                            error=error,
+                        )
+                    )
 
             record(NodeStatus.RUNNING)
+            self.observer(NodeStarted(node.id, step.position, total))
             try:
                 result = run_agent(
                     AgentTask(node, schema, state["_results"]), chat.model, step.tools, transcript

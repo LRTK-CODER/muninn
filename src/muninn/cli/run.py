@@ -1,5 +1,4 @@
 import json
-from datetime import datetime
 from typing import Annotated, Any
 
 import typer
@@ -10,7 +9,8 @@ from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.codex import CodexProvider
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
-from muninn.cli.common import fail
+from muninn.cli.common import fail, local_time
+from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
     FlowLoadError,
     ModelUnavailableError,
@@ -45,9 +45,9 @@ def start(
     except FlowLoadError as error:
         fail(str(error))
     provider = _model_provider(ctx)
-    with open_checkpointer(muninn_home()) as saver:
+    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         try:
-            run = Engine(store, provider, saver).start(found, loaded)
+            run = Engine(store, provider, saver, observer=progress).start(found, loaded)
         except ModelUnavailableError as error:
             fail(str(error))
     _finish(store, run)
@@ -57,9 +57,9 @@ def start(
 def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
     store = LocalRunStore(muninn_home())
     provider = _model_provider(ctx)
-    with open_checkpointer(muninn_home()) as saver:
+    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         try:
-            run = Engine(store, provider, saver).resume(run_id)
+            run = Engine(store, provider, saver, observer=progress).resume(run_id)
         except (RunNotFoundError, RunNotResumableError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
@@ -82,7 +82,7 @@ def list_runs(
             run.project,
             run.flow_name,
             _status(store, run),
-            run.started_at.strftime("%Y-%m-%d %H:%M"),
+            local_time(run.started_at),
         )
     Console().print(table)
 
@@ -127,6 +127,10 @@ def _model_provider(ctx: typer.Context) -> ModelProvider:
     return provider or CodexProvider(muninn_home())
 
 
+def _progress() -> RunProgress:
+    return RunProgress(Console(stderr=True))
+
+
 def _finish(store: LocalRunStore, run: Run) -> None:
     _print_run(store, run)
     if run.status is RunStatus.FAILED:
@@ -145,7 +149,7 @@ def _status(store: LocalRunStore, run: Run) -> str:
 def _print_run(store: LocalRunStore, run: Run) -> None:
     nodes = store.list_node_runs(run.id)
     typer.echo(f"Run {run.id}: {_status(store, run)}")
-    typer.echo(f"Project {run.project}, flow {run.flow_name}, started {_stamp(run.started_at)}")
+    typer.echo(f"Project {run.project}, flow {run.flow_name}, started {local_time(run.started_at)}")
     if run.stop_reason:
         typer.echo(f"Stopped because: {run.stop_reason}")
     table = Table("Node", "Status", "Time", "Tokens in/out", "Tool calls")
@@ -175,10 +179,6 @@ def _duration(node: NodeRun) -> str:
     if node.started_at is None or node.ended_at is None:
         return "-"
     return f"{(node.ended_at - node.started_at).total_seconds():.1f}s"
-
-
-def _stamp(value: datetime) -> str:
-    return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _format_message(message: dict[str, Any]) -> str:
