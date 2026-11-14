@@ -1,0 +1,789 @@
+{
+  "format_version": 1,
+  "project": "crapi",
+  "service": "identity",
+  "cell": "java_spring",
+  "origin": {
+    "repository": "https://github.com/OWASP/crAPI",
+    "commit": "b5fc307f3e5f875809b095b771108ef342a33724",
+    "path": "services/identity"
+  },
+  "snapshot": {
+    "kind": "content-sha256",
+    "value": "e551e30ea2bcb53895c81c65653dbb061568f8814b4ae33ea19145ef6fffd80e"
+  },
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/forget-password",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 111,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "GET",
+      "path": "/identity/api/auth/jwks.json",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 101,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/login",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 55,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/reset-test-users",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 180,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/signup",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 71,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/unlock",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 199,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/v2.7/user/login-with-token",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 169,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/v2/check-otp",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 126,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/v3/check-otp",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 141,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/v4.0/user/login-with-token",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 157,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/auth/verify",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/AuthController.java",
+          "line": 88,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 82,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/identity/api/v2/admin/videos/{video_id}",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 129,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/change-email",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ChangeEmailController.java",
+          "line": 41,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/change-phone-number",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ChangePhoneController.java",
+          "line": 26,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/identity/api/v2/user/dashboard",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/UserController.java",
+          "line": 43,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 86,
+          "kind": "public_declaration"
+        },
+        {
+          "file": "src/main/java/com/crapi/service/Impl/UserServiceImpl.java",
+          "line": 214,
+          "kind": "other"
+        }
+      ],
+      "sensitivity_note": "토큰 서명을 검증하지 않고 사용자 정보를 돌려준다(의도한 취약점)",
+      "note": "설정상 공개. 핸들러가 서명을 검증하지 않고 토큰을 읽는다. 토큰이 없으면 오류가 나지만 의도한 검사가 아니라 우연한 오류라 공개로 본다(소유자 기준)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/pictures",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 60,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/reset-password",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/UserController.java",
+          "line": 58,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/verify-email-token",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ChangeEmailController.java",
+          "line": 59,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/verify-phone-otp",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ChangePhoneController.java",
+          "line": 44,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/user/videos",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 78,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/identity/api/v2/user/videos/convert_video",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 145,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/identity/api/v2/user/videos/{video_id}",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 113,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/identity/api/v2/user/videos/{video_id}",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 42,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/identity/api/v2/user/videos/{video_id}",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ProfileController.java",
+          "line": 95,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/vehicle/add_vehicle",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/VehicleController.java",
+          "line": 60,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/vehicle/register_vehicle",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/VehicleController.java",
+          "line": 47,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/api/v2/vehicle/resend_email",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/VehicleController.java",
+          "line": 74,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/identity/api/v2/vehicle/vehicles",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/VehicleController.java",
+          "line": 88,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/identity/api/v2/vehicle/{carId}/location",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/VehicleController.java",
+          "line": 121,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 92,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": "약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/identity/health_check",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/HealthCheckController.java",
+          "line": 28,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 84,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": null,
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    },
+    {
+      "method": "POST",
+      "path": "/identity/management/admin/lockUser",
+      "status": "authenticated",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ManagementControlller.java",
+          "line": 48,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 90,
+          "kind": "auth_check"
+        }
+      ],
+      "sensitivity_note": "관리자 기능(사용자 잠금)",
+      "note": "ADMIN 역할. 약한 인증: JWT 서명을 검증하지 않는다(`Authorization: ApiKey` 헤더면 전역 필터가 서명 검증 없이 사용자 이름을 꺼낸다, JwtAuthTokenFilter.java:213)",
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true,
+      "weak_auth": {
+        "file": "src/main/java/com/crapi/config/JwtProvider.java",
+        "line": 126,
+        "is_confirmed": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/identity/management/user/apikey",
+      "status": "explicit_public",
+      "evidence": [
+        {
+          "file": "src/main/java/com/crapi/controller/ManagementControlller.java",
+          "line": 56,
+          "kind": "route"
+        },
+        {
+          "file": "src/main/java/com/crapi/config/WebSecurityConfig.java",
+          "line": 88,
+          "kind": "public_declaration"
+        }
+      ],
+      "sensitivity_note": "자격 증명을 받아 API 키를 발급한다",
+      "note": null,
+      "labeled_by": "구현 워커 초안(#1464)",
+      "is_confirmed": true
+    }
+  ]
+}

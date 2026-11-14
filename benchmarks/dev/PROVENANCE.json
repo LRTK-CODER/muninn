@@ -1,5 +1,14 @@
 {
   "files": {
+    "crapi.json": {
+      "oml_commit": "f68646a93af31de016657ad51ea58f7063a62455",
+      "sha256": "9b79d0e5d81f3036f34f1566c394fb9b276ba2956a51caab4e80e8b8b7223699",
+      "endpoints": 32,
+      "statuses": {
+        "authenticated": 18,
+        "explicit_public": 14
+      }
+    },
     "vampi.json": {
       "oml_commit": "f68646a93af31de016657ad51ea58f7063a62455",
       "sha256": "17816865236c8ff867f0b90ae973f687ea5e8f1fcd1384f0317c50b31a1b42cf",
