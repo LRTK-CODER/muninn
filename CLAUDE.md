@@ -6,7 +6,8 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 
 ## 현재 상태
 
-- 코드는 아직 없다.
+- 코드는 프로젝트 뼈대뿐이다. `src/muninn/{core,flow,adapters,cli,api}`는 비어 있고, CLI는 `muninn --help`만 동작한다.
+- 모든 PR이 같은 검사를 통과해야 한다: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy --strict`, `uv run lint-imports`, `uv run pytest`.
 - 설계는 초안이다: `docs/superpowers/specs/2026-11-14-muninn-design.md`. 초안의 항목은 조사를 거쳐 결정 파일이 생겨야 확정된다.
 - 확정된 결정: `docs/decisions/`. 코드를 짜기 전에 먼저 확인한다.
 - 진행 중인 조사: GitHub Issue 중 `research` 라벨.
@@ -24,4 +25,5 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 ## 처음 받았을 때
 
 - `git config core.hooksPath .githooks`
+- `uv sync`
 - `brew install gitleaks`
