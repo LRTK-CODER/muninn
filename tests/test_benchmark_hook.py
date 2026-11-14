@@ -174,6 +174,64 @@ def test_shell_commands_that_only_score_or_touch_code_are_allowed(command: str) 
     assert result.returncode == 0, result.stderr
 
 
+SCORING = REPOSITORY / "benchmarks" / "scoring"
+
+
+@pytest.mark.parametrize(
+    ("command", "cwd"),
+    [
+        ("cat ../dev/answers/example.json", SCORING),
+        ("cat answers/example.json", REPOSITORY / "benchmarks" / "dev"),
+        ("ls", REPOSITORY / "benchmarks" / "holdout" / "answers"),
+        ("grep -r label .", REPOSITORY),
+        ("grep -rn label ..", SCORING),
+        ("find . -name '*.json'", REPOSITORY),
+        ("find ../.. -name '*.json'", SCORING),
+        ("du -a " + str(REPOSITORY), REPOSITORY / "src"),
+    ],
+)
+def test_shell_commands_are_judged_from_their_working_directory(command: str, cwd: Path) -> None:
+    assert bash(command, cwd=cwd).returncode == BLOCKED, command
+
+
+@pytest.mark.parametrize(
+    ("command", "cwd"),
+    [
+        ("cat score.py", SCORING),
+        ("cat ../scoring/score.py", SCORING),
+        ("rg -n status .", REPOSITORY),
+        ("find src tests -name '*.py'", REPOSITORY),
+        ("grep -rn label src", REPOSITORY),
+        ("grep -n label README.md", REPOSITORY),
+    ],
+)
+def test_shell_commands_that_stay_out_of_the_answers_are_allowed_from_any_directory(
+    command: str, cwd: Path
+) -> None:
+    assert bash(command, cwd=cwd).returncode == 0, command
+
+
+def test_ripgrep_is_told_to_skip_the_answers() -> None:
+    ignored = (REPOSITORY / ".ignore").read_text().split()
+
+    assert ignored == ["benchmarks/dev/", "benchmarks/holdout/"]
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system python3")
+def test_the_hook_also_runs_on_the_older_system_python() -> None:
+    call = {"tool_name": "Bash", "tool_input": {"command": "cat benchmarks/dev/x"}, "cwd": "."}
+
+    result = subprocess.run(  # noqa: S603
+        ["/usr/bin/python3", str(HOOK)],
+        input=json.dumps(call),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == BLOCKED, result.stderr
+
+
 def test_the_override_in_the_session_environment_turns_the_hook_off() -> None:
     assert bash("cat benchmarks/dev/answers/vampi.json", allow=True).returncode == 0
     assert run_hook("Read", {"file_path": "benchmarks/dev/x"}, allow=True).returncode == 0

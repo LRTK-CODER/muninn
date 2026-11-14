@@ -9,6 +9,8 @@ This is a guard against reading by accident or habit, not a sandbox. It reads pa
 text, so a command that builds a path at run time (a script, a variable) gets through.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import posixpath
@@ -35,6 +37,10 @@ _READERS = re.compile(
     r"|tar|zip|wc|sed|awk|xargs|jq|cd|pushd|du|strings|open|git)(?![\w.-])"
 )
 _RECURSIVE_LS = re.compile(r"(?<![\w.-])ls\s+(?:\S+\s+)*-\w*R")
+_RECURSIVE = re.compile(
+    r"(?<![\w.-])(?:(?:e|f)?grep\s+(?:\S+\s+)*(?:-\w*[rR]\w*|--recursive)\b"
+    r"|(?:find|tree|du|ack)(?![\w.-]))"
+)
 
 
 def reaches_text(token: str) -> str | None:
@@ -50,22 +56,36 @@ def reaches_text(token: str) -> str | None:
     return "inside" if parts[1] not in ALLOWED_UNDER_BENCHMARKS else None
 
 
-def blocks_command(command: str) -> bool:
-    kinds = {reaches_text(token) for token in _TOKEN_SEPARATORS.split(command)}
+def blocks_command(command: str, cwd: str, project_dir: Path) -> bool:
+    tokens = [token for token in _TOKEN_SEPARATORS.split(command) if token]
+    kinds = {reaches_text(token) for token in tokens}
     if "inside" in kinds:
         return True
-    return "bare" in kinds and bool(_READERS.search(command) or _RECURSIVE_LS.search(command))
+    if "bare" in kinds and (_READERS.search(command) or _RECURSIVE_LS.search(command)):
+        return True
+    if blocks_path(".", cwd, project_dir, recursive=False):
+        return True
+    recursive = bool(_RECURSIVE.search(command) or _RECURSIVE_LS.search(command))
+    return any(
+        blocks_path(token, cwd, project_dir, recursive=recursive, ancestors=recursive)
+        for token in tokens
+        if "/" in token or token in (".", "..")
+    )
 
 
-def blocks_path(text: str, cwd: str, project_dir: Path, *, recursive: bool) -> bool:
+def blocks_path(
+    text: str, cwd: str, project_dir: Path, *, recursive: bool, ancestors: bool = False
+) -> bool:
     joined = os.path.normpath(Path(cwd) / Path(text).expanduser())
     protected_root = project_dir / "benchmarks"
     for candidate in {joined, os.path.realpath(joined)}:
         path = Path(candidate)
-        pairs = zip(path.parts, path.parts[1:], strict=False)
+        pairs = list(zip(path.parts, path.parts[1:]))  # noqa: B905
         if any(a == "benchmarks" and b in PROTECTED for a, b in pairs):
             return True
         if recursive and path == protected_root:
+            return True
+        if ancestors and protected_root.is_relative_to(path):
             return True
         inside = path.is_relative_to(protected_root) and path != protected_root
         if inside and path.relative_to(protected_root).parts[0] not in ALLOWED_UNDER_BENCHMARKS:
@@ -75,7 +95,7 @@ def blocks_path(text: str, cwd: str, project_dir: Path, *, recursive: bool) -> b
 
 def blocks_tool(tool: str, arguments: dict[str, Any], cwd: str, project_dir: Path) -> bool:
     if tool == "Bash":
-        return blocks_command(str(arguments.get("command", "")))
+        return blocks_command(str(arguments.get("command", "")), cwd, project_dir)
     path = arguments.get("path") or arguments.get("file_path")
     if tool == "Read":
         return bool(path) and blocks_path(str(path), cwd, project_dir, recursive=False)
