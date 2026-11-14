@@ -1,0 +1,200 @@
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from demo import SCHEMAS, create_project, demo_model, write_flow
+from fakes import ScriptedChatModel, provider_for
+from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.app import app
+from muninn.core.models import NodeStatus, RunStatus
+from muninn.core.results import RESULT_SCHEMAS
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _demo_schemas(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, schema in SCHEMAS.items():
+        monkeypatch.setitem(RESULT_SCHEMAS, name, schema)
+
+
+@pytest.fixture
+def store(muninn_home: Path, tmp_path: Path) -> LocalRunStore:
+    store = LocalRunStore(muninn_home)
+    create_project(store, tmp_path)
+    return store
+
+
+@pytest.fixture
+def flow(tmp_path: Path) -> Path:
+    return write_flow(tmp_path / "flow")
+
+
+@pytest.fixture
+def model() -> ScriptedChatModel:
+    return demo_model()
+
+
+def run_id_in(result: Result) -> str:
+    match = re.search(r"Run (\d{8}-\d{6}-[0-9a-f]{4}):", result.output)
+    assert match, result.output
+    return match.group(1)
+
+
+def start(flow: Path, model: ScriptedChatModel) -> Result:
+    return runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(flow)],
+        obj={"model_provider": provider_for(model)},
+    )
+
+
+def test_start_fails_clearly_when_no_model_provider_exists(
+    store: LocalRunStore, flow: Path
+) -> None:
+    result = runner.invoke(app, ["run", "start", "demo", "--flow", str(flow)])
+
+    assert result.exit_code == 1
+    assert "error: no model provider is available yet" in result.output
+    assert store.list_runs() == []
+
+
+def test_start_runs_the_flow_and_prints_the_nodes(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = start(flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert f"Run {run_id_in(result)}: succeeded" in result.output
+    for node in ("list", "auth", "report"):
+        assert node in result.output
+    assert "Total tokens in/out: 621/54. Cost is not computed yet." in result.output
+    [run] = store.list_runs()
+    assert run.status is RunStatus.SUCCEEDED
+
+
+def test_start_reports_a_bad_flow_or_project_before_calling_a_model(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, tmp_path: Path
+) -> None:
+    flow.write_text("name: demo\nnodes: []\n", encoding="utf-8")
+
+    bad_flow = start(flow, model)
+    missing = runner.invoke(
+        app,
+        ["run", "start", "nope", "--flow", str(flow)],
+        obj={"model_provider": provider_for(model)},
+    )
+
+    assert bad_flow.exit_code == 1
+    assert "invalid flow" in bad_flow.output
+    assert missing.exit_code == 1
+    assert "project 'nope' does not exist" in missing.output
+    assert model.calls == []
+    assert store.list_runs() == []
+
+
+def test_a_failed_run_exits_one_and_resume_finishes_it(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    model.failing.add("AUTH")
+    failed = start(flow, model)
+    run_id = run_id_in(failed)
+
+    assert failed.exit_code == 1
+    assert "Stopped because: node auth failed" in failed.output
+    assert f"Resume with: muninn run resume {run_id}" in failed.output
+
+    model.failing.clear()
+    model.calls.clear()
+    resumed = runner.invoke(
+        app, ["run", "resume", run_id], obj={"model_provider": provider_for(model)}
+    )
+
+    assert resumed.exit_code == 0, resumed.output
+    assert f"Run {run_id}: succeeded" in resumed.output
+    assert set(model.calls) == {"AUTH", "REPORT"}
+    assert all(n.status is NodeStatus.SUCCEEDED for n in store.list_node_runs(run_id))
+
+
+def test_resume_refuses_a_finished_run_and_an_unknown_run(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+    obj = {"model_provider": provider_for(model)}
+
+    finished = runner.invoke(app, ["run", "resume", run_id], obj=obj)
+    unknown = runner.invoke(app, ["run", "resume", "20260101-000000-abcd"], obj=obj)
+    without_provider = runner.invoke(app, ["run", "resume", run_id])
+
+    assert finished.exit_code == 1
+    assert "nothing to resume" in finished.output
+    assert unknown.exit_code == 1
+    assert "does not exist" in unknown.output
+    assert without_provider.exit_code == 1
+    assert "no model provider" in without_provider.output
+
+
+def test_run_list_and_show_read_the_run_record(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    assert runner.invoke(app, ["run", "list"]).output.strip() == "No runs."
+    run_id = run_id_in(start(flow, model))
+
+    listed = runner.invoke(app, ["run", "list", "demo"])
+    shown = runner.invoke(app, ["run", "show", run_id])
+    unknown = runner.invoke(app, ["run", "show", "20260101-000000-abcd"])
+
+    assert listed.exit_code == 0
+    assert run_id in listed.output
+    assert "succeeded" in listed.output
+    assert shown.exit_code == 0
+    assert f"Run {run_id}: succeeded" in shown.output
+    assert "Project demo, flow demo" in shown.output
+    assert unknown.exit_code == 1
+
+
+def test_node_show_prints_the_result_and_the_conversation(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+
+    shown = runner.invoke(app, ["node", "show", run_id, "list"])
+    missing = runner.invoke(app, ["node", "show", run_id, "nope"])
+
+    assert shown.exit_code == 0, shown.output
+    assert "Node list of run" in shown.output
+    assert "codex:scripted, subscription" in shown.output
+    assert '"schema": "files/1"' in shown.output
+    assert "[system] LIST" in shown.output
+    assert '  call list_files({"path": "."})' in shown.output
+    assert "[tool] README.md\napi_views/" in shown.output
+    assert missing.exit_code == 1
+    assert "has no node 'nope'; nodes: list, auth, report" in missing.output
+
+
+def test_node_show_of_a_failed_node_shows_the_error(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    model.failing.add("AUTH")
+    run_id = run_id_in(start(flow, model))
+
+    shown = runner.invoke(app, ["node", "show", run_id, "auth"])
+
+    assert "auth of run" in shown.output
+    assert "failed" in shown.output
+    assert "Error: model unavailable for AUTH" in shown.output
+    assert "(none)" in shown.output
+
+
+def test_checkpoints_live_in_the_same_database_as_the_run_record(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, muninn_home: Path
+) -> None:
+    start(flow, model)
+
+    with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    assert {"runs", "node_runs", "checkpoints", "writes"} <= tables

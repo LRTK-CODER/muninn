@@ -1,0 +1,187 @@
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from muninn.adapters.checkpoints import open_checkpointer
+from muninn.adapters.paths import muninn_home
+from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.common import fail
+from muninn.core.errors import (
+    FlowLoadError,
+    ModelUnavailableError,
+    ProjectNotFoundError,
+    RunNotFoundError,
+    RunNotResumableError,
+)
+from muninn.core.flow import load_flow
+from muninn.core.models import NodeRun, Run, RunStatus
+from muninn.flow.ports import ModelProvider
+from muninn.flow.runner import Engine
+
+run_app = typer.Typer(name="run", help="Start, resume, and inspect runs.", no_args_is_help=True)
+node_app = typer.Typer(name="node", help="Inspect the nodes of a run.", no_args_is_help=True)
+
+INTERRUPTED_EXIT_CODE = 130
+
+
+@run_app.command("start")
+def start(
+    ctx: typer.Context,
+    project: Annotated[str, typer.Argument(help="Project name.")],
+    flow: Annotated[
+        Path,
+        typer.Option(help="Flow file to run.", exists=True, dir_okay=False, resolve_path=True),
+    ],
+) -> None:
+    store = LocalRunStore(muninn_home())
+    try:
+        found = store.get_project(project)
+    except ProjectNotFoundError as error:
+        fail(str(error))
+    try:
+        loaded = load_flow(flow)
+    except FlowLoadError as error:
+        fail(str(error))
+    provider = _model_provider(ctx)
+    with open_checkpointer(muninn_home()) as saver:
+        try:
+            run = Engine(store, provider, saver).start(found, loaded)
+        except ModelUnavailableError as error:
+            fail(str(error))
+    _finish(store, run)
+
+
+@run_app.command("resume")
+def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
+    store = LocalRunStore(muninn_home())
+    provider = _model_provider(ctx)
+    with open_checkpointer(muninn_home()) as saver:
+        try:
+            run = Engine(store, provider, saver).resume(run_id)
+        except (RunNotFoundError, RunNotResumableError, ModelUnavailableError) as error:
+            fail(str(error))
+    _finish(store, run)
+
+
+@run_app.command("list")
+def list_runs(
+    project: Annotated[str | None, typer.Argument(help="Only runs of this project.")] = None,
+) -> None:
+    runs = LocalRunStore(muninn_home()).list_runs(project)
+    if not runs:
+        typer.echo("No runs.")
+        return
+    table = Table("Run", "Project", "Flow", "Status", "Started")
+    table.columns[0].overflow = "fold"
+    for run in runs:
+        table.add_row(
+            run.id,
+            run.project,
+            run.flow_name,
+            run.status,
+            run.started_at.strftime("%Y-%m-%d %H:%M"),
+        )
+    Console().print(table)
+
+
+@run_app.command("show")
+def show(run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
+    store = LocalRunStore(muninn_home())
+    try:
+        run = store.get_run(run_id)
+    except RunNotFoundError as error:
+        fail(str(error))
+    _print_run(store, run)
+
+
+@node_app.command("show")
+def show_node(
+    run_id: Annotated[str, typer.Argument(metavar="RUN")],
+    node_id: Annotated[str, typer.Argument(metavar="NODE")],
+) -> None:
+    store = LocalRunStore(muninn_home())
+    try:
+        store.get_run(run_id)
+    except RunNotFoundError as error:
+        fail(str(error))
+    nodes = {node.node_id: node for node in store.list_node_runs(run_id)}
+    if node_id not in nodes:
+        fail(f"run {run_id} has no node {node_id!r}; nodes: {', '.join(nodes)}")
+    node = nodes[node_id]
+    typer.echo(f"Node {node.node_id} of run {run_id}: {node.status} ({_describe(node)})")
+    if node.error:
+        typer.echo(f"Error: {node.error}")
+    result = store.read_node_result(run_id, node_id)
+    typer.echo("\nResult:")
+    typer.echo("(none)" if result is None else json.dumps(result, indent=2))
+    typer.echo("\nConversation:")
+    for message in store.read_messages(run_id, node_id):
+        typer.echo(_format_message(message))
+
+
+def _model_provider(ctx: typer.Context) -> ModelProvider:
+    provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
+    if provider is None:
+        fail("no model provider is available yet, so muninn cannot run a flow")
+    return provider
+
+
+def _finish(store: LocalRunStore, run: Run) -> None:
+    _print_run(store, run)
+    if run.status is RunStatus.FAILED:
+        typer.echo(f"\nResume with: muninn run resume {run.id}", err=True)
+        raise typer.Exit(1)
+    if run.status is RunStatus.STOPPED:
+        typer.echo(f"\nResume with: muninn run resume {run.id}", err=True)
+        raise typer.Exit(INTERRUPTED_EXIT_CODE)
+
+
+def _print_run(store: LocalRunStore, run: Run) -> None:
+    nodes = store.list_node_runs(run.id)
+    typer.echo(f"Run {run.id}: {run.status}")
+    typer.echo(f"Project {run.project}, flow {run.flow_name}, started {_stamp(run.started_at)}")
+    if run.stop_reason:
+        typer.echo(f"Stopped because: {run.stop_reason}")
+    table = Table("Node", "Status", "Time", "Tokens in/out", "Tool calls")
+    for node in nodes:
+        table.add_row(
+            node.node_id,
+            node.status,
+            _duration(node),
+            f"{node.input_tokens}/{node.output_tokens}",
+            str(node.tool_calls),
+        )
+    Console().print(table)
+    typer.echo(
+        f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
+        f"{sum(n.output_tokens for n in nodes)}. Cost is not computed yet."
+    )
+
+
+def _describe(node: NodeRun) -> str:
+    return (
+        f"{node.model}, {node.billing}, {_duration(node)}, tokens "
+        f"{node.input_tokens}/{node.output_tokens}, {node.tool_calls} tool calls"
+    )
+
+
+def _duration(node: NodeRun) -> str:
+    if node.started_at is None or node.ended_at is None:
+        return "-"
+    return f"{(node.ended_at - node.started_at).total_seconds():.1f}s"
+
+
+def _stamp(value: datetime) -> str:
+    return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _format_message(message: dict[str, Any]) -> str:
+    lines = [f"[{message['role']}] {message['content']}".rstrip()]
+    for call in message.get("tool_calls", []):
+        lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
+    return "\n".join(lines)
