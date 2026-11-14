@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,31 @@ def test_fetching_again_reuses_the_kept_tree(tmp_path: Path, fakeshop_raw: dict[
     second = fetch_source(case, home)
 
     assert second == first
+    assert [path.name for path in sources_dir(home).iterdir()] == [PINNED_HASH]
+
+
+def test_a_verified_kept_tree_is_used_without_reaching_the_repository(
+    tmp_path: Path, fakeshop_raw: dict[str, Any]
+) -> None:
+    repository, commit = make_repository(tmp_path, "services/shop")
+    case = case_for(fakeshop_raw, repository, commit, path="services/shop")
+    home = tmp_path / "home"
+    first = fetch_source(case, home)
+    shutil.rmtree(repository)
+
+    assert fetch_source(case, home) == first
+
+
+def test_a_tree_installed_by_another_fetcher_first_is_reused(
+    tmp_path: Path, fakeshop_raw: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, commit = make_repository(tmp_path, "services/shop")
+    case = case_for(fakeshop_raw, repository, commit, path="services/shop")
+    home = tmp_path / "home"
+    first = fetch_source(case, home)
+    monkeypatch.setattr("benchmarks.scoring.sources._kept_tree", lambda _case, _home: None)
+
+    assert fetch_source(case, home) == first
     assert [path.name for path in sources_dir(home).iterdir()] == [PINNED_HASH]
 
 

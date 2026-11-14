@@ -31,6 +31,9 @@ def fetch_source(case: Case, home: Path) -> FetchedSource:
     commit instead, the checked-out commit must equal that commit, and the computed hash is
     returned so it can be recorded in the answer.
     """
+    kept = _kept_tree(case, home)
+    if kept is not None:
+        return kept
     origin = case.answers.origin
     if origin.repository is None or origin.commit is None:
         raise SourceFetchError(f"case {case.id} has no repository and commit to fetch")
@@ -53,15 +56,32 @@ def fetch_source(case: Case, home: Path) -> FetchedSource:
         shutil.copytree(service, tree, symlinks=True, ignore=_ignore_top_level_git(service))
         computed = tree_sha256(tree)
         _verify(case, computed)
-        destination = root / computed
-        if destination.exists():
-            if tree_sha256(destination) != computed:
-                raise SourceFetchError(f"{destination} exists but its content hash differs")
-        else:
-            tree.rename(destination)
-        return FetchedSource(destination, computed)
+        return _install(tree, root / computed, computed)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _kept_tree(case: Case, home: Path) -> FetchedSource | None:
+    snapshot = case.answers.snapshot
+    if snapshot.kind != "content-sha256":
+        return None
+    kept = sources_dir(home) / snapshot.value
+    if not kept.is_dir():
+        return None
+    if tree_sha256(kept) != snapshot.value:
+        raise SourceFetchError(f"{kept} exists but its content hash differs")
+    return FetchedSource(kept, snapshot.value)
+
+
+def _install(tree: Path, destination: Path, computed: str) -> FetchedSource:
+    try:
+        tree.rename(destination)
+    except OSError as error:
+        if not destination.is_dir():
+            raise
+        if tree_sha256(destination) != computed:
+            raise SourceFetchError(f"{destination} exists but its content hash differs") from error
+    return FetchedSource(destination, computed)
 
 
 def _verify(case: Case, computed: str) -> None:
