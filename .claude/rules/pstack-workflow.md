@@ -65,6 +65,9 @@ interrogate reviewers: opus high, sonnet high
 - **명령:** 항상 읽기 전용으로 실행한다. Codex는 파일을 고치지 않는다.
   - 커밋 전: `codex exec -s read-only review --uncommitted`
   - 브랜치나 PR: `codex exec -s read-only review --base main`
+- **로그인 위치:** 사용자는 Orca 터미널에서 Codex에 로그인한다. Orca는 로그인을 `~/Library/Application Support/orca/codex-accounts/<계정>/home/`에 두고, 자기 터미널에만 `CODEX_HOME`을 설정한다. Claude Code 셸에는 이 변수가 없어서 Codex가 오래된 `~/.codex/`를 읽고 401로 실패한다. 그래서 위 명령 앞에 `CODEX_HOME`을 붙인다.
+  - `CODEX_HOME="$(dirname "$(ls -t ~/Library/Application\ Support/orca/codex-accounts/*/home/auth.json | head -1)")" codex exec ...`
+  - `codex login status`는 파일이 있는지만 본다. 토큰이 유효한지는 알려 주지 않는다.
 - **결과 처리:** 문제마다 테스트나 실행으로 재현되는지 확인하고, 재현된 것만 고친다. 재현되지 않은 문제는 버린 이유를 한 줄씩 사용자에게 알린다.
 - **한도 초과나 실행 실패:** 리뷰를 건너뛰고 `Codex 리뷰 생략: <이유>`라고 한 줄 남긴다. 작업은 멈추지 않는다.
 
