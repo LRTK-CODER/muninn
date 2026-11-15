@@ -37,8 +37,30 @@ def _routes(grep_output: str) -> list[dict[str, Any]]:
         if match:
             key = (match["method"].upper(), match["path"])
             place = {"file": match["file"], "line": int(match["line"])}
-            seen.setdefault(key, {"method": key[0], "path": key[1], "evidence": [place]})
+            seen.setdefault(key, _listed(key[0], key[1], place))
     return list(seen.values())
+
+
+def _listed(method: str, path: str, place: dict[str, Any]) -> dict[str, Any]:
+    body = {"media_type": "application/json", "fields": []} if method == "POST" else None
+    return {
+        "method": method,
+        "path": path,
+        "summary": f"Serves {method} {path}.",
+        "evidence": [place],
+        "parameters": [
+            {
+                "name": name,
+                "in": "path",
+                "type": "string",
+                "required": True,
+                "description": f"The {name} in the path.",
+                "evidence": [place],
+            }
+            for name in re.findall(r":(\w+)", path)
+        ],
+        "request_body": body,
+    }
 
 
 def _marker_at(grep_output: str, file: str, line: int) -> str:

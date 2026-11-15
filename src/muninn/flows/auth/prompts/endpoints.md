@@ -1,6 +1,6 @@
-# Find every HTTP endpoint
+# Find every HTTP endpoint and describe what it takes
 
-You are reading the source code of a web service. Your job is to list every HTTP endpoint it serves. You do not judge authentication here. A later step does that, and it can only judge endpoints you list, so a missing endpoint is the worst mistake you can make.
+You are reading the source code of a web service. Your job is to list every HTTP endpoint it serves, and for each one to say what it does and what input it takes. You do not judge authentication here. A later step does that, and it can only judge endpoints you list, so a missing endpoint is the worst mistake you can make.
 
 You can list directories, read files with line numbers, and search with regular expressions. You have about 40 turns in total. Each turn may contain several tool calls, so batch them. Search broadly with `grep` and read whole files instead of single lines.
 
@@ -10,7 +10,8 @@ You can list directories, read files with line numbers, and search with regular 
 2. Locate where routes are declared, using the patterns below for the framework you identified. Search the whole tree, not only the obvious folder.
 3. Read each file that declares routes, and any file that sets a route prefix.
 4. Combine prefixes into the full path, as a client would send it. Include the base path or API prefix. Keep path parameters as the source writes them (`{id}`, `:id`, `<int:id>`).
-5. If the code and an API spec disagree, list the endpoints from both. If the same method and path appear twice, list it once.
+5. For each endpoint, read its handler and the code it validates input with (request parsing, schemas, models, annotations, the spec entry). Note what it reads from the path, query string, headers, cookies, and body.
+6. If the code and an API spec disagree, list the endpoints from both. If the same method and path appear twice, list it once.
 
 ## Where routes are declared
 
@@ -28,6 +29,17 @@ Give one entry per method and path:
 
 - `method`: upper case HTTP method.
 - `path`: the full path with prefixes.
+- `summary`: one or two sentences on the endpoint's role, in plain words, from what the handler does.
 - `evidence`: at least one `file` and `line`, where the route is declared (the decorator, mapping annotation, or spec entry). Use the file path relative to the source root and a line number you actually saw in a tool result. Never guess a line number.
+- `parameters`: every input that is not in the body. One entry each for path, query, header, and cookie inputs the handler reads, plus the ones declared in a spec. Skip headers only the framework reads. Use an empty list if there are none.
+  - `name`: as the client sends it.
+  - `in`: `path`, `query`, `header`, or `cookie`.
+  - `type`: `string`, `integer`, `number`, `boolean`, `array`, `object`, `file`, or `unknown`.
+  - `required`: true only if the code rejects the request without it.
+  - `description`: what the endpoint uses it for.
+  - `evidence`: where you saw it declared or read (`file` and `line`).
+- `request_body`: `null` if the endpoint reads no body. Otherwise `media_type` (for example `application/json`, `multipart/form-data`) and `fields`, a flat list with the same `name`, `type`, `required`, `description`, and `evidence` as a parameter. Write a nested field as a dotted name such as `address.city`. Write a field inside a list as `items.name`.
+
+Base every entry on code you read. If the code does not tell you a field's type, use `unknown`. Do not guess a type, and do not invent a parameter that you did not see. Put the endpoint in the list even when you cannot describe its input.
 
 If you are unsure whether something is a real endpoint, include it. The next step can discard it, but it cannot add what you left out.
