@@ -4,8 +4,11 @@ from typing import NoReturn
 
 import typer
 
+from muninn.adapters.codex import CodexProvider
+from muninn.adapters.paths import muninn_home
 from muninn.core.models import Billing
 from muninn.core.usage import Usage, UsageWindow
+from muninn.flow.ports import ModelProvider
 
 BILLING_TEXT = {Billing.SUBSCRIPTION: "subscription, API list price", Billing.API: "api"}
 
@@ -13,6 +16,11 @@ BILLING_TEXT = {Billing.SUBSCRIPTION: "subscription, API list price", Billing.AP
 def fail(message: str) -> NoReturn:
     typer.echo(f"error: {message}", err=True)
     raise typer.Exit(1)
+
+
+def model_provider(ctx: typer.Context) -> ModelProvider:
+    provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
+    return provider or CodexProvider(muninn_home())
 
 
 def local_time(value: datetime) -> str:

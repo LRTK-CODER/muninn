@@ -1,13 +1,27 @@
 import json
+import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from langchain_openai.chatgpt_oauth import _ChatGPTToken, _FileChatGPTOAuthTokenProvider
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
-from fake_codex import id_token
-from muninn.adapters.codex import CodexAccount, auth_path
+from fake_codex import (
+    FakeCodex,
+    Reply,
+    error_reply,
+    fake_codex,
+    id_token,
+    text_reply,
+    usage_headers,
+    usage_limit_reply,
+    with_headers,
+)
+from fakes import FakeProvider
+from muninn.adapters.codex import CodexAccount, CodexProvider, auth_path
+from muninn.adapters.run_store import LocalRunStore
 from muninn.cli import auth
 from muninn.cli.app import app
 from muninn.core.errors import LoginError
@@ -44,15 +58,117 @@ def test_status_says_when_nobody_is_logged_in() -> None:
     assert "codex: not logged in. Run `muninn auth login codex`." in result.output
 
 
-def test_status_shows_the_account_and_plan_but_no_token(muninn_home: Path) -> None:
-    log_in(muninn_home)
+@pytest.fixture
+def server() -> Iterator[FakeCodex]:
+    with fake_codex() as fake:
+        yield fake
 
-    result = runner.invoke(app, ["auth", "status"])
 
-    assert result.exit_code == 0
+@pytest.fixture(autouse=True)
+def seoul(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "Asia/Seoul")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def check(home: Path, server: FakeCodex, reply: Reply, *args: str) -> Result:
+    log_in(home)
+    server.replies.append(reply)
+    provider = CodexProvider(home, http_client=server.client(), token_url=server.token_url)
+    return runner.invoke(app, ["auth", "status", *args], obj={"model_provider": provider})
+
+
+WITH_USAGE = usage_headers()
+USAGE_LINE = "codex usage: 5h 63% (resets 03-18 02:46) · 7d 20% (resets 03-22 17:53)"
+
+
+def test_status_shows_the_account_and_the_usage_read_by_one_call(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    result = check(muninn_home, server, with_headers(text_reply("OK"), WITH_USAGE))
+
+    assert result.exit_code == 0, result.output
     assert "codex: logged in as dev@example.test (plan: plus)." in result.output
-    for secret in ("SECRET-ACCESS", "SECRET-REFRESH", id_token()):
+    assert USAGE_LINE in result.output
+    assert len(server.requests) == 1
+    assert server.payloads()[0]["model"] == "gpt-5.6-sol"
+    for secret in ("SECRET-ACCESS", "SECRET-REFRESH", id_token(), "FAKE-ACCESS"):
         assert secret not in result.output
+    assert LocalRunStore(muninn_home).list_runs() == []
+
+
+def test_status_checks_with_the_model_it_is_given(muninn_home: Path, server: FakeCodex) -> None:
+    result = check(
+        muninn_home,
+        server,
+        with_headers(text_reply("OK"), WITH_USAGE),
+        "--model",
+        "codex:gpt-other",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert server.payloads()[0]["model"] == "gpt-other"
+
+
+def test_status_rejects_a_model_that_is_not_provider_and_name(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    result = check(muninn_home, server, text_reply("OK"), "--model", "gpt-other")
+
+    assert result.exit_code == 1
+    assert "must look like provider:model" in result.output
+    assert server.requests == []
+
+
+def test_status_without_usage_headers_says_it_is_not_reported(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    result = check(muninn_home, server, text_reply("OK"))
+
+    assert result.exit_code == 0, result.output
+    assert "codex usage: not reported" in result.output
+
+
+def test_status_still_shows_the_usage_when_the_limit_is_reached(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    result = check(muninn_home, server, with_headers(usage_limit_reply(1_900_000_000), WITH_USAGE))
+
+    assert result.exit_code == 0, result.output
+    assert "usage limit reached" in result.output
+    assert USAGE_LINE in result.output
+
+
+def test_status_reports_a_failed_call_and_the_usage_if_known(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    reply = with_headers(error_reply(500, {"message": "boom"}), WITH_USAGE)
+
+    result = check(muninn_home, server, reply)
+
+    assert result.exit_code == 1
+    assert "codex: logged in as dev@example.test" in result.output
+    assert USAGE_LINE in result.output
+    assert "error: Codex returned status 500: boom" in result.output
+
+
+def test_status_of_a_model_nobody_serves_fails_after_the_account_line(muninn_home: Path) -> None:
+    log_in(muninn_home)
+    provider = FakeProvider(unavailable="no model today")
+
+    result = runner.invoke(app, ["auth", "status"], obj={"model_provider": provider})
+
+    assert result.exit_code == 1
+    assert "codex: logged in as" in result.output
+    assert "error: no model today" in result.output
+
+
+def test_status_help_says_the_check_spends_subscription_usage() -> None:
+    result = runner.invoke(app, ["auth", "status", "--help"], terminal_width=200)
+
+    assert "one call of subscription usage" in " ".join(result.output.split())
 
 
 def test_status_reports_a_corrupt_token_file(muninn_home: Path) -> None:

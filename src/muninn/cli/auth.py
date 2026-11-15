@@ -2,6 +2,7 @@ from enum import StrEnum
 from typing import Annotated
 
 import typer
+from langchain_core.messages import HumanMessage
 
 from muninn.adapters.codex import (
     CALLBACK_PORT,
@@ -12,10 +13,20 @@ from muninn.adapters.codex import (
     logout_codex,
 )
 from muninn.adapters.paths import muninn_home
-from muninn.cli.common import fail
-from muninn.core.errors import LoginError
+from muninn.cli.common import fail, format_usage, model_provider
+from muninn.core.errors import (
+    FlowLoadError,
+    LoginError,
+    ModelCallError,
+    ModelUnavailableError,
+    UsageLimitError,
+)
+from muninn.core.flow import ModelSpec, load_flow, resolve_flow
 
 auth_app = typer.Typer(name="auth", help="Log in to model providers.", no_args_is_help=True)
+
+
+CHECK_PROMPT = "Reply with OK."
 
 
 class Provider(StrEnum):
@@ -42,7 +53,19 @@ def login(
 
 
 @auth_app.command("status")
-def status() -> None:
+def status(
+    ctx: typer.Context,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            help="Model for the usage check, as codex:<name>. Default: the auth flow's model."
+        ),
+    ] = None,
+) -> None:
+    """Show the login, then one short model call to read the remaining subscription usage.
+
+    The check spends one call of subscription usage.
+    """
     try:
         account = codex_account(muninn_home())
     except LoginError as error:
@@ -51,6 +74,21 @@ def status() -> None:
         typer.echo(f"codex: not logged in. Run `{LOGIN_COMMAND}`.")
         return
     typer.echo(f"codex: logged in as {_describe(account)}.")
+    spec = _check_model(model)
+    try:
+        chat = model_provider(ctx).chat_model(spec)
+    except ModelUnavailableError as error:
+        fail(str(error))
+    failure: str | None = None
+    try:
+        chat.model.invoke([HumanMessage(CHECK_PROMPT)])
+    except UsageLimitError as error:
+        typer.echo(f"codex: {error}")
+    except ModelCallError as error:
+        failure = str(error)
+    typer.echo(f"codex usage: {format_usage(chat.usage()) or 'not reported'}")
+    if failure:
+        fail(failure)
 
 
 @auth_app.command("logout")
@@ -65,3 +103,10 @@ def logout(
 
 def _describe(account: CodexAccount) -> str:
     return f"{account.email or 'unknown account'} (plan: {account.plan_type or 'unknown'})"
+
+
+def _check_model(value: str | None) -> ModelSpec:
+    try:
+        return ModelSpec.parse(value or load_flow(resolve_flow("auth")).model)
+    except (ValueError, FlowLoadError) as error:
+        fail(str(error))

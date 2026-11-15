@@ -6,11 +6,10 @@ from rich.console import Console
 from rich.table import Table
 
 from muninn.adapters.checkpoints import open_checkpointer
-from muninn.adapters.codex import CodexProvider
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
-from muninn.cli.common import cost_text, fail, local_time, total_cost
+from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost
 from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
     FlowLoadError,
@@ -22,7 +21,6 @@ from muninn.core.errors import (
 from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
-from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
 run_app = typer.Typer(name="run", help="Start, resume, and inspect runs.", no_args_is_help=True)
@@ -46,7 +44,7 @@ def start(
         loaded = load_flow(resolve_flow(flow))
     except FlowLoadError as error:
         fail(str(error))
-    provider = _model_provider(ctx)
+    provider = model_provider(ctx)
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         try:
@@ -61,7 +59,7 @@ def start(
 @run_app.command("resume")
 def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
     store = LocalRunStore(muninn_home())
-    provider = _model_provider(ctx)
+    provider = model_provider(ctx)
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         try:
@@ -126,11 +124,6 @@ def show_node(
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
         typer.echo(_format_message(message))
-
-
-def _model_provider(ctx: typer.Context) -> ModelProvider:
-    provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
-    return provider or CodexProvider(muninn_home())
 
 
 def _prices() -> dict[str, Price]:
