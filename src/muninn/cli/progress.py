@@ -1,6 +1,7 @@
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import TracebackType
 from typing import Self
 
@@ -8,7 +9,8 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
-from muninn.cli.common import format_seconds
+from muninn.cli.common import format_seconds, format_usage
+from muninn.core.usage import Usage
 from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
 
 
@@ -29,9 +31,16 @@ class _Current:
 
 
 class RunProgress:
-    def __init__(self, console: Console, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        console: Console,
+        clock: Callable[[], float] = time.monotonic,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self._console = console
         self._clock = clock
+        self._now = now
+        self._usage: Usage | None = None
         self._current: _Current | None = None
         self._live = (
             Live(self, console=console, refresh_per_second=4, transient=True)
@@ -62,14 +71,17 @@ class RunProgress:
                 if self._live is None:
                     self._print(f"{self._current.label} started")
             case NodeProgress() if self._current:
+                self._see(event.usage)
                 self._current.tool_calls = event.tool_calls
                 self._current.input_tokens = event.input_tokens
                 self._current.output_tokens = event.output_tokens
                 self._current.last_tool = event.tool or self._current.last_tool
             case NodeFinished() if self._current:
+                self._see(event.usage)
                 line = (
                     f"{self._current.label} {event.status}  {format_seconds(event.seconds)}  "
                     f"{_usage(event.tool_calls, event.input_tokens, event.output_tokens)}"
+                    f"{self._limits()}"
                 )
                 if event.error:
                     line += f"  error: {' '.join(event.error.split())}"
@@ -84,7 +96,18 @@ class RunProgress:
             f"{current.label}  {format_seconds(self._clock() - current.started)}  "
             f"{_usage(current.tool_calls, current.input_tokens, current.output_tokens)}"
         )
-        return f"{line}  last: {current.last_tool}" if current.last_tool else line
+        if current.last_tool:
+            line += f"  last: {current.last_tool}"
+        limits = format_usage(self._usage, self._now())
+        return f"{line}\n{limits}" if limits else line
+
+    def _see(self, usage: Usage | None) -> None:
+        if usage is not None:
+            self._usage = usage
+
+    def _limits(self) -> str:
+        text = format_usage(self._usage, self._now())
+        return f"  {text}" if text else ""
 
     def __rich__(self) -> Text:
         return Text(self.status(), no_wrap=True, overflow="ellipsis")

@@ -1,6 +1,8 @@
+import math
+import os
 import warnings
-from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,11 +20,15 @@ from langchain_openai.chatgpt_oauth import (
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
+from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ChatModel
 
 CALLBACK_PORT = chatgpt_oauth.DEFAULT_REDIRECT_PORT
 LOGIN_COMMAND = "muninn auth login codex"
 USAGE_LIMIT = "usage_limit_reached"
+USAGE_SLOTS = ("primary", "secondary")
+MODEL_ENDPOINT_SUFFIX = "/codex/responses"
+DEFAULT_TIMEOUT = httpx.Timeout(600.0, connect=5.0)
 
 
 def auth_path(home: Path) -> Path:
@@ -68,7 +74,11 @@ def _translate(error: Exception) -> Exception:
 
 def _usage_limit(body: dict[str, Any]) -> UsageLimitError:
     resets_at = _resets_at(body)
-    when = f"resets at {resets_at:%Y-%m-%d %H:%M} UTC" if resets_at else "reset time unknown"
+    when = (
+        f"resets at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}"
+        if resets_at
+        else "reset time unknown"
+    )
     return UsageLimitError(f"ChatGPT usage limit reached; {when}", resets_at)
 
 
@@ -81,11 +91,78 @@ def _resets_at(body: dict[str, Any]) -> datetime | None:
     return None
 
 
+def codex_usage(headers: Mapping[str, str]) -> Usage | None:
+    """Read the usage windows of a Codex response, or None when they cannot be trusted.
+
+    Codex sends both slots on every response and zeroes the length of a window the
+    plan does not have. A response missing a slot, or with any unreadable value, is
+    treated as not measured instead of trusting part of it.
+    """
+    windows: list[UsageWindow] = []
+    for slot in USAGE_SLOTS:
+        prefix = f"x-codex-{slot}"
+        minutes_text = headers.get(f"{prefix}-window-minutes")
+        if minutes_text is None or not minutes_text.isdecimal():
+            return None
+        minutes = int(minutes_text)
+        if minutes == 0:
+            continue
+        ratio = _percent_ratio(headers.get(f"{prefix}-used-percent"))
+        resets_at = _epoch(headers.get(f"{prefix}-reset-at"))
+        if ratio is None or resets_at is None:
+            return None
+        windows.append(UsageWindow(minutes, ratio, resets_at))
+    return tuple(windows)
+
+
+def _percent_ratio(text: str | None) -> float | None:
+    if text is None:
+        return None
+    try:
+        value = float(text) / 100
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _epoch(text: str | None) -> datetime | None:
+    if text is None:
+        return None
+    try:
+        return datetime.fromtimestamp(float(text), UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+class UsageRecorder:
+    """Keeps the latest usage a client has seen on a Codex model response.
+
+    The token refresh may share the client, so only model responses are read.
+    Responses without readable usage leave the last reading in place.
+    """
+
+    def __init__(self) -> None:
+        self.latest: Usage | None = None
+
+    def on_response(self, response: httpx.Response) -> None:
+        if not response.request.url.path.endswith(MODEL_ENDPOINT_SUFFIX):
+            return
+        usage = codex_usage(response.headers)
+        if usage is not None:
+            self.latest = usage
+
+    def watch(self, client: httpx.Client) -> None:
+        hooks = client.event_hooks["response"]
+        if self.on_response not in hooks:
+            hooks.append(self.on_response)
+
+
 @dataclass(frozen=True, slots=True)
 class CodexProvider:
     home: Path
     http_client: httpx.Client | None = None
     token_url: str = chatgpt_oauth.CHATGPT_TOKEN_URL
+    recorder: UsageRecorder = field(default_factory=UsageRecorder)
 
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         if spec.provider != "codex":
@@ -96,16 +173,23 @@ class CodexProvider:
         if not path.exists():
             raise ModelUnavailableError(f"not logged in to Codex; run `{LOGIN_COMMAND}` first")
         tokens = _FileChatGPTOAuthTokenProvider(path=path, token_url=self.token_url)
+        client = self.http_client or httpx.Client(
+            timeout=DEFAULT_TIMEOUT, proxy=os.environ.get("OPENAI_PROXY") or None
+        )
+        self.recorder.watch(client)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="`_ChatOpenAICodex` is experimental")
             model = CodexChatModel(
                 model=spec.name,
                 token_provider=tokens,
-                http_client=self.http_client,
+                http_client=client,
+                openai_proxy=None,
                 max_retries=0,
                 include=["reasoning.encrypted_content"],
             )
-        return ChatModel(model=model, billing=Billing.SUBSCRIPTION)
+        return ChatModel(
+            model=model, billing=Billing.SUBSCRIPTION, usage=lambda: self.recorder.latest
+        )
 
 
 @dataclass(frozen=True, slots=True)

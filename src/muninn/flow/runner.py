@@ -233,6 +233,7 @@ class Engine:
             chat = resolved.chat
             self.store.reset_node(run_id, node.id)
             transcript = Transcript(self.store, run_id, node.id, resolved.price, self.observer)
+            transcript.usage = chat.usage
             started = _now()
 
             def record(status: NodeStatus, error: str | None = None) -> None:
@@ -265,6 +266,7 @@ class Engine:
                             output_tokens=transcript.output_tokens,
                             tool_calls=transcript.tool_calls,
                             error=error,
+                            usage=transcript.usage(),
                         )
                     )
 

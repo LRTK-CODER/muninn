@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field, ValidationError
 from muninn.core.errors import ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
-from muninn.flow.ports import ChatModel
+from muninn.core.usage import Usage
+from muninn.flow.ports import ChatModel, not_measured
 
 Respond = Callable[[Sequence[BaseMessage]], AIMessage]
 Answer = Callable[[Sequence[BaseMessage]], dict[str, Any]]
@@ -103,6 +104,10 @@ class FakeProvider:
 
 
 def provider_for(
-    model: ScriptedChatModel, providers: frozenset[str] = frozenset({"codex"})
+    model: ScriptedChatModel,
+    providers: frozenset[str] = frozenset({"codex"}),
+    usage: Callable[[], Usage | None] = not_measured,
 ) -> FakeProvider:
-    return FakeProvider(ChatModel(model=model, billing=Billing.SUBSCRIPTION), providers=providers)
+    return FakeProvider(
+        ChatModel(model=model, billing=Billing.SUBSCRIPTION, usage=usage), providers=providers
+    )

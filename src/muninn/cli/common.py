@@ -1,10 +1,14 @@
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import NoReturn
 
 import typer
 
+from muninn.adapters.codex import CodexProvider
+from muninn.adapters.paths import muninn_home
 from muninn.core.models import Billing
+from muninn.core.usage import Usage, UsageWindow
+from muninn.flow.ports import ModelProvider
 
 BILLING_TEXT = {Billing.SUBSCRIPTION: "subscription, API list price", Billing.API: "api"}
 
@@ -14,8 +18,36 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
+def model_provider(ctx: typer.Context) -> ModelProvider:
+    provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
+    return provider or CodexProvider(muninn_home())
+
+
 def local_time(value: datetime) -> str:
     return value.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def format_usage(usage: Usage | None, now: datetime | None = None) -> str:
+    """Show each usage window as `5h 63% (resets 12:44)`; nothing when none was measured."""
+    today = (now or datetime.now(UTC)).astimezone().date()
+    return " · ".join(_window_text(window, today) for window in usage or ())
+
+
+def _window_text(window: UsageWindow, today: date) -> str:
+    reset = window.resets_at.astimezone()
+    layout = "%H:%M" if reset.date() == today else "%m-%d %H:%M"
+    return (
+        f"{_window_label(window.minutes)} {window.used_ratio * 100:.0f}% "
+        f"(resets {reset.strftime(layout)})"
+    )
+
+
+def _window_label(minutes: int) -> str:
+    if minutes % (24 * 60) == 0:
+        return f"{minutes // (24 * 60)}d"
+    if minutes % 60 == 0:
+        return f"{minutes // 60}h"
+    return f"{minutes}m"
 
 
 def format_seconds(value: float) -> str:

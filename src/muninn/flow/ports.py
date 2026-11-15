@@ -6,12 +6,24 @@ from langchain_core.language_models import BaseChatModel
 
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing, NodeStatus
+from muninn.core.usage import Usage
+
+
+def not_measured() -> Usage | None:
+    return None
 
 
 @dataclass(frozen=True, slots=True)
 class ChatModel:
+    """A model plus what the provider reports about the account it bills.
+
+    `usage` returns the latest subscription usage seen in a response, or None when
+    none was measured.
+    """
+
     model: BaseChatModel
     billing: Billing
+    usage: Callable[[], Usage | None] = not_measured
 
 
 class ModelProvider(Protocol):
@@ -34,6 +46,7 @@ class NodeProgress:
     input_tokens: int
     output_tokens: int
     tool_calls: int
+    usage: Usage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +58,7 @@ class NodeFinished:
     output_tokens: int
     tool_calls: int
     error: str | None
+    usage: Usage | None = None
 
 
 RunEvent = NodeStarted | NodeProgress | NodeFinished

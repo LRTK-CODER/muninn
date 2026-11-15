@@ -4,7 +4,7 @@ import threading
 import urllib.parse
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -44,6 +44,23 @@ class Reply:
     status: int
     body: bytes
     content_type: str
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def with_headers(reply: Reply, headers: dict[str, str]) -> Reply:
+    return replace(reply, headers={**reply.headers, **headers})
+
+
+def usage_headers(
+    primary: tuple[int, int, int] = (300, 63, 1_900_000_000),
+    secondary: tuple[int, int, int] = (10080, 20, 1_900_400_000),
+) -> dict[str, str]:
+    """Headers for (window minutes, used percent, reset epoch) of each slot."""
+    return {
+        f"x-codex-{slot}-{name}": str(value)
+        for slot, window in (("primary", primary), ("secondary", secondary))
+        for name, value in zip(("window-minutes", "used-percent", "reset-at"), window, strict=True)
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +239,8 @@ def _handler(fake: FakeCodex) -> type[BaseHTTPRequestHandler]:
         def _send(self, reply: Reply) -> None:
             self.send_response(reply.status)
             self.send_header("content-type", reply.content_type)
+            for name, value in reply.headers.items():
+                self.send_header(name, value)
             self.send_header("content-length", str(len(reply.body)))
             self.end_headers()
             self.wfile.write(reply.body)

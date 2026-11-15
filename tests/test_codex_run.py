@@ -133,7 +133,8 @@ def test_a_usage_limit_stops_the_run_and_resume_finishes_it(
 
     run_id = run_id_in(stopped)
     assert stopped.exit_code == 130
-    assert "Stopped because: ChatGPT usage limit reached; resets at 2030-03-17 17:46 UTC" in (
+    reset = datetime.fromtimestamp(RESET_EPOCH, UTC).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    assert f"Stopped because: ChatGPT usage limit reached; resets at {reset}" in (
         stopped.output.replace("\n", " ")
     )
     assert f"Resume with: muninn run resume {run_id}" in stopped.output

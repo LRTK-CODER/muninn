@@ -8,6 +8,8 @@ from langchain_core.messages.ai import UsageMetadata
 from demo import create_project
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Run, RunStatus
+from muninn.core.usage import Usage, UsageWindow
+from muninn.flow.ports import NodeProgress, RunEvent
 from muninn.flow.transcript import Transcript
 from sample_prices import sample_price
 
@@ -78,3 +80,22 @@ def test_a_reply_without_usage_makes_the_cost_unknown(store: LocalRunStore) -> N
 
 def test_a_node_that_made_no_model_call_costs_zero(store: LocalRunStore) -> None:
     assert Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol")).cost_usd == 0
+
+
+def test_progress_carries_the_usage_the_model_reports_at_that_moment(store: LocalRunStore) -> None:
+    window = UsageWindow(300, 0.63, datetime(2026, 11, 15, 12, 0, tzinfo=UTC))
+    readings: list[Usage | None] = [None, (window,)]
+    events: list[RunEvent] = []
+    transcript = Transcript(
+        store,
+        RUN_ID,
+        "list",
+        price=sample_price("gpt-5.6-sol"),
+        observer=events.append,
+    )
+    transcript.usage = lambda: readings.pop(0)
+
+    transcript.add("assistant", reply(10, 1))
+    transcript.add("assistant", reply(10, 1))
+
+    assert [e.usage for e in events if isinstance(e, NodeProgress)] == [None, (window,)]
