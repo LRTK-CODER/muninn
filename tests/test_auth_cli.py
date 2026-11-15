@@ -275,6 +275,16 @@ def test_login_with_an_empty_key_writes_nothing(muninn_home: Path, typed: str) -
     assert not api_keys_path(muninn_home).exists()
 
 
+@pytest.mark.parametrize("times", [2, 3])
+def test_login_refuses_a_key_pasted_more_than_once(muninn_home: Path, times: int) -> None:
+    result = runner.invoke(app, ["auth", "login", "anthropic"], input=f"{API_KEY * times}\n")
+
+    assert result.exit_code == 1
+    assert "pasted more than once" in result.output
+    assert not api_keys_path(muninn_home).exists()
+    assert API_KEY not in result.output
+
+
 def test_login_reports_a_malformed_key_file_without_its_content(muninn_home: Path) -> None:
     api_keys_path(muninn_home).parent.mkdir(parents=True)
     api_keys_path(muninn_home).write_text('{"openai": {"k": "SECRET-IN-FILE"}}')

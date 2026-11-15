@@ -122,12 +122,18 @@ def logout(
         typer.echo(f"Not logged in to {provider}.")
 
 
+def _is_repeated(value: str) -> bool:
+    return (value + value).find(value, 1) < len(value)
+
+
 def _save_key(provider: Provider) -> None:
     key = typer.prompt(
         f"{provider} API key (input is hidden)", default="", hide_input=True, show_default=False
     ).strip()
     if not key:
         fail("the key is empty; nothing was saved")
+    if _is_repeated(key):
+        fail("the same value was pasted more than once; paste the key once. Nothing was saved")
     try:
         save_api_key(muninn_home(), provider.value, key)
     except LoginError as error:
