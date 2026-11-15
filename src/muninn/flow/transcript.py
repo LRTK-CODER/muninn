@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
@@ -5,13 +6,15 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from muninn.core.models import JsonObject
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price, TokenUsage
-from muninn.flow.ports import NodeProgress, RunObserver, ignore_events
+from muninn.core.usage import Usage
+from muninn.flow.ports import NodeProgress, RunObserver, ignore_events, not_measured
 
 
 class Transcript:
     """The messages of one node, appended to the run record as they happen.
 
-    `cost_usd` is None once any model reply carried no usage data.
+    `cost_usd` is None once any model reply carried no usage data. `usage` returns the
+    subscription usage the model reported most recently.
     """
 
     def __init__(
@@ -27,6 +30,7 @@ class Transcript:
         self._run_id = run_id
         self._node_id = node_id
         self._price = price
+        self.usage: Callable[[], Usage | None] = not_measured
         self.messages: list[BaseMessage] = []
         self.input_tokens = 0
         self.output_tokens = 0
@@ -58,6 +62,7 @@ class Transcript:
                     input_tokens=self.input_tokens,
                     output_tokens=self.output_tokens,
                     tool_calls=self.tool_calls,
+                    usage=self.usage(),
                 )
             )
         return message

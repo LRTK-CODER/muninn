@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,12 @@ from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotResum
 from muninn.core.flow import load_flow
 from muninn.core.models import Billing, NodeStatus, Project, RunStatus
 from muninn.core.results import NodeResult
+from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
 from muninn.flow.runner import Engine
 from sample_prices import sample_prices
+
+RESETS_AT = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
 
 
 @dataclass
@@ -443,3 +447,50 @@ def test_the_observer_sees_a_failure_and_a_resume_reports_the_real_position(env:
         NodeStarted("auth", 1, 3),
         NodeStarted("report", 2, 3),
     ]
+
+
+def test_progress_and_finish_events_carry_the_latest_usage_the_model_reported(env: Env) -> None:
+    def usage() -> Usage | None:
+        return (UsageWindow(300, len(env.model.calls) / 100, RESETS_AT),)
+
+    events: list[RunEvent] = []
+    engine = replace(
+        env.engine, provider=provider_for(env.model, usage=usage), observer=events.append
+    )
+
+    engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    listing = [e for e in events if isinstance(e, NodeProgress) and e.node_id == "list"]
+    ratios = [e.usage[0].used_ratio for e in listing if e.usage]
+    assert len(ratios) == len(listing)
+    assert ratios == sorted(ratios)
+    assert 0 < ratios[0] < ratios[-1]
+    done = [e for e in events if isinstance(e, NodeFinished)]
+    assert done[-1].usage == (UsageWindow(300, len(env.model.calls) / 100, RESETS_AT),)
+
+
+def test_events_have_no_usage_when_the_model_measures_none(env: Env) -> None:
+    events: list[RunEvent] = []
+    engine = replace(env.engine, observer=events.append)
+
+    engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    assert all(e.usage is None for e in events if isinstance(e, NodeProgress | NodeFinished))
+
+
+def test_a_node_stopped_by_a_usage_limit_still_reports_the_usage(env: Env) -> None:
+    window = UsageWindow(10080, 1.0, RESETS_AT)
+    events: list[RunEvent] = []
+    engine = replace(
+        env.engine,
+        provider=provider_for(env.model, usage=lambda: (window,)),
+        observer=events.append,
+    )
+    env.model.limited.add("AUTH")
+
+    run = engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    assert run.status is RunStatus.STOPPED
+    failure = events[-1]
+    assert isinstance(failure, NodeFinished)
+    assert failure.usage == (window,)

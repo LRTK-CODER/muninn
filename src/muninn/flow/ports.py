@@ -46,6 +46,7 @@ class NodeProgress:
     input_tokens: int
     output_tokens: int
     tool_calls: int
+    usage: Usage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,7 @@ class NodeFinished:
     output_tokens: int
     tool_calls: int
     error: str | None
+    usage: Usage | None = None
 
 
 RunEvent = NodeStarted | NodeProgress | NodeFinished
