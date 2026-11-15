@@ -230,8 +230,8 @@ def test_login_failure_exits_one_with_the_reason(monkeypatch: pytest.MonkeyPatch
     assert "error: Codex login failed: timed out" in result.output
 
 
-API_KEY = "sk-ant-api-fake-key-1"
-OTHER_KEY = "sk-fake-openai-key-2"
+API_KEY = "fake-anthropic-key-1"
+OTHER_KEY = "fake-openai-key-2"
 
 
 def stored_keys(home: Path) -> dict[str, str]:
@@ -273,29 +273,6 @@ def test_login_with_an_empty_key_writes_nothing(muninn_home: Path, typed: str) -
     assert result.exit_code == 1
     assert "error: the key is empty" in result.output
     assert not api_keys_path(muninn_home).exists()
-
-
-@pytest.mark.parametrize("typed", [f"{API_KEY}{API_KEY}", f"{API_KEY} {API_KEY}"])
-def test_login_refuses_a_value_pasted_twice(muninn_home: Path, typed: str) -> None:
-    result = runner.invoke(app, ["auth", "login", "anthropic"], input=f"{typed}\n")
-
-    assert result.exit_code == 1
-    assert "more than one value" in result.output
-    assert not api_keys_path(muninn_home).exists()
-    assert API_KEY not in result.output
-
-
-@pytest.mark.parametrize(("answer", "exit_code"), [("n", 1), ("y", 0)])
-def test_login_asks_before_saving_a_value_without_the_api_key_prefix(
-    muninn_home: Path, answer: str, exit_code: int
-) -> None:
-    result = runner.invoke(
-        app, ["auth", "login", "anthropic"], input=f"sk-ant-usr-fake-token\n{answer}\n"
-    )
-
-    assert "starts with sk-ant-api" in result.output
-    assert result.exit_code == exit_code
-    assert api_keys_path(muninn_home).exists() is (exit_code == 0)
 
 
 def test_login_reports_a_malformed_key_file_without_its_content(muninn_home: Path) -> None:

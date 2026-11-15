@@ -122,22 +122,12 @@ def logout(
         typer.echo(f"Not logged in to {provider}.")
 
 
-KEY_PREFIXES = {Provider.ANTHROPIC: "sk-ant-api", Provider.OPENAI: "sk-"}
-
-
 def _save_key(provider: Provider) -> None:
     key = typer.prompt(
         f"{provider} API key (input is hidden)", default="", hide_input=True, show_default=False
     ).strip()
     if not key:
         fail("the key is empty; nothing was saved")
-    prefix = KEY_PREFIXES[provider]
-    if any(char.isspace() for char in key) or key.count(prefix) > 1:
-        fail("the key looks like more than one value was pasted; nothing was saved")
-    if not key.startswith(prefix) and not typer.confirm(
-        f"A {provider} API key starts with {prefix}. Save this value anyway?", default=False
-    ):
-        fail("nothing was saved")
     try:
         save_api_key(muninn_home(), provider.value, key)
     except LoginError as error:
