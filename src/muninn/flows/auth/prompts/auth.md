@@ -33,10 +33,10 @@ Judge only authentication, meaning whether anyone who is not logged in is reject
 
 ## Result
 
-Return every endpoint from the earlier list, plus the ones you added, one entry per method and path. Never drop an endpoint, even one you could not judge.
+Return every endpoint from the earlier list, plus the ones you added, one entry per method and path. No two entries share a method and path. Never drop an endpoint, even one you could not judge.
 
-- `method`, `path`: as in the list, or as you found them.
+- `method`, `path`: as in the list. For an endpoint you added, one upper case HTTP method, and the full path with path parameters in OpenAPI notation, `{name}`.
 - `access`: `authenticated`, `public`, or `unknown`.
 - `reason`: one or two sentences saying which check you found or why none applies.
 - `found_by`: always `agent` in this flow, for endpoints from the earlier list and for the ones you added.
-- `evidence`: `file` and `line` entries that support the decision. A relative path and a line you actually saw.
+- `evidence`: `file` and `line` entries that support the decision. A file path relative to the source root and a line inside that file that you actually saw.
