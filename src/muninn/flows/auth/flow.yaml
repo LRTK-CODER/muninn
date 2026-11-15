@@ -1,5 +1,5 @@
 name: auth
-model: codex:gpt-5.6-sol
+model: codex:gpt-5.6-luna
 nodes:
   - id: endpoints
     kind: agent
