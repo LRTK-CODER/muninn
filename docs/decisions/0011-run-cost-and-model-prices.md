@@ -1,6 +1,6 @@
 # 0011. Compute cost from a price table in core, and store unknown as NULL
 
-- Status: accepted
+- Status: superseded by 0012
 - Date: 2026-11-15
 - Issue: none
 - Decided by: Claude, delegated by the user on 2026-11-15

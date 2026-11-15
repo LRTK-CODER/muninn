@@ -16,6 +16,7 @@ from muninn.core.models import Billing, NodeStatus, Project, RunStatus
 from muninn.core.results import NodeResult
 from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
 from muninn.flow.runner import Engine
+from sample_prices import sample_prices
 
 
 @dataclass
@@ -37,7 +38,7 @@ def env(muninn_home: Path, tmp_path: Path) -> Iterator[Env]:
             store=store,
             project=project,
             model=model,
-            engine=Engine(store, provider_for(model), saver, SCHEMAS),
+            engine=Engine(store, provider_for(model), saver, SCHEMAS, prices=sample_prices()),
             flow_path=write_flow(tmp_path / "flow"),
         )
 

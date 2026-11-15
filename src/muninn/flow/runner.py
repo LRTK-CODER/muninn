@@ -22,7 +22,7 @@ from muninn.core.models import (
     new_run_id,
 )
 from muninn.core.ports import RunStore
-from muninn.core.pricing import Price, price_for
+from muninn.core.pricing import Price
 from muninn.core.results import RESULT_SCHEMAS, NodeResult
 from muninn.flow.agent import AgentTask, run_agent
 from muninn.flow.ports import (
@@ -72,6 +72,7 @@ class Engine:
     checkpointer: BaseCheckpointSaver[Any]
     schemas: Mapping[str, type[NodeResult]] = field(default_factory=lambda: RESULT_SCHEMAS)
     observer: RunObserver = ignore_events
+    prices: Mapping[str, Price] = field(default_factory=dict)
 
     def start(self, project: Project, flow: Flow) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
@@ -152,7 +153,7 @@ class Engine:
                 if position >= resolve_from
                 else None,
                 tools=build_tools(sandbox, node.tools),
-                price=price_for(flow.model_for(node).name),
+                price=self.prices.get(flow.model_for(node).name),
             )
             for position, node in enumerate(flow.nodes)
         ]

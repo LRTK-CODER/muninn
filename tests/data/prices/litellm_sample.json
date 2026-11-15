@@ -1,0 +1,71 @@
+{
+  "sample_spec": {
+    "input_cost_per_token": 0.0,
+    "litellm_provider": "one of https://docs.litellm.ai/docs/providers",
+    "mode": "one of: chat, embedding"
+  },
+  "gpt-5.6-sol": {
+    "cache_read_input_token_cost": 4e-07,
+    "cache_read_input_token_cost_above_272k_tokens": 8e-07,
+    "cache_read_input_token_cost_flex": 2e-07,
+    "input_cost_per_token": 4e-06,
+    "input_cost_per_token_above_272k_tokens": 8e-06,
+    "input_cost_per_token_above_272k_tokens_priority": 1.6e-05,
+    "input_cost_per_token_batches": 2e-06,
+    "litellm_provider": "openai",
+    "mode": "chat",
+    "output_cost_per_token": 2e-05,
+    "output_cost_per_token_above_272k_tokens": 3e-05
+  },
+  "claude-sonnet-5-5": {
+    "cache_creation_input_token_cost": 2.5e-06,
+    "cache_read_input_token_cost": 1e-07,
+    "input_cost_per_token": 2e-06,
+    "litellm_provider": "anthropic",
+    "mode": "chat",
+    "output_cost_per_token": 1e-05
+  },
+  "no-cache-discount": {
+    "input_cost_per_token": 1e-06,
+    "output_cost_per_token": 3e-06
+  },
+  "long-prompt-without-extras": {
+    "input_cost_per_token": 1e-06,
+    "input_cost_per_token_above_200k_tokens": 2e-06,
+    "output_cost_per_token": 3e-06
+  },
+  "free-model": {
+    "input_cost_per_token": 0,
+    "output_cost_per_token": 0
+  },
+  "text-embedding": {
+    "input_cost_per_token": 1e-07,
+    "mode": "embedding"
+  },
+  "text-cost": {
+    "input_cost_per_token": "cheap",
+    "output_cost_per_token": 1e-06
+  },
+  "negative-cost": {
+    "input_cost_per_token": -1e-06,
+    "output_cost_per_token": 1e-06
+  },
+  "two-tiers": {
+    "input_cost_per_token": 1e-06,
+    "input_cost_per_token_above_128k_tokens": 2e-06,
+    "input_cost_per_token_above_200k_tokens": 3e-06,
+    "output_cost_per_token": 1e-06
+  },
+  "negative-cache-rate": {
+    "cache_read_input_token_cost": -1,
+    "input_cost_per_token": 1e-06,
+    "output_cost_per_token": 1e-06
+  },
+  "text-long-output-rate": {
+    "input_cost_per_token": 1e-06,
+    "input_cost_per_token_above_200k_tokens": 2e-06,
+    "output_cost_per_token": 1e-06,
+    "output_cost_per_token_above_200k_tokens": "dear"
+  },
+  "not-an-object": "gpt-5.6-sol"
+}
