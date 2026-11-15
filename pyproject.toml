@@ -13,6 +13,7 @@ dependencies = [
     "langchain-openai>=1.8.0,<1.9",
     "openai>=3.51",
     "httpx>=0.28",
+    "langchain-anthropic>=1.7.10",
 ]
 
 [project.scripts]

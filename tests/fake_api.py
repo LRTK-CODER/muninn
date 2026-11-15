@@ -1,0 +1,117 @@
+import json
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from fake_codex import Reply, Seen
+
+ANTHROPIC_PATH = "/v1/messages"
+OPENAI_PATH = "/v1/chat/completions"
+
+
+def anthropic_reply(
+    args: dict[str, Any], *, input_tokens: int = 10, cache_read: int = 90, output_tokens: int = 5
+) -> Reply:
+    body = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-fake",
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "Answer", "input": args}],
+        "stop_reason": "tool_use",
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": input_tokens,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": output_tokens,
+        },
+    }
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
+def openai_reply(
+    args: dict[str, Any], *, prompt_tokens: int = 100, cached: int = 90, output_tokens: int = 5
+) -> Reply:
+    call = {"name": "Answer", "arguments": json.dumps(args)}
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call_1", "type": "function", "function": call}],
+    }
+    body = {
+        "id": "chatcmpl_1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gpt-fake",
+        "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": prompt_tokens + output_tokens,
+            "prompt_tokens_details": {"cached_tokens": cached},
+        },
+    }
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
+def failure_reply(status: int, message: str, headers: dict[str, str] | None = None) -> Reply:
+    body = {
+        "type": "error",
+        "error": {"type": "api_error", "message": message, "code": None, "param": None},
+    }
+    return Reply(status, json.dumps(body).encode(), "application/json", headers or {})
+
+
+@dataclass
+class FakeApi:
+    """A local stand-in for the Anthropic and OpenAI chat endpoints."""
+
+    port: int = 0
+    replies: list[Reply] = field(default_factory=list)
+    requests: list[Seen] = field(default_factory=list)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+
+def _handler(fake: FakeApi) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers["content-length"]))
+            headers = {key.lower(): value for key, value in self.headers.items()}
+            fake.requests.append(Seen(self.path, headers, json.loads(raw)))
+            reply = fake.replies.pop(0)
+            self.send_response(reply.status)
+            self.send_header("content-type", reply.content_type)
+            for name, value in reply.headers.items():
+                self.send_header(name, value)
+            self.send_header("content-length", str(len(reply.body)))
+            self.end_headers()
+            self.wfile.write(reply.body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    return Handler
+
+
+@contextmanager
+def fake_api() -> Iterator[FakeApi]:
+    fake = FakeApi()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(fake))
+    fake.port = server.server_port
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
+    thread.start()
+    try:
+        yield fake
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
