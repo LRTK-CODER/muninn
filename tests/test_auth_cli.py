@@ -276,12 +276,14 @@ def test_login_with_an_empty_key_writes_nothing(muninn_home: Path, typed: str) -
 
 
 @pytest.mark.parametrize("times", [2, 3])
-def test_login_refuses_a_key_pasted_more_than_once(muninn_home: Path, times: int) -> None:
+def test_login_saves_a_key_pasted_more_than_once_a_single_time(
+    muninn_home: Path, times: int
+) -> None:
     result = runner.invoke(app, ["auth", "login", "anthropic"], input=f"{API_KEY * times}\n")
 
-    assert result.exit_code == 1
-    assert "pasted more than once" in result.output
-    assert not api_keys_path(muninn_home).exists()
+    assert result.exit_code == 0, result.output
+    assert f"same key {times} times" in result.output
+    assert stored_keys(muninn_home) == {"anthropic": API_KEY}
     assert API_KEY not in result.output
 
 
