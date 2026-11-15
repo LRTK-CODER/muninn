@@ -1,5 +1,6 @@
+import math
 import warnings
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,11 +19,14 @@ from langchain_openai.chatgpt_oauth import (
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
+from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ChatModel
 
 CALLBACK_PORT = chatgpt_oauth.DEFAULT_REDIRECT_PORT
 LOGIN_COMMAND = "muninn auth login codex"
 USAGE_LIMIT = "usage_limit_reached"
+USAGE_SLOTS = ("primary", "secondary")
+MODEL_ENDPOINT_SUFFIX = "/codex/responses"
 
 
 def auth_path(home: Path) -> Path:
@@ -79,6 +83,49 @@ def _resets_at(body: dict[str, Any]) -> datetime | None:
     if isinstance(after, int | float):
         return datetime.now(UTC) + timedelta(seconds=after)
     return None
+
+
+def codex_usage(headers: Mapping[str, str]) -> Usage | None:
+    """Read the usage windows of a Codex response, or None when they cannot be trusted.
+
+    Codex sends both slots on every response and zeroes the length of a window the
+    plan does not have. A response missing a slot, or with any unreadable value, is
+    treated as not measured instead of trusting part of it.
+    """
+    windows: list[UsageWindow] = []
+    for slot in USAGE_SLOTS:
+        prefix = f"x-codex-{slot}"
+        minutes_text = headers.get(f"{prefix}-window-minutes")
+        if minutes_text is None or not minutes_text.isdecimal():
+            return None
+        minutes = int(minutes_text)
+        if minutes == 0:
+            continue
+        ratio = _percent_ratio(headers.get(f"{prefix}-used-percent"))
+        resets_at = _epoch(headers.get(f"{prefix}-reset-at"))
+        if ratio is None or resets_at is None:
+            return None
+        windows.append(UsageWindow(minutes, ratio, resets_at))
+    return tuple(windows)
+
+
+def _percent_ratio(text: str | None) -> float | None:
+    if text is None:
+        return None
+    try:
+        value = float(text) / 100
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _epoch(text: str | None) -> datetime | None:
+    if text is None:
+        return None
+    try:
+        return datetime.fromtimestamp(float(text), UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 @dataclass(frozen=True, slots=True)
