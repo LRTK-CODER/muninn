@@ -24,11 +24,11 @@ class ProviderTable:
         return adapter.chat_model(spec)
 
 
-def default_providers(home: Path, env_file: Path) -> ProviderTable:
+def default_providers(home: Path) -> ProviderTable:
     return ProviderTable(
         {
             "codex": CodexProvider(home),
-            "anthropic": ApiProvider("anthropic", env_file=env_file),
-            "openai": ApiProvider("openai", env_file=env_file),
+            "anthropic": ApiProvider("anthropic", home),
+            "openai": ApiProvider("openai", home),
         }
     )

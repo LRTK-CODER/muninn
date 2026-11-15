@@ -18,7 +18,8 @@ from fake_api import (
     openai_reply,
 )
 from fake_codex import Reply
-from muninn.adapters.api import ApiProvider, read_dotenv
+from muninn.adapters.api import ApiProvider
+from muninn.adapters.api_keys import api_keys_path, save_api_key
 from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
@@ -48,14 +49,12 @@ def server() -> Iterator[FakeApi]:
         yield fake
 
 
-def provider_for(
-    name: str, server: FakeApi | None = None, env_file: Path | None = None, **environ: str
-) -> ApiProvider:
+def provider_for(name: str, server: FakeApi | None = None, **environ: str) -> ApiProvider:
     base_url = None
     if server is not None:
         base_url = f"{server.url}/v1" if name == "openai" else server.url
     return ApiProvider(
-        name, environ={VARIABLES[name]: KEY, **environ}, env_file=env_file, base_url=base_url
+        name, home=Path("unused-home"), environ={VARIABLES[name]: KEY, **environ}, base_url=base_url
     )
 
 
@@ -73,11 +72,16 @@ def test_the_model_reports_api_billing_and_no_subscription_usage(name: str) -> N
 
 
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
-def test_a_missing_key_names_the_variable_before_any_request(name: str, tmp_path: Path) -> None:
-    provider = ApiProvider(name, environ={}, env_file=tmp_path / ".env")
+def test_a_missing_key_names_both_ways_to_give_one_before_any_request(
+    name: str, tmp_path: Path
+) -> None:
+    provider = ApiProvider(name, home=tmp_path, environ={})
 
-    with pytest.raises(ModelUnavailableError, match=VARIABLES[name]):
+    with pytest.raises(ModelUnavailableError) as caught:
         provider.chat_model(ModelSpec.parse(f"{name}:some-model"))
+
+    assert VARIABLES[name] in str(caught.value)
+    assert f"muninn auth login {name}" in str(caught.value)
 
 
 def test_only_the_variable_of_the_asked_provider_is_needed() -> None:
@@ -86,72 +90,57 @@ def test_only_the_variable_of_the_asked_provider_is_needed() -> None:
     provider.chat_model(ModelSpec.parse("openai:some-model"))
 
 
-def test_the_key_is_read_from_the_env_file_when_the_variable_is_not_set(tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
-    provider = ApiProvider("openai", environ={}, env_file=env_file)
+def test_the_key_is_read_from_the_saved_file_when_the_variable_is_not_set(tmp_path: Path) -> None:
+    save_api_key(tmp_path, "openai", KEY)
+    provider = ApiProvider("openai", home=tmp_path, environ={})
 
     chat = provider.chat_model(ModelSpec.parse("openai:some-model"))
 
     assert chat.model.openai_api_key.get_secret_value() == KEY  # type: ignore[attr-defined]
 
 
-def test_an_environment_variable_wins_over_the_env_file(tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text("OPENAI_API_KEY=from-the-file\n", encoding="utf-8")
-    provider = ApiProvider("openai", environ={"OPENAI_API_KEY": KEY}, env_file=env_file)
+def test_an_environment_variable_wins_over_the_saved_file(tmp_path: Path) -> None:
+    save_api_key(tmp_path, "openai", "from-the-file")
+    provider = ApiProvider("openai", home=tmp_path, environ={"OPENAI_API_KEY": KEY})
 
     chat = provider.chat_model(ModelSpec.parse("openai:some-model"))
 
     assert chat.model.openai_api_key.get_secret_value() == KEY  # type: ignore[attr-defined]
 
 
-def test_an_empty_variable_falls_back_to_the_env_file(tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text(f"ANTHROPIC_API_KEY={KEY}\n", encoding="utf-8")
-    provider = ApiProvider("anthropic", environ={"ANTHROPIC_API_KEY": ""}, env_file=env_file)
+def test_an_empty_variable_falls_back_to_the_saved_file(tmp_path: Path) -> None:
+    save_api_key(tmp_path, "anthropic", KEY)
+    provider = ApiProvider("anthropic", home=tmp_path, environ={"ANTHROPIC_API_KEY": ""})
 
     chat = provider.chat_model(ModelSpec.parse("anthropic:some-model"))
 
     assert chat.model.anthropic_api_key.get_secret_value() == KEY  # type: ignore[attr-defined]
 
 
-def test_an_env_file_with_an_empty_value_counts_as_missing(tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text("ANTHROPIC_API_KEY=\n", encoding="utf-8")
-    provider = ApiProvider("anthropic", environ={}, env_file=env_file)
+def test_a_dotenv_file_in_the_working_directory_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    provider = ApiProvider("openai", home=tmp_path / "home", environ={})
 
-    with pytest.raises(ModelUnavailableError, match="ANTHROPIC_API_KEY"):
-        provider.chat_model(ModelSpec.parse("anthropic:some-model"))
-
-
-def test_read_dotenv_handles_comments_quotes_and_export(tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        "# a comment\n"
-        "\n"
-        "PLAIN=one\n"
-        "export EXPORTED=two\n"
-        'DOUBLE="three # kept"\n'
-        "SINGLE='four'\n"
-        "TRAILING=five # dropped\n"
-        "SPACED = six \n"
-        "not a setting\n",
-        encoding="utf-8",
-    )
-
-    assert read_dotenv(env_file) == {
-        "PLAIN": "one",
-        "EXPORTED": "two",
-        "DOUBLE": "three # kept",
-        "SINGLE": "four",
-        "TRAILING": "five",
-        "SPACED": "six",
-    }
+    with pytest.raises(ModelUnavailableError, match="OPENAI_API_KEY"):
+        provider.chat_model(ModelSpec.parse("openai:some-model"))
 
 
-def test_read_dotenv_of_a_missing_file_is_empty(tmp_path: Path) -> None:
-    assert read_dotenv(tmp_path / ".env") == {}
+def test_a_malformed_key_file_stops_the_run_naming_the_file_and_not_its_content(
+    tmp_path: Path,
+) -> None:
+    path = api_keys_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"openai": 7, "note": "SECRET-IN-FILE"}')
+    provider = ApiProvider("openai", home=tmp_path, environ={})
+
+    with pytest.raises(ModelUnavailableError) as caught:
+        provider.chat_model(ModelSpec.parse("openai:some-model"))
+
+    assert str(path) in str(caught.value)
+    assert "SECRET-IN-FILE" not in str(caught.value)
 
 
 @pytest.mark.parametrize("name", ["anthropic", "openai"])

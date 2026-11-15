@@ -1,6 +1,5 @@
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
-from pathlib import Path
 from typing import NoReturn
 
 import typer
@@ -21,7 +20,7 @@ def fail(message: str) -> NoReturn:
 
 def model_provider(ctx: typer.Context) -> ModelProvider:
     provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
-    return provider or default_providers(muninn_home(), Path.cwd() / ".env")
+    return provider or default_providers(muninn_home())
 
 
 def local_time(value: datetime) -> str:

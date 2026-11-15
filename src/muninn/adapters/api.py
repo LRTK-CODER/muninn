@@ -14,7 +14,8 @@ from langchain_core.outputs import ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
+from muninn.adapters.api_keys import find_api_key
+from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.flow.ports import ChatModel, StructuredOutput
@@ -23,31 +24,13 @@ DEFAULT_TIMEOUT = 600.0
 UNAUTHORIZED = 401
 
 
-def read_dotenv(path: Path) -> dict[str, str]:
-    """Read KEY=VALUE lines of an env file; a missing file has no values."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    values: dict[str, str] = {}
-    for raw in text.splitlines():
-        line = raw.strip().removeprefix("export ")
-        key, separator, value = line.partition("=")
-        if line.startswith("#") or not separator:
-            continue
-        value = value.strip()
-        if value[:1] in {'"', "'"} and value.count(value[0]) >= 2:
-            value = value[1 : value.index(value[0], 1)]
-        else:
-            value = value.split(" #", 1)[0].strip()
-        values[key.strip()] = value
-    return values
-
-
 def _translate(error: Exception, variable: str) -> Exception:
     status = getattr(error, "status_code", None)
     if status == UNAUTHORIZED:
-        return ModelCallError(f"the API rejected the key in {variable}; check it")
+        return ModelCallError(
+            f"the API rejected the key; check {variable} or the saved key "
+            "(replace it with `muninn auth login <provider>`)"
+        )
     message = getattr(error, "message", None) or str(error)
     if status == httpx.codes.TOO_MANY_REQUESTS:
         resets_at = _retry_after(getattr(error, "response", None))
@@ -146,31 +129,31 @@ API_KINDS = {
 class ApiProvider:
     """Runs `anthropic:<model>` or `openai:<model>` through the official API with a key.
 
-    The key comes from the environment, or else from `env_file`. It is read when a model
-    is asked for, so a missing key stops a run before anything is recorded.
+    The key comes from the environment, or else from the saved `api.json` under `home`.
+    It is read when a model is asked for, so a missing key stops a run before anything
+    is recorded.
     """
 
     provider: str
+    home: Path
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ, repr=False)
-    env_file: Path | None = None
     base_url: str | None = None
 
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         kind = API_KINDS.get(spec.provider)
         if kind is None or spec.provider != self.provider:
             raise ModelUnavailableError(f"{spec} is not available through the API provider")
-        key = self._key(kind.key_variable)
-        if not key:
+        try:
+            found = find_api_key(self.home, self.provider, kind.key_variable, self.environ)
+        except LoginError as error:
+            raise ModelUnavailableError(str(error)) from error
+        if found is None:
             raise ModelUnavailableError(
-                f"{spec} needs an API key: set {kind.key_variable} in the environment or in .env"
+                f"{spec} needs an API key: set {kind.key_variable} in the environment "
+                f"or run `muninn auth login {self.provider}`"
             )
         return ChatModel(
-            model=kind.build(spec.name, key, self.base_url),
+            model=kind.build(spec.name, found.value, self.base_url),
             billing=Billing.API,
             structured_output=kind.structured_output,
         )
-
-    def _key(self, variable: str) -> str:
-        if value := self.environ.get(variable):
-            return value
-        return read_dotenv(self.env_file).get(variable, "") if self.env_file else ""

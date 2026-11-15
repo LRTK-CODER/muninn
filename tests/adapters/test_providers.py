@@ -44,7 +44,7 @@ def test_a_provider_without_an_adapter_is_unavailable() -> None:
 
 
 def test_every_provider_a_flow_may_name_has_an_adapter(tmp_path: Path) -> None:
-    table = default_providers(tmp_path / "home", tmp_path / ".env")
+    table = default_providers(tmp_path / "home")
 
     assert set(table.adapters) == set(PROVIDERS)
     assert isinstance(table.adapters["codex"], CodexProvider)
@@ -57,6 +57,6 @@ def test_the_table_text_does_not_show_the_environment(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
 
-    table = default_providers(tmp_path / "home", tmp_path / ".env")
+    table = default_providers(tmp_path / "home")
 
     assert "not-a-real-key" not in repr(table)
