@@ -1,11 +1,14 @@
 import json
 import re
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from langchain_core.messages import BaseMessage
 from typer.testing import CliRunner, Result
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
@@ -355,3 +358,37 @@ def test_without_a_price_file_every_run_is_refused_after_a_warning(
     assert "error: node list uses codex:scripted, which has no price" in output
     assert model.calls == []
     assert store.list_runs() == []
+
+
+def test_issues_left_after_review_show_in_progress_run_show_and_node_show(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    demo_answer = model.answer
+
+    def answer(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+        found = demo_answer(messages)
+        if messages[0].text == "AUTH":
+            found["endpoints"][0]["evidence"].append({"file": "api_views/users.py", "line": 99})
+        return found
+
+    model.answer = answer
+
+    started = start(flow, model)
+    run_id = run_id_in(started)
+    shown = runner.invoke(app, ["run", "show", run_id])
+    node = runner.invoke(app, ["node", "show", run_id, "auth"])
+
+    assert started.exit_code == 0, started.output
+    assert "[2/3] auth succeeded  0s  1 tool call  tokens 221/24  1 issue left" in started.stderr
+    assert "[1/3] list succeeded  0s  2 tool calls  tokens 307/28\n" in started.stderr
+    cells = [
+        [cell.strip() for cell in re.split("[│┃]", line)[1:-1]]
+        for line in shown.output.splitlines()
+        if re.match("[│┃]", line)
+    ]
+    issues = {row[0]: row[-1] for row in cells}
+    assert issues == {"Node": "Issues", "list": "0", "auth": "1", "report": "0"}
+    assert "Issues left after review:" in node.output
+    assert "- endpoints[0].evidence[1]: line 99 is past the end of api_views/users.py" in (
+        node.output
+    )

@@ -132,3 +132,15 @@ def test_printed_lines_end_with_the_usage_seen_by_then(seoul: None) -> None:
         "[1/1] auth started\n"
         f"[1/1] auth succeeded  4m12s  37 tool calls  tokens 210k/9.4k  {LIMITS_TEXT}\n"
     )
+
+
+def test_a_finished_node_shows_how_many_issues_are_left_after_review() -> None:
+    out = StringIO()
+    with RunProgress(Console(file=out, force_terminal=False, width=200)) as progress:
+        progress(NodeStarted("auth", 1, 3))
+        progress(replace(finished(), issues=2))
+        progress(NodeStarted("report", 2, 3))
+        progress(replace(finished(), node_id="report", issues=1))
+
+    assert out.getvalue().splitlines()[1].endswith("tokens 210k/9.4k  2 issues left")
+    assert out.getvalue().splitlines()[3].endswith("tokens 210k/9.4k  1 issue left")

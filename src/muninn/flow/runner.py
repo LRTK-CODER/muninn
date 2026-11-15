@@ -240,7 +240,7 @@ class Engine:
             transcript.usage = chat.usage
             started = _now()
 
-            def record(status: NodeStatus, error: str | None = None) -> None:
+            def record(status: NodeStatus, error: str | None = None, issues: int = 0) -> None:
                 ended = None if status is NodeStatus.RUNNING else _now()
                 self.store.save_node_run(
                     NodeRun(
@@ -271,6 +271,7 @@ class Engine:
                             tool_calls=transcript.tool_calls,
                             error=error,
                             usage=transcript.usage(),
+                            issues=issues,
                         )
                     )
 
@@ -297,7 +298,7 @@ class Engine:
             except Exception as error:
                 record(NodeStatus.FAILED, str(error))
                 raise NodeFailedError(node.id, str(error)) from error
-            record(NodeStatus.SUCCEEDED)
+            record(NodeStatus.SUCCEEDED, issues=len(issues))
             return {"_results": {node.id: answer.result}, "_issues": {node.id: issues}}
 
         return RunnableLambda(run_node, name=node.id)
