@@ -8,8 +8,8 @@ from langchain_core.messages.ai import UsageMetadata
 from demo import create_project
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Run, RunStatus
-from muninn.core.pricing import PRICES
 from muninn.flow.transcript import Transcript
+from sample_prices import sample_price
 
 RUN_ID = "20261114-153012-7f3a"
 
@@ -46,7 +46,7 @@ def reply(input_tokens: int, output_tokens: int, cached: int | None = None) -> A
 def test_cached_tokens_are_priced_at_the_cached_rate_and_kept_in_the_usage_line(
     store: LocalRunStore,
 ) -> None:
-    transcript = Transcript(store, RUN_ID, "list", price=PRICES["gpt-5.6-sol"])
+    transcript = Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol"))
 
     transcript.add("assistant", reply(1_000, 100, cached=600))
     transcript.add("assistant", reply(2_000, 50))
@@ -79,7 +79,7 @@ def test_a_model_without_a_price_leaves_the_cost_unknown_but_counts_tokens(
 
 
 def test_a_reply_without_usage_makes_the_cost_unknown(store: LocalRunStore) -> None:
-    transcript = Transcript(store, RUN_ID, "list", price=PRICES["gpt-5.6-sol"])
+    transcript = Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol"))
 
     transcript.add("assistant", reply(100, 10))
     transcript.add("assistant", AIMessage(content="no usage"))
@@ -89,4 +89,4 @@ def test_a_reply_without_usage_makes_the_cost_unknown(store: LocalRunStore) -> N
 
 
 def test_a_node_that_made_no_model_call_costs_zero(store: LocalRunStore) -> None:
-    assert Transcript(store, RUN_ID, "list", price=PRICES["gpt-5.6-sol"]).cost_usd == 0
+    assert Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol")).cost_usd == 0

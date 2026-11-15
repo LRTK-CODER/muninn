@@ -8,6 +8,7 @@ from rich.table import Table
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.codex import CodexProvider
 from muninn.adapters.paths import muninn_home
+from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import cost_text, fail, local_time, total_cost
 from muninn.cli.progress import RunProgress
@@ -20,6 +21,7 @@ from muninn.core.errors import (
 )
 from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
+from muninn.core.pricing import Price
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
@@ -45,9 +47,12 @@ def start(
     except FlowLoadError as error:
         fail(str(error))
     provider = _model_provider(ctx)
+    prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         try:
-            run = Engine(store, provider, saver, observer=progress).start(found, loaded)
+            run = Engine(store, provider, saver, observer=progress, prices=prices).start(
+                found, loaded
+            )
         except ModelUnavailableError as error:
             fail(str(error))
     _finish(store, run)
@@ -57,9 +62,10 @@ def start(
 def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
     store = LocalRunStore(muninn_home())
     provider = _model_provider(ctx)
+    prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         try:
-            run = Engine(store, provider, saver, observer=progress).resume(run_id)
+            run = Engine(store, provider, saver, observer=progress, prices=prices).resume(run_id)
         except (RunNotFoundError, RunNotResumableError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
@@ -125,6 +131,10 @@ def show_node(
 def _model_provider(ctx: typer.Context) -> ModelProvider:
     provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
     return provider or CodexProvider(muninn_home())
+
+
+def _prices() -> dict[str, Price]:
+    return load_prices(muninn_home(), lambda message: typer.echo(f"warning: {message}", err=True))
 
 
 def _progress() -> RunProgress:

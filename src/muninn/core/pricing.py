@@ -1,7 +1,9 @@
+import math
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
 
-PER_TOKENS = 1_000_000
+LONG_INPUT_KEY = re.compile(r"input_cost_per_token_above_(\d+)k_tokens")
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,45 +16,88 @@ class TokenUsage:
 
 
 @dataclass(frozen=True, slots=True)
-class Price:
-    """API list price of one model in USD per 1M tokens."""
+class Rates:
+    """USD per token."""
 
-    input_usd: float
-    cached_input_usd: float
-    output_usd: float
-    source: str
-    checked: date
-    note: str = ""
-    long_input_tokens: int | None = None
-    long_input_multiplier: float = 1.0
-    long_output_multiplier: float = 1.0
+    input: float
+    cached_input: float
+    output: float
 
     def cost(self, usage: TokenUsage) -> float:
-        long = self.long_input_tokens is not None and usage.input_tokens > self.long_input_tokens
-        input_scale = self.long_input_multiplier if long else 1.0
-        output_scale = self.long_output_multiplier if long else 1.0
         uncached = usage.input_tokens - usage.cached_input_tokens
         return (
-            (uncached * self.input_usd + usage.cached_input_tokens * self.cached_input_usd)
-            * input_scale
-            + usage.output_tokens * self.output_usd * output_scale
-        ) / PER_TOKENS
+            uncached * self.input
+            + usage.cached_input_tokens * self.cached_input
+            + usage.output_tokens * self.output
+        )
 
 
-PRICES: dict[str, Price] = {
-    "gpt-5.6-sol": Price(
-        input_usd=4.00,
-        cached_input_usd=0.40,
-        output_usd=20.00,
-        long_input_tokens=272_000,
-        long_input_multiplier=2.0,
-        long_output_multiplier=1.5,
-        source="https://developers.openai.com/api/docs/models/gpt-5.6-sol.md",
-        checked=date(2026, 11, 15),
-        note="Promotional price. The page says it ends 2026-11-30 and gives no regular price.",
-    ),
-}
+@dataclass(frozen=True, slots=True)
+class LongPromptRates:
+    """The rates billed for the whole call when its input exceeds `threshold` tokens."""
+
+    threshold: int
+    rates: Rates
 
 
-def price_for(model: str) -> Price | None:
-    return PRICES.get(model)
+@dataclass(frozen=True, slots=True)
+class Price:
+    rates: Rates
+    long_prompt: LongPromptRates | None = None
+
+    def cost(self, usage: TokenUsage) -> float:
+        long = self.long_prompt
+        if long is not None and usage.input_tokens > long.threshold:
+            return long.rates.cost(usage)
+        return self.rates.cost(usage)
+
+
+def parse_prices(data: object) -> dict[str, Price]:
+    """Read LiteLLM's model price file, skipping entries that cannot be priced."""
+    if not isinstance(data, dict):
+        return {}
+    prices: dict[str, Price] = {}
+    for name, entry in data.items():
+        if isinstance(name, str) and isinstance(entry, dict):
+            price = _parse_entry(entry)
+            if price is not None:
+                prices[name] = price
+    return prices
+
+
+def _parse_entry(entry: Mapping[str, object]) -> Price | None:
+    input_rate = _rate(entry, "input_cost_per_token")
+    output_rate = _rate(entry, "output_cost_per_token")
+    if input_rate is None or output_rate is None:
+        return None
+    cached_rate = _rate(entry, "cache_read_input_token_cost")
+    rates = Rates(input_rate, input_rate if cached_rate is None else cached_rate, output_rate)
+    tiers = [match for key in entry if (match := LONG_INPUT_KEY.fullmatch(key))]
+    if not tiers:
+        return Price(rates)
+    if len(tiers) > 1:
+        return None
+    above = tiers[0].group(1)
+    long_input = _rate(entry, f"input_cost_per_token_above_{above}k_tokens")
+    if long_input is None:
+        return None
+    long_cached = _rate(entry, f"cache_read_input_token_cost_above_{above}k_tokens")
+    long_output = _rate(entry, f"output_cost_per_token_above_{above}k_tokens")
+    return Price(
+        rates,
+        LongPromptRates(
+            threshold=int(above) * 1000,
+            rates=Rates(
+                long_input,
+                long_input if long_cached is None else long_cached,
+                output_rate if long_output is None else long_output,
+            ),
+        ),
+    )
+
+
+def _rate(entry: Mapping[str, object], key: str) -> float | None:
+    value = entry.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
