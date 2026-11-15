@@ -79,7 +79,7 @@ class SourceSandbox:
     def line_count(self, path: str) -> int | None:
         try:
             file = self._resolve(path)
-        except SandboxError:
+        except (SandboxError, OSError, ValueError):
             return None
         lines = _read_lines(file) if file.is_file() else None
         return None if lines is None else len(lines)

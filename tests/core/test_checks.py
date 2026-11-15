@@ -99,6 +99,18 @@ def test_openapi_notation_allows_a_parameter_inside_a_segment() -> None:
     assert check_result(result, {}, lines) == []
 
 
+def test_a_renamed_parameter_inside_a_segment_is_still_the_same_endpoint() -> None:
+    twice = endpoints(
+        listed(path="/files/{user_id}.json"),
+        listed(path="/files/{name}.json", parameters=[member("name", at="path")]),
+    )
+    kept = auth(judged(path="/files/{name}.json"))
+    earlier = {"endpoints": endpoints(listed(path="/files/{user_id}.json")).to_json()}
+
+    assert places(check_result(twice, {}, lines)) == ["endpoints[1]"]
+    assert check_result(kept, earlier, lines) == []
+
+
 def test_the_same_method_and_path_twice_is_one_issue_at_the_repeat() -> None:
     result = endpoints(
         listed(), listed("POST", "/users/{user_id}"), listed(path="/users/{user_id}/")

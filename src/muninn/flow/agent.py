@@ -134,9 +134,10 @@ def _review(issues: Sequence[Issue]) -> str:
 
 def _send_back(transcript: Transcript, raw: AIMessage, feedback: str) -> None:
     # Providers reject a conversation where a tool call has no tool result after it.
-    if raw.tool_calls:
-        for call in raw.tool_calls:
-            transcript.add("muninn", ToolMessage(content=feedback, tool_call_id=call["id"]))
+    call_ids = [call["id"] for call in (*raw.tool_calls, *raw.invalid_tool_calls) if call["id"]]
+    if call_ids:
+        for call_id in call_ids:
+            transcript.add("muninn", ToolMessage(content=feedback, tool_call_id=call_id))
     else:
         transcript.add("muninn", HumanMessage(feedback))
 

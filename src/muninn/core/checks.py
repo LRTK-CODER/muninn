@@ -113,7 +113,7 @@ def _check_endpoint_auth(
 
 
 def _key(method: str, path: str) -> tuple[str, str]:
-    return method.strip().upper(), normalize_path(path)
+    return method.strip().upper(), _PLACEHOLDER.sub("{}", normalize_path(path))
 
 
 def _repeated(at: str, method: str, path: str, seen: _Seen) -> list[Issue]:

@@ -2,13 +2,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.ai import UsageMetadata
 
 from demo import create_project
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Run, RunStatus
 from muninn.core.usage import Usage, UsageWindow
+from muninn.flow.agent import _send_back
 from muninn.flow.ports import NodeProgress, RunEvent
 from muninn.flow.transcript import Transcript
 from sample_prices import sample_price
@@ -99,3 +100,27 @@ def test_progress_carries_the_usage_the_model_reports_at_that_moment(store: Loca
     transcript.add("assistant", reply(10, 1))
 
     assert [e.usage for e in events if isinstance(e, NodeProgress)] == [None, (window,)]
+
+
+def test_feedback_answers_a_tool_call_whose_arguments_could_not_be_parsed(
+    store: LocalRunStore,
+) -> None:
+    transcript = Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol"))
+    cut_off = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {
+                "name": "Files",
+                "args": '{"files": [',
+                "id": "call_1",
+                "error": "cut off",
+                "type": "invalid_tool_call",
+            }
+        ],
+    )
+
+    _send_back(transcript, cut_off, "fix it")
+
+    [sent] = transcript.messages
+    assert isinstance(sent, ToolMessage)
+    assert sent.tool_call_id == "call_1"
