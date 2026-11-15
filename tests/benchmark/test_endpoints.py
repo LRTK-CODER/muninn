@@ -1,6 +1,7 @@
 import pytest
 
-from benchmarks.scoring.endpoints import normalize_endpoint, normalize_path
+from benchmarks.scoring.endpoints import normalize_endpoint
+from muninn.core.results import normalize_path
 
 
 @pytest.mark.parametrize(

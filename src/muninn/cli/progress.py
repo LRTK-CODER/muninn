@@ -81,7 +81,7 @@ class RunProgress:
                 line = (
                     f"{self._current.label} {event.status}  {format_seconds(event.seconds)}  "
                     f"{_usage(event.tool_calls, event.input_tokens, event.output_tokens)}"
-                    f"{self._limits()}"
+                    f"{_issues(event.issues)}{self._limits()}"
                 )
                 if event.error:
                     line += f"  error: {' '.join(event.error.split())}"
@@ -119,6 +119,12 @@ class RunProgress:
 def _usage(tool_calls: int, input_tokens: int, output_tokens: int) -> str:
     calls = f"{tool_calls} tool call" + ("" if tool_calls == 1 else "s")
     return f"{calls}  tokens {_compact(input_tokens)}/{_compact(output_tokens)}"
+
+
+def _issues(count: int) -> str:
+    if not count:
+        return ""
+    return f"  {count} issue" + (" left" if count == 1 else "s left")
 
 
 def _compact(count: int) -> str:

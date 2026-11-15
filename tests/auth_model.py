@@ -35,7 +35,7 @@ def _routes(grep_output: str) -> list[dict[str, Any]]:
     for line in grep_output.splitlines():
         match = ROUTE.match(line)
         if match:
-            key = (match["method"].upper(), match["path"])
+            key = (match["method"].upper(), re.sub(r":(\w+)", r"{\1}", match["path"]))
             place = {"file": match["file"], "line": int(match["line"])}
             seen.setdefault(key, _listed(key[0], key[1], place))
     return list(seen.values())
@@ -57,7 +57,7 @@ def _listed(method: str, path: str, place: dict[str, Any]) -> dict[str, Any]:
                 "description": f"The {name} in the path.",
                 "evidence": [place],
             }
-            for name in re.findall(r":(\w+)", path)
+            for name in re.findall(r"\{(\w+)\}", path)
         ],
         "request_body": body,
     }

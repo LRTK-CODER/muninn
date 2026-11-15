@@ -68,6 +68,7 @@ class NodeFinished:
     tool_calls: int
     error: str | None
     usage: Usage | None = None
+    issues: int = 0
 
 
 RunEvent = NodeStarted | NodeProgress | NodeFinished

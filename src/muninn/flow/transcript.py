@@ -51,7 +51,8 @@ class Transcript:
                 line["usage"] = line_usage
         if isinstance(message, ToolMessage):
             line["tool_call_id"] = message.tool_call_id
-            self.tool_calls += 1
+            if role == "tool":
+                self.tool_calls += 1
         line["at"] = datetime.now(UTC).isoformat()
         self._store.append_message(self._run_id, self._node_id, line)
         if isinstance(message, AIMessage | ToolMessage):
