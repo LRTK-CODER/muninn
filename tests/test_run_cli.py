@@ -1,13 +1,16 @@
+import json
 import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import httpx
 import pytest
 from typer.testing import CliRunner, Result
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
 from fakes import ScriptedChatModel, provider_for
+from muninn.adapters import prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core.models import NodeStatus, RunStatus
@@ -70,7 +73,9 @@ def test_start_runs_the_flow_and_prints_the_nodes(
     assert f"Run {run_id_in(result)}: succeeded" in result.output
     for node in ("list", "auth", "report"):
         assert node in result.output
-    assert "Total tokens in/out: 621/54. Cost: unknown." in result.output
+    assert "Total tokens in/out: 621/54. Cost: $0.0007 (subscription, API list price)." in " ".join(
+        result.output.split()
+    )
     [run] = store.list_runs()
     assert run.status is RunStatus.SUCCEEDED
 
@@ -263,3 +268,61 @@ def test_a_priced_model_shows_the_cost_with_its_billing_in_run_and_node_views(
     assert "Cost: $0.0036 (subscription, API list price)." in " ".join(shown.output.split())
     assert "tokens 307/28, $0.0018, 2 tool calls" in node.output
     assert "gpt-5.6-sol, subscription" in node.output
+
+
+def test_start_refuses_a_model_without_a_price_and_records_no_run(
+    store: LocalRunStore, model: ScriptedChatModel, tmp_path: Path
+) -> None:
+    unpriced = write_flow(tmp_path / "unpriced", "codex:no-such-model")
+
+    result = start(unpriced, model)
+
+    assert result.exit_code == 1
+    assert (
+        "error: node list uses codex:no-such-model, which has no price in the model price data. "
+        "muninn only runs models with a known price."
+    ) in " ".join(result.output.split())
+    assert model.calls == []
+    assert store.list_runs() == []
+
+
+def test_resume_refuses_a_model_whose_price_is_gone_and_leaves_the_run_as_it_was(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, muninn_home: Path
+) -> None:
+    model.failing.add("AUTH")
+    run_id = run_id_in(start(flow, model))
+    model.failing.clear()
+    model.calls.clear()
+    (muninn_home / "prices" / "litellm.json").write_text(
+        json.dumps({"gpt-5.6-sol": {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5}}),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        app, ["run", "resume", run_id], obj={"model_provider": provider_for(model)}
+    )
+
+    assert result.exit_code == 1
+    assert "node auth uses codex:scripted, which has no price" in " ".join(result.output.split())
+    assert model.calls == []
+    assert store.get_run(run_id).status is RunStatus.FAILED
+
+
+def test_without_a_price_file_every_run_is_refused_after_a_warning(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def offline() -> str:
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(prices, "fetch_litellm_prices", offline)
+
+    result = start(flow, model)
+
+    assert result.exit_code == 1
+    output = " ".join(result.output.split())
+    assert (
+        "warning: could not fetch model prices (offline); no model can run without prices" in output
+    )
+    assert "error: node list uses codex:scripted, which has no price" in output
+    assert model.calls == []
+    assert store.list_runs() == []

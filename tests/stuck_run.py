@@ -11,6 +11,7 @@ from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.flow import load_flow
 from muninn.flow.runner import Engine
+from sample_prices import sample_prices
 
 HANG_SECONDS = 600
 
@@ -27,7 +28,7 @@ def main(home: Path, flow_path: Path, resume_run_id: str | None) -> None:
     store = LocalRunStore(home)
     [project] = store.list_projects()
     with open_checkpointer(home) as saver:
-        engine = Engine(store, provider_for(model), saver, SCHEMAS)
+        engine = Engine(store, provider_for(model), saver, SCHEMAS, prices=sample_prices())
         if resume_run_id is None:
             engine.start(project, load_flow(flow_path, SCHEMAS))
         else:

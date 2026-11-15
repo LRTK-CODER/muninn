@@ -11,7 +11,7 @@ from muninn.flow.ports import NodeProgress, RunObserver, ignore_events
 class Transcript:
     """The messages of one node, appended to the run record as they happen.
 
-    `cost_usd` is None once any model call could not be priced.
+    `cost_usd` is None once any model reply carried no usage data.
     """
 
     def __init__(
@@ -19,8 +19,8 @@ class Transcript:
         store: RunStore,
         run_id: str,
         node_id: str,
+        price: Price,
         observer: RunObserver = ignore_events,
-        price: Price | None = None,
     ) -> None:
         self._store = store
         self._observer = observer
@@ -80,11 +80,8 @@ class Transcript:
         }
         if usage.cached_input_tokens:
             recorded["cached_input_tokens"] = usage.cached_input_tokens
-        if self._price is None:
-            self.cost_usd = None
-        else:
-            cost = self._price.cost(usage)
-            recorded["cost_usd"] = cost
-            if self.cost_usd is not None:
-                self.cost_usd += cost
+        cost = self._price.cost(usage)
+        recorded["cost_usd"] = cost
+        if self.cost_usd is not None:
+            self.cost_usd += cost
         return recorded

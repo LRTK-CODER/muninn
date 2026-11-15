@@ -25,6 +25,14 @@
     "mode": "chat",
     "output_cost_per_token": 1e-05
   },
+  "scripted": {
+    "input_cost_per_token": 1e-06,
+    "output_cost_per_token": 2e-06
+  },
+  "gpt-fake": {
+    "input_cost_per_token": 1e-06,
+    "output_cost_per_token": 2e-06
+  },
   "no-cache-discount": {
     "input_cost_per_token": 1e-06,
     "output_cost_per_token": 3e-06

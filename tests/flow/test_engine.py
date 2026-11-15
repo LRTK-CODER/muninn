@@ -121,7 +121,7 @@ def test_tokens_and_tool_calls_are_summed_from_usage_metadata(env: Env) -> None:
         2,
     )
     assert nodes["report"].tool_calls == 0
-    assert all(n.cost_usd is None for n in nodes.values())
+    assert nodes["list"].cost_usd == pytest.approx((307 * 1 + 28 * 2) / 1_000_000)
 
 
 def test_a_priced_model_gives_each_node_the_exact_list_price_of_its_tokens(
@@ -197,7 +197,11 @@ def test_a_node_whose_saved_result_no_longer_validates_reruns_with_everything_af
 
     stricter: dict[str, type[NodeResult]] = {**SCHEMAS, "files": FilesWithCount}
     stricter_engine = Engine(
-        env.engine.store, env.engine.provider, env.engine.checkpointer, stricter
+        env.engine.store,
+        env.engine.provider,
+        env.engine.checkpointer,
+        stricter,
+        prices=sample_prices(),
     )
     original = env.model.answer
     env.model.answer = lambda messages: (
@@ -223,7 +227,13 @@ def test_resume_keeps_nodes_that_still_validate(env: Env) -> None:
         note: str
 
     stricter: dict[str, type[NodeResult]] = {**SCHEMAS, "summary": SummaryWithNote}
-    engine = Engine(env.engine.store, env.engine.provider, env.engine.checkpointer, stricter)
+    engine = Engine(
+        env.engine.store,
+        env.engine.provider,
+        env.engine.checkpointer,
+        stricter,
+        prices=sample_prices(),
+    )
 
     engine.resume(run_id)
 
@@ -281,7 +291,11 @@ def test_the_flow_is_saved_with_its_prompts_inlined(env: Env) -> None:
 
 def test_a_provider_without_the_model_stops_before_any_run_is_recorded(env: Env) -> None:
     engine = Engine(
-        env.store, FakeProvider(unavailable="no codex yet"), env.engine.checkpointer, SCHEMAS
+        env.store,
+        FakeProvider(unavailable="no codex yet"),
+        env.engine.checkpointer,
+        SCHEMAS,
+        prices=sample_prices(),
     )
 
     with pytest.raises(ModelUnavailableError, match="no codex yet"):
@@ -290,10 +304,36 @@ def test_a_provider_without_the_model_stops_before_any_run_is_recorded(env: Env)
     assert env.store.list_runs() == []
 
 
+def test_a_model_without_a_price_stops_start_before_any_run_is_recorded(env: Env) -> None:
+    engine = Engine(env.store, env.engine.provider, env.engine.checkpointer, SCHEMAS, prices={})
+
+    with pytest.raises(ModelUnavailableError, match=r"node list uses codex:scripted.*no price"):
+        engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    assert env.store.list_runs() == []
+    assert env.model.calls == []
+
+
+def test_a_model_without_a_price_stops_resume_and_leaves_the_run_untouched(env: Env) -> None:
+    env.model.failing.add("AUTH")
+    failed = env.engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+    env.model.failing.clear()
+    env.model.calls.clear()
+    before = node_statuses(env, failed.id)
+    engine = Engine(env.store, env.engine.provider, env.engine.checkpointer, SCHEMAS, prices={})
+
+    with pytest.raises(ModelUnavailableError, match=r"node auth uses codex:scripted.*no price"):
+        engine.resume(failed.id)
+
+    assert env.model.calls == []
+    assert env.store.get_run(failed.id) == failed
+    assert node_statuses(env, failed.id) == before
+
+
 def test_resume_without_the_checkpoints_says_so(env: Env) -> None:
     run_id = start(env)
 
-    engine = Engine(env.store, env.engine.provider, MemorySaver(), SCHEMAS)
+    engine = Engine(env.store, env.engine.provider, MemorySaver(), SCHEMAS, prices=sample_prices())
 
     with pytest.raises(RunNotResumableError, match="no checkpoint before node 'list'"):
         engine.resume(run_id)
@@ -306,7 +346,13 @@ def test_a_failed_rerun_leaves_no_stale_artifacts_in_the_nodes_after_it(env: Env
         count: int
 
     stricter: dict[str, type[NodeResult]] = {**SCHEMAS, "files": FilesWithCount}
-    engine = Engine(env.store, env.engine.provider, env.engine.checkpointer, stricter)
+    engine = Engine(
+        env.store,
+        env.engine.provider,
+        env.engine.checkpointer,
+        stricter,
+        prices=sample_prices(),
+    )
     env.model.failing.add("LIST")
 
     resumed = engine.resume(run_id)
@@ -328,13 +374,17 @@ def test_resume_needs_providers_only_for_the_nodes_it_reruns(env: Env) -> None:
         encoding="utf-8",
     )
     env.model.failing.add("AUTH")
-    engine = Engine(env.store, both, env.engine.checkpointer, SCHEMAS)
+    engine = Engine(env.store, both, env.engine.checkpointer, SCHEMAS, prices=sample_prices())
     failed = engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
     env.model.failing.clear()
 
-    resumed = Engine(env.store, env.engine.provider, env.engine.checkpointer, SCHEMAS).resume(
-        failed.id
-    )
+    resumed = Engine(
+        env.store,
+        env.engine.provider,
+        env.engine.checkpointer,
+        SCHEMAS,
+        prices=sample_prices(),
+    ).resume(failed.id)
 
     assert resumed.status is RunStatus.SUCCEEDED
 

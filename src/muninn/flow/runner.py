@@ -10,8 +10,13 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from muninn.core.errors import FlowLoadError, RunNotResumableError, UsageLimitError
-from muninn.core.flow import AgentNode, Flow
+from muninn.core.errors import (
+    FlowLoadError,
+    ModelUnavailableError,
+    RunNotResumableError,
+    UsageLimitError,
+)
+from muninn.core.flow import AgentNode, Flow, ModelSpec
 from muninn.core.models import (
     JsonObject,
     NodeRun,
@@ -56,13 +61,18 @@ def _now() -> datetime:
 
 
 @dataclass(frozen=True, slots=True)
+class Resolved:
+    chat: ChatModel
+    price: Price
+
+
+@dataclass(frozen=True, slots=True)
 class Step:
     position: int
     node: AgentNode
     spec: str
-    chat: ChatModel | None
+    resolved: Resolved | None
     tools: list[BaseTool]
-    price: Price | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +82,7 @@ class Engine:
     checkpointer: BaseCheckpointSaver[Any]
     schemas: Mapping[str, type[NodeResult]] = field(default_factory=lambda: RESULT_SCHEMAS)
     observer: RunObserver = ignore_events
-    prices: Mapping[str, Price] = field(default_factory=dict)
+    prices: Mapping[str, Price] = field(kw_only=True)
 
     def start(self, project: Project, flow: Flow) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
@@ -149,14 +159,22 @@ class Engine:
                 position=position,
                 node=node,
                 spec=str(flow.model_for(node)),
-                chat=self.provider.chat_model(flow.model_for(node))
+                resolved=self._resolve(node, flow.model_for(node))
                 if position >= resolve_from
                 else None,
                 tools=build_tools(sandbox, node.tools),
-                price=self.prices.get(flow.model_for(node).name),
             )
             for position, node in enumerate(flow.nodes)
         ]
+
+    def _resolve(self, node: AgentNode, model: ModelSpec) -> Resolved:
+        price = self.prices.get(model.name)
+        if price is None:
+            raise ModelUnavailableError(
+                f"node {node.id} uses {model}, which has no price in the model price data. "
+                "muninn only runs models with a known price."
+            )
+        return Resolved(self.provider.chat_model(model), price)
 
     def _schema(self, node: AgentNode) -> type[NodeResult]:
         try:
@@ -186,7 +204,7 @@ class Engine:
                     kind=step.node.kind,
                     status=NodeStatus.PENDING,
                     model=step.spec,
-                    billing=step.chat.billing if step.chat else None,
+                    billing=step.resolved.chat.billing if step.resolved else None,
                 )
             )
 
@@ -209,11 +227,12 @@ class Engine:
         schema = self._schema(node)
 
         def run_node(state: FlowState) -> dict[str, Any]:
-            chat = step.chat
-            if chat is None:
+            resolved = step.resolved
+            if resolved is None:
                 raise NodeFailedError(node.id, "no model was resolved for this node")
+            chat = resolved.chat
             self.store.reset_node(run_id, node.id)
-            transcript = Transcript(self.store, run_id, node.id, self.observer, step.price)
+            transcript = Transcript(self.store, run_id, node.id, resolved.price, self.observer)
             started = _now()
 
             def record(status: NodeStatus, error: str | None = None) -> None:
