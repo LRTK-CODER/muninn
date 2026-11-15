@@ -1,8 +1,22 @@
+import re
 from typing import ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from muninn.core.models import JsonObject
+
+_PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
+_SLASHES = re.compile(r"/{2,}")
+
+
+def normalize_path(path: str) -> str:
+    bare = path.strip().split("?", 1)[0].split("#", 1)[0]
+    segments = [
+        "{}" if _PARAMETER_SEGMENT.fullmatch(segment) else segment
+        for segment in _SLASHES.sub("/", "/" + bare).split("/")
+    ]
+    joined = "/".join(segments)
+    return joined.rstrip("/") or "/"
 
 
 class NodeResult(BaseModel):
