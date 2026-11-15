@@ -2,7 +2,7 @@ import fcntl
 import json
 import os
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -223,12 +223,7 @@ class LocalRunStore:
         return [_node_run(row) for row in rows]
 
     def write_node_result(self, run_id: str, node_id: str, result: Mapping[str, object]) -> None:
-        directory = self._node_path(run_id, node_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / "result.json"
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(result, indent=2), encoding="utf-8")
-        temporary.replace(path)
+        self._write_node_json(run_id, node_id, "result.json", result)
 
     def read_node_result(self, run_id: str, node_id: str) -> JsonObject | None:
         path = self._node_path(run_id, node_id) / "result.json"
@@ -236,6 +231,26 @@ class LocalRunStore:
             return None
         loaded: JsonObject = json.loads(path.read_text(encoding="utf-8"))
         return loaded
+
+    def write_node_issues(
+        self, run_id: str, node_id: str, issues: Sequence[Mapping[str, object]]
+    ) -> None:
+        self._write_node_json(run_id, node_id, "issues.json", issues)
+
+    def read_node_issues(self, run_id: str, node_id: str) -> list[JsonObject]:
+        path = self._node_path(run_id, node_id) / "issues.json"
+        if not path.exists():
+            return []
+        loaded: list[JsonObject] = json.loads(path.read_text(encoding="utf-8"))
+        return loaded
+
+    def _write_node_json(self, run_id: str, node_id: str, name: str, data: object) -> None:
+        directory = self._node_path(run_id, node_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        temporary.replace(path)
 
     def append_message(self, run_id: str, node_id: str, message: Mapping[str, object]) -> None:
         directory = self._node_path(run_id, node_id)
@@ -268,7 +283,7 @@ class LocalRunStore:
 
     def reset_node(self, run_id: str, node_id: str) -> None:
         directory = self._node_path(run_id, node_id)
-        for name in ("result.json", "conversation.jsonl"):
+        for name in ("result.json", "issues.json", "conversation.jsonl"):
             (directory / name).unlink(missing_ok=True)
 
     def _run_dir(self, run: Run) -> Path:

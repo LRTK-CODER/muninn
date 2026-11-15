@@ -237,17 +237,37 @@ def test_the_resolved_flow_is_stored_in_the_run_folder(
     assert not (run_folder / "flow.json.tmp").exists()
 
 
-def test_reset_node_drops_its_result_and_conversation_only(started: LocalRunStore) -> None:
+def test_node_issues_are_written_as_json_and_read_back(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    issues = [{"where": "endpoints[0].path", "message": "not an OpenAPI path"}]
+
+    assert started.read_node_issues(RUN_ID, "auth") == []
+    started.write_node_issues(RUN_ID, "auth", issues)
+
+    folder = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "auth"
+    assert json.loads((folder / "issues.json").read_text()) == issues
+    assert [p.name for p in folder.iterdir()] == ["issues.json"]
+    assert started.read_node_issues(RUN_ID, "auth") == issues
+
+
+def test_reset_node_drops_its_result_conversation_and_issues_only(
+    started: LocalRunStore,
+) -> None:
     started.write_node_result(RUN_ID, "a", {"x": 1})
     started.append_message(RUN_ID, "a", {"role": "muninn"})
+    started.write_node_issues(RUN_ID, "a", [{"where": "x", "message": "m"}])
     started.write_node_result(RUN_ID, "b", {"y": 2})
+    started.write_node_issues(RUN_ID, "b", [{"where": "y", "message": "m"}])
 
     started.reset_node(RUN_ID, "a")
     started.reset_node(RUN_ID, "never-ran")
 
     assert started.read_node_result(RUN_ID, "a") is None
     assert started.read_messages(RUN_ID, "a") == []
+    assert started.read_node_issues(RUN_ID, "a") == []
     assert started.read_node_result(RUN_ID, "b") == {"y": 2}
+    assert started.read_node_issues(RUN_ID, "b") == [{"where": "y", "message": "m"}]
 
 
 def test_source_dir_is_inside_the_project_folder(store: LocalRunStore, muninn_home: Path) -> None:

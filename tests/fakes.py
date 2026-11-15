@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -11,7 +12,7 @@ from muninn.core.errors import ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.core.usage import Usage
-from muninn.flow.ports import ChatModel, not_measured
+from muninn.flow.ports import ChatModel, StructuredOutput, not_measured
 
 Respond = Callable[[Sequence[BaseMessage]], AIMessage]
 Answer = Callable[[Sequence[BaseMessage]], dict[str, Any]]
@@ -43,6 +44,7 @@ class ScriptedChatModel(BaseChatModel):
     calls: list[str] = Field(default_factory=list)
     failing: set[str] = Field(default_factory=set)
     limited: set[str] = Field(default_factory=set)
+    structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
 
     @property
     def _llm_type(self) -> str:
@@ -57,17 +59,28 @@ class ScriptedChatModel(BaseChatModel):
 
     def with_structured_output(self, schema: dict[str, Any] | type, **kwargs: Any) -> Any:
         assert kwargs["include_raw"] is True
-        assert kwargs["method"] == "function_calling"
+        assert (
+            kwargs["method"]
+            == {
+                StructuredOutput.STRICT_TOOL: "function_calling",
+                StructuredOutput.JSON_SCHEMA: "json_schema",
+            }[self.structured_output]
+        )
         assert isinstance(schema, type)
         assert issubclass(schema, BaseModel)
 
         def structured(messages: Sequence[BaseMessage]) -> dict[str, Any]:
             self._enter(messages)
             args = self.answer(messages)
-            raw = AIMessage(
-                content="",
-                tool_calls=[{"id": "final", "name": schema.__name__, "args": args}],
-                usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10},
+            usage = {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
+            raw = (
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "final", "name": schema.__name__, "args": args}],
+                    usage_metadata=usage,
+                )
+                if self.structured_output is StructuredOutput.STRICT_TOOL
+                else AIMessage(content=json.dumps(args), usage_metadata=usage)
             )
             try:
                 return {"raw": raw, "parsed": schema.model_validate(args), "parsing_error": None}
@@ -109,5 +122,11 @@ def provider_for(
     usage: Callable[[], Usage | None] = not_measured,
 ) -> FakeProvider:
     return FakeProvider(
-        ChatModel(model=model, billing=Billing.SUBSCRIPTION, usage=usage), providers=providers
+        ChatModel(
+            model=model,
+            billing=Billing.SUBSCRIPTION,
+            usage=usage,
+            structured_output=model.structured_output,
+        ),
+        providers=providers,
     )

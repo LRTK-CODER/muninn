@@ -10,6 +10,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from muninn.core.checks import SourceLines
 from muninn.core.errors import (
     FlowLoadError,
     ModelUnavailableError,
@@ -42,13 +43,14 @@ from muninn.flow.tools import SourceSandbox, build_tools
 from muninn.flow.transcript import Transcript
 
 
-def _merge(left: dict[str, JsonObject], right: dict[str, JsonObject]) -> dict[str, JsonObject]:
+def _merge[T](left: dict[str, T], right: dict[str, T]) -> dict[str, T]:
     return {**left, **right}
 
 
 class FlowState(TypedDict):
-    # Node ids cannot start with "_", so this key never collides with a graph node name.
+    # Node ids cannot start with "_", so these keys never collide with a graph node name.
     _results: Annotated[dict[str, JsonObject], _merge]
+    _issues: Annotated[dict[str, list[JsonObject]], _merge]
 
 
 class NodeFailedError(Exception):
@@ -73,6 +75,7 @@ class Step:
     spec: str
     resolved: Resolved | None
     tools: list[BaseTool]
+    source_lines: SourceLines
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +103,7 @@ class Engine:
             self.store.save_run(run)
             self.store.write_flow(run.id, text)
             self._mark_pending(run.id, steps)
-            return self._execute(run, steps, {"_results": {}}, _config(run.id))
+            return self._execute(run, steps, {"_results": {}, "_issues": {}}, _config(run.id))
 
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
@@ -163,6 +166,7 @@ class Engine:
                 if position >= resolve_from
                 else None,
                 tools=build_tools(sandbox, node.tools),
+                source_lines=sandbox.line_count,
             )
             for position, node in enumerate(flow.nodes)
         ]
@@ -273,14 +277,17 @@ class Engine:
             record(NodeStatus.RUNNING)
             self.observer(NodeStarted(node.id, step.position, total))
             try:
-                result = run_agent(
-                    AgentTask(node, schema, state["_results"]),
+                answer = run_agent(
+                    AgentTask(node, schema, state["_results"], state["_issues"], step.source_lines),
                     chat.model,
                     step.tools,
                     transcript,
                     chat.structured_output,
                 )
-                self.store.write_node_result(run_id, node.id, result)
+                issues = [issue.to_json() for issue in answer.issues]
+                if issues:
+                    self.store.write_node_issues(run_id, node.id, issues)
+                self.store.write_node_result(run_id, node.id, answer.result)
             except KeyboardInterrupt:
                 record(NodeStatus.FAILED, "interrupted")
                 raise
@@ -291,7 +298,7 @@ class Engine:
                 record(NodeStatus.FAILED, str(error))
                 raise NodeFailedError(node.id, str(error)) from error
             record(NodeStatus.SUCCEEDED)
-            return {"_results": {node.id: result}}
+            return {"_results": {node.id: answer.result}, "_issues": {node.id: issues}}
 
         return RunnableLambda(run_node, name=node.id)
 

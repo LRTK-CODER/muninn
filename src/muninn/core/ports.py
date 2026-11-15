@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol
@@ -32,6 +32,12 @@ class RunStore(Protocol):
     ) -> None: ...
 
     def read_node_result(self, run_id: str, node_id: str) -> JsonObject | None: ...
+
+    def write_node_issues(
+        self, run_id: str, node_id: str, issues: Sequence[Mapping[str, object]]
+    ) -> None: ...
+
+    def read_node_issues(self, run_id: str, node_id: str) -> list[JsonObject]: ...
 
     def append_message(self, run_id: str, node_id: str, message: Mapping[str, object]) -> None: ...
 

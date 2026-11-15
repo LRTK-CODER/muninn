@@ -94,3 +94,12 @@ def test_only_the_tools_named_in_the_flow_are_built(source: Path) -> None:
     built = build_tools(SourceSandbox(source), ["grep"])
 
     assert [t.name for t in built] == ["grep"]
+
+
+def test_line_count_counts_a_source_text_file_and_nothing_else(source: Path) -> None:
+    sandbox = SourceSandbox(source)
+
+    assert sandbox.line_count("api/users.py") == 4
+    assert sandbox.line_count("./api/users.py") == 4
+    for path in ("api", "image.bin", "missing.py", "../secret.txt", str(source.parent)):
+        assert sandbox.line_count(path) is None
