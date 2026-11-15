@@ -66,7 +66,7 @@ def run_agent(
     answer = cast(
         "dict[str, Any]",
         chat_model.with_structured_output(
-            schema, method="function_calling", include_raw=True
+            schema, method="function_calling", strict=True, include_raw=True
         ).invoke(transcript.messages),
     )
     transcript.add("assistant", answer["raw"])

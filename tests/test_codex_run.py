@@ -117,6 +117,31 @@ def test_a_flow_runs_end_to_end_through_the_codex_endpoint(
     assert "FAKE-ACCESS" not in result.output
 
 
+def test_the_final_answer_is_asked_for_in_strict_mode(
+    server: FakeCodex, muninn_home: Path, store: LocalRunStore, flow: Path
+) -> None:
+    server.replies.extend(
+        [
+            text_reply("Found them."),
+            call_reply("Files", {"files": ["README.md"]}),
+            text_reply("Writing."),
+            call_reply("Summary", {"text": "one entry"}),
+        ]
+    )
+
+    result = run_cli(server, muninn_home, "start", "demo", "--flow", str(flow))
+
+    assert result.exit_code == 0, result.output
+    final_tools = [
+        tool
+        for payload in server.payloads()
+        for tool in payload.get("tools", [])
+        if tool["name"] in {"Files", "Summary"}
+    ]
+    assert [tool["name"] for tool in final_tools] == ["Files", "Summary"]
+    assert all(tool["strict"] is True for tool in final_tools)
+
+
 def test_a_usage_limit_stops_the_run_and_resume_finishes_it(
     server: FakeCodex, muninn_home: Path, store: LocalRunStore, flow: Path
 ) -> None:
