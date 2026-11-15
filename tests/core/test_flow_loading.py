@@ -126,6 +126,7 @@ def test_the_bundled_auth_flow_loads_with_the_default_registry() -> None:
         ("report", "report"),
     ]
     assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-5.6-luna"
+    assert RESULT_SCHEMAS[flow.nodes[0].output].schema_id() == "endpoints/2"
     assert all(node.prompt.strip() for node in flow.nodes)
 
 

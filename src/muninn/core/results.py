@@ -16,7 +16,7 @@ class NodeResult(BaseModel):
         return f"{cls.name}/{cls.version}"
 
     def to_json(self) -> JsonObject:
-        return {"schema": self.schema_id(), **self.model_dump(mode="json")}
+        return {"schema": self.schema_id(), **self.model_dump(mode="json", by_alias=True)}
 
     @classmethod
     def from_json(cls, data: JsonObject) -> Self:
@@ -34,19 +34,49 @@ class Evidence(BaseModel):
     line: int = Field(ge=1)
 
 
+DataType = Literal["string", "integer", "number", "boolean", "array", "object", "file", "unknown"]
+
+
+class Member(BaseModel):
+    """A named input of an endpoint, as OpenAPI describes parameters and schema properties."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    type: DataType
+    required: bool
+    description: str
+    evidence: list[Evidence]
+
+
+class Parameter(Member):
+    # "in" is a Python keyword, and OpenAPI spells the key that way.
+    location: Literal["path", "query", "header", "cookie"] = Field(alias="in")
+
+
+class RequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    media_type: str
+    fields: list[Member]
+
+
 class ListedEndpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     method: str
     path: str
+    summary: str
     evidence: list[Evidence]
+    parameters: list[Parameter]
+    request_body: RequestBody | None
 
 
 class Endpoints(NodeResult):
     """The HTTP endpoints of the project, found before anyone judges their access."""
 
     name: ClassVar[str] = "endpoints"
-    version: ClassVar[int] = 1
+    version: ClassVar[int] = 2
 
     endpoints: list[ListedEndpoint]
 

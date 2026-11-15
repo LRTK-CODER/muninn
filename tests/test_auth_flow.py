@@ -62,6 +62,13 @@ def test_each_node_of_the_scan_leaves_a_result_in_its_schema(store: LocalRunStor
     report = Report.from_json(store.read_node_result(run_id, "report") or {})
 
     assert len(listed.endpoints) == 7
+    by_listed = {(item.method, item.path): item for item in listed.endpoints}
+    detail = by_listed[("GET", "/products/:productId")]
+    assert [(p.name, p.location, p.type, p.required) for p in detail.parameters] == [
+        ("productId", "path", "string", True)
+    ]
+    assert by_listed[("POST", "/products")].request_body is not None
+    assert by_listed[("GET", "/products")].request_body is None
     by_route = {(item.method, item.path): item for item in judged.endpoints}
     assert by_route[("POST", "/products")].access == "authenticated"
     assert by_route[("POST", "/products")].evidence[0].file.startswith("shop/")
@@ -69,6 +76,16 @@ def test_each_node_of_the_scan_leaves_a_result_in_its_schema(store: LocalRunStor
     assert by_route[("GET", "/products")].access == "public"
     assert {item.found_by for item in judged.endpoints} == {"agent"}
     assert report.text == "7 endpoints, 4 public."
+
+
+def test_the_auth_node_receives_the_parameters_as_context(store: LocalRunStore) -> None:
+    run_id = scan("auth")
+
+    context = store.read_messages(run_id, "auth")[1]["content"]
+
+    assert '"schema": "endpoints/2"' in context
+    assert '"in": "path"' in context
+    assert '"summary": "Serves GET /products/:productId."' in context
 
 
 def test_the_flow_can_also_be_named_by_its_file(store: LocalRunStore) -> None:
