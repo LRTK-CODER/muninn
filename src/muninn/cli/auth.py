@@ -1,9 +1,18 @@
+import os
 from enum import StrEnum
 from typing import Annotated
 
 import typer
 from langchain_core.messages import HumanMessage
 
+from muninn.adapters.api import API_KINDS
+from muninn.adapters.api_keys import (
+    KeySource,
+    api_keys_path,
+    find_api_key,
+    remove_api_key,
+    save_api_key,
+)
 from muninn.adapters.codex import (
     CALLBACK_PORT,
     LOGIN_COMMAND,
@@ -23,7 +32,9 @@ from muninn.core.errors import (
 )
 from muninn.core.flow import ModelSpec, load_flow, resolve_flow
 
-auth_app = typer.Typer(name="auth", help="Log in to model providers.", no_args_is_help=True)
+auth_app = typer.Typer(
+    name="auth", help="Log in to model providers or save their API keys.", no_args_is_help=True
+)
 
 
 CHECK_PROMPT = "Reply with OK."
@@ -31,6 +42,8 @@ CHECK_PROMPT = "Reply with OK."
 
 class Provider(StrEnum):
     CODEX = "codex"
+    ANTHROPIC = "anthropic"
+    OPENAI = "openai"
 
 
 @auth_app.command("login")
@@ -38,9 +51,13 @@ def login(
     provider: Annotated[Provider, typer.Argument(help="Provider to log in to.")] = Provider.CODEX,
     *,
     browser: Annotated[
-        bool, typer.Option(help="Open the sign-in page in a browser automatically.")
+        bool, typer.Option(help="Open the Codex sign-in page in a browser automatically.")
     ] = True,
 ) -> None:
+    """Sign in to Codex, or save an Anthropic or OpenAI API key typed with hidden input."""
+    if provider is not Provider.CODEX:
+        _save_key(provider)
+        return
     typer.echo(
         f"Sign in with your ChatGPT account. muninn listens on http://localhost:{CALLBACK_PORT} "
         "for the redirect, so open the URL below in a browser on this machine."
@@ -62,10 +79,12 @@ def status(
         ),
     ] = None,
 ) -> None:
-    """Show the login, then one short model call to read the remaining subscription usage.
+    """Show where each API key comes from, the Codex login, then its remaining usage.
 
-    The check spends one call of subscription usage.
+    The usage check spends one call of subscription usage. No key is ever shown.
     """
+    for api_provider in (Provider.ANTHROPIC, Provider.OPENAI):
+        typer.echo(_key_line(api_provider))
     try:
         account = codex_account(muninn_home())
     except LoginError as error:
@@ -95,10 +114,61 @@ def status(
 def logout(
     provider: Annotated[Provider, typer.Argument(help="Provider to log out of.")] = Provider.CODEX,
 ) -> None:
-    if logout_codex(muninn_home()):
+    if provider is not Provider.CODEX:
+        _remove_key(provider)
+    elif logout_codex(muninn_home()):
         typer.echo(f"Logged out of {provider}. The saved token was deleted.")
     else:
         typer.echo(f"Not logged in to {provider}.")
+
+
+def _single_copy(value: str) -> tuple[str, int]:
+    """Collapse a value that is one string repeated whole, as some terminals paste it."""
+    period = (value + value).find(value, 1)
+    return value[:period], len(value) // period
+
+
+def _save_key(provider: Provider) -> None:
+    key = typer.prompt(
+        f"{provider} API key (input is hidden)", default="", hide_input=True, show_default=False
+    ).strip()
+    if not key:
+        fail("the key is empty; nothing was saved")
+    key, copies = _single_copy(key)
+    if copies > 1:
+        typer.echo(f"The input held the same key {copies} times; saving it once.")
+    try:
+        save_api_key(muninn_home(), provider.value, key)
+    except LoginError as error:
+        fail(str(error))
+    typer.echo(f"Saved the {provider} API key to {api_keys_path(muninn_home())}.")
+
+
+def _remove_key(provider: Provider) -> None:
+    try:
+        removed = remove_api_key(muninn_home(), provider.value)
+    except LoginError as error:
+        fail(str(error))
+    if removed:
+        typer.echo(f"Logged out of {provider}. The saved key was deleted.")
+    else:
+        typer.echo(f"No saved key for {provider}.")
+
+
+def _key_line(provider: Provider) -> str:
+    variable = API_KINDS[provider.value].key_variable
+    try:
+        found = find_api_key(muninn_home(), provider.value, variable, os.environ)
+    except LoginError as error:
+        fail(str(error))
+    if found is None:
+        return f"{provider}: no key. Set {variable} or run `muninn auth login {provider}`."
+    where = (
+        f"environment variable {variable}"
+        if found.source is KeySource.ENVIRONMENT
+        else str(api_keys_path(muninn_home()))
+    )
+    return f"{provider}: key set ({where})."
 
 
 def _describe(account: CodexAccount) -> str:

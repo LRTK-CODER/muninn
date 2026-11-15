@@ -9,12 +9,13 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fakes import ScriptedChatModel, provider_for
+from fakes import FakeProvider, ScriptedChatModel, provider_for
 from muninn.adapters import prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
-from muninn.core.models import NodeStatus, RunStatus
+from muninn.core.models import Billing, NodeStatus, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
+from muninn.flow.ports import ChatModel
 
 runner = CliRunner()
 
@@ -62,6 +63,34 @@ def test_start_tells_a_logged_out_user_to_log_in(store: LocalRunStore, flow: Pat
     assert result.exit_code == 1
     assert "error: not logged in to Codex; run `muninn auth login codex` first" in result.output
     assert store.list_runs() == []
+
+
+def test_start_tells_a_user_without_an_api_key_which_variable_to_set(
+    store: LocalRunStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    flow = write_flow(tmp_path / "anthropic-flow", "anthropic:claude-sonnet-5-5")
+
+    result = runner.invoke(app, ["run", "start", "demo", "--flow", str(flow)])
+
+    assert result.exit_code == 1
+    assert "ANTHROPIC_API_KEY" in result.output
+    assert store.list_runs() == []
+
+
+def test_a_run_on_an_api_model_is_billed_as_api(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    provider = FakeProvider(ChatModel(model=model, billing=Billing.API))
+
+    result = runner.invoke(
+        app, ["run", "start", "demo", "--flow", str(flow)], obj={"model_provider": provider}
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Cost: $0.0007 (api)." in " ".join(result.output.split())
+    [run] = store.list_runs()
+    assert {node.billing for node in store.list_node_runs(run.id)} == {Billing.API}
 
 
 def test_start_runs_the_flow_and_prints_the_nodes(

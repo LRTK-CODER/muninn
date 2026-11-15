@@ -4,8 +4,8 @@ from typing import NoReturn
 
 import typer
 
-from muninn.adapters.codex import CodexProvider
 from muninn.adapters.paths import muninn_home
+from muninn.adapters.providers import default_providers
 from muninn.core.models import Billing
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ModelProvider
@@ -20,7 +20,7 @@ def fail(message: str) -> NoReturn:
 
 def model_provider(ctx: typer.Context) -> ModelProvider:
     provider: ModelProvider | None = (ctx.obj or {}).get("model_provider")
-    return provider or CodexProvider(muninn_home())
+    return provider or default_providers(muninn_home())
 
 
 def local_time(value: datetime) -> str:

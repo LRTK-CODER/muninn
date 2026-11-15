@@ -1,0 +1,293 @@
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
+from pydantic import BaseModel
+
+from fake_api import (
+    ANTHROPIC_PATH,
+    OPENAI_PATH,
+    FakeApi,
+    anthropic_reply,
+    anthropic_text_reply,
+    failure_reply,
+    fake_api,
+    openai_reply,
+)
+from fake_codex import Reply
+from muninn.adapters.api import ApiProvider
+from muninn.adapters.api_keys import api_keys_path, save_api_key
+from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
+from muninn.core.flow import ModelSpec
+from muninn.core.models import Billing
+from muninn.flow.agent import STRUCTURED_OUTPUT
+
+KEY = "not-a-real-key"
+VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+PATHS = {"anthropic": ANTHROPIC_PATH, "openai": OPENAI_PATH}
+REPLIES: dict[str, Callable[..., Reply]] = {"anthropic": anthropic_reply, "openai": openai_reply}
+
+
+FORCED_ANSWER = (
+    {"type": "tool", "name": "Answer"},
+    {"type": "function", "function": {"name": "Answer"}},
+)
+
+
+class Answer(BaseModel):
+    """The final answer."""
+
+    files: list[str]
+
+
+@pytest.fixture
+def server() -> Iterator[FakeApi]:
+    with fake_api() as fake:
+        yield fake
+
+
+def provider_for(name: str, server: FakeApi | None = None, **environ: str) -> ApiProvider:
+    base_url = None
+    if server is not None:
+        base_url = f"{server.url}/v1" if name == "openai" else server.url
+    return ApiProvider(
+        name, home=Path("unused-home"), environ={VARIABLES[name]: KEY, **environ}, base_url=base_url
+    )
+
+
+def ask(name: str, server: FakeApi) -> Any:
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
+    return chat.model.invoke([HumanMessage("hi")])
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_the_model_reports_api_billing_and_no_subscription_usage(name: str) -> None:
+    chat = provider_for(name).chat_model(ModelSpec.parse(f"{name}:some-model"))
+
+    assert chat.billing is Billing.API
+    assert chat.usage() is None
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_a_missing_key_names_both_ways_to_give_one_before_any_request(
+    name: str, tmp_path: Path
+) -> None:
+    provider = ApiProvider(name, home=tmp_path, environ={})
+
+    with pytest.raises(ModelUnavailableError) as caught:
+        provider.chat_model(ModelSpec.parse(f"{name}:some-model"))
+
+    assert VARIABLES[name] in str(caught.value)
+    assert f"muninn auth login {name}" in str(caught.value)
+
+
+def test_only_the_variable_of_the_asked_provider_is_needed() -> None:
+    provider = provider_for("openai", ANTHROPIC_API_KEY="")
+
+    provider.chat_model(ModelSpec.parse("openai:some-model"))
+
+
+def test_the_key_is_read_from_the_saved_file_when_the_variable_is_not_set(tmp_path: Path) -> None:
+    save_api_key(tmp_path, "openai", KEY)
+    provider = ApiProvider("openai", home=tmp_path, environ={})
+
+    chat = provider.chat_model(ModelSpec.parse("openai:some-model"))
+
+    assert chat.model.openai_api_key.get_secret_value() == KEY  # type: ignore[attr-defined]
+
+
+def test_an_environment_variable_wins_over_the_saved_file(tmp_path: Path) -> None:
+    save_api_key(tmp_path, "openai", "from-the-file")
+    provider = ApiProvider("openai", home=tmp_path, environ={"OPENAI_API_KEY": KEY})
+
+    chat = provider.chat_model(ModelSpec.parse("openai:some-model"))
+
+    assert chat.model.openai_api_key.get_secret_value() == KEY  # type: ignore[attr-defined]
+
+
+def test_an_empty_variable_falls_back_to_the_saved_file(tmp_path: Path) -> None:
+    save_api_key(tmp_path, "anthropic", KEY)
+    provider = ApiProvider("anthropic", home=tmp_path, environ={"ANTHROPIC_API_KEY": ""})
+
+    chat = provider.chat_model(ModelSpec.parse("anthropic:some-model"))
+
+    assert chat.model.anthropic_api_key.get_secret_value() == KEY  # type: ignore[attr-defined]
+
+
+def test_a_dotenv_file_in_the_working_directory_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    provider = ApiProvider("openai", home=tmp_path / "home", environ={})
+
+    with pytest.raises(ModelUnavailableError, match="OPENAI_API_KEY"):
+        provider.chat_model(ModelSpec.parse("openai:some-model"))
+
+
+def test_a_malformed_key_file_stops_the_run_naming_the_file_and_not_its_content(
+    tmp_path: Path,
+) -> None:
+    path = api_keys_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"openai": 7, "note": "SECRET-IN-FILE"}')
+    provider = ApiProvider("openai", home=tmp_path, environ={})
+
+    with pytest.raises(ModelUnavailableError) as caught:
+        provider.chat_model(ModelSpec.parse("openai:some-model"))
+
+    assert str(path) in str(caught.value)
+    assert "SECRET-IN-FILE" not in str(caught.value)
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_the_key_never_shows_up_in_the_model_text(name: str) -> None:
+    chat = provider_for(name).chat_model(ModelSpec.parse(f"{name}:some-model"))
+
+    assert KEY not in repr(chat)
+    assert KEY not in str(chat.model)
+
+
+def test_anthropic_sends_the_key_and_reports_tokens_with_the_cached_ones_inside(
+    server: FakeApi,
+) -> None:
+    server.replies.append(anthropic_reply({"files": ["a.py"]}))
+
+    reply = ask("anthropic", server)
+
+    assert server.requests[0].path == ANTHROPIC_PATH
+    assert server.requests[0].headers["authorization"] == f"Bearer {KEY}"
+    assert isinstance(reply, AIMessage)
+    assert reply.usage_metadata is not None
+    assert reply.usage_metadata["input_tokens"] == 100
+    assert reply.usage_metadata["output_tokens"] == 5
+    assert reply.usage_metadata["input_token_details"]["cache_read"] == 90
+
+
+def test_openai_sends_the_key_and_reports_tokens_with_the_cached_ones_inside(
+    server: FakeApi,
+) -> None:
+    server.replies.append(openai_reply({"files": ["a.py"]}))
+
+    reply = ask("openai", server)
+
+    assert server.requests[0].path == OPENAI_PATH
+    assert server.requests[0].headers["authorization"] == f"Bearer {KEY}"
+    assert isinstance(reply, AIMessage)
+    assert reply.usage_metadata is not None
+    assert reply.usage_metadata["input_tokens"] == 100
+    assert reply.usage_metadata["input_token_details"]["cache_read"] == 90
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_the_agents_structured_output_call_works_and_forces_the_answer_tool(
+    name: str, server: FakeApi
+) -> None:
+    server.replies.append(REPLIES[name]({"files": ["a.py"]}))
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
+
+    answer: Any = chat.model.with_structured_output(
+        Answer, method="function_calling", strict=True, include_raw=True
+    ).invoke([HumanMessage("hi")])
+
+    assert answer["parsed"] == Answer(files=["a.py"])
+    assert answer["raw"].usage_metadata["input_token_details"]["cache_read"] == 90
+    payload = server.requests[0].payload
+    assert payload["tool_choice"] in (
+        {"type": "tool", "name": "Answer"},
+        {"type": "function", "name": "Answer"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "reply", "constrained"),
+    [
+        ("anthropic", lambda: anthropic_text_reply('{"files": ["a.py"]}'), "output_config"),
+        ("openai", lambda: openai_reply({"files": ["a.py"]}), "tools"),
+    ],
+)
+def test_the_final_answer_is_constrained_to_the_schema_by_the_providers_own_mechanism(
+    name: str, reply: Callable[[], Reply], constrained: str, server: FakeApi
+) -> None:
+    server.replies.append(reply())
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:model-fake"))
+
+    answer: Any = chat.model.with_structured_output(
+        Answer, include_raw=True, **STRUCTURED_OUTPUT[chat.structured_output]
+    ).invoke([HumanMessage("hi")])
+
+    assert answer["parsed"] == Answer(files=["a.py"])
+    payload = server.requests[0].payload
+    if constrained == "output_config":
+        assert payload["output_config"]["format"]["type"] == "json_schema"
+        assert "tools" not in payload
+    else:
+        assert payload["tools"][0]["strict"] is True
+
+
+def test_openai_asks_for_strict_tool_arguments(server: FakeApi) -> None:
+    server.replies.append(openai_reply({"files": []}))
+    chat = provider_for("openai", server).chat_model(ModelSpec.parse("openai:gpt-fake"))
+
+    chat.model.with_structured_output(
+        Answer, method="function_calling", strict=True, include_raw=True
+    ).invoke([HumanMessage("hi")])
+
+    assert server.requests[0].payload["tools"][0]["strict"] is True
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_a_rejected_key_is_reported_without_the_provider_text_or_the_key(
+    name: str, server: FakeApi
+) -> None:
+    server.replies.append(failure_reply(401, f"Incorrect API key provided: {KEY[:4]}***"))
+
+    with pytest.raises(ModelCallError) as caught:
+        ask(name, server)
+
+    message = str(caught.value)
+    assert VARIABLES[name] in message
+    assert KEY[:4] not in message
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_a_rate_limit_with_a_reset_stops_the_run_as_a_usage_limit(
+    name: str, server: FakeApi
+) -> None:
+    server.replies.append(failure_reply(429, "slow down", {"retry-after": "120"}))
+    before = datetime.now(UTC)
+
+    with pytest.raises(UsageLimitError) as caught:
+        ask(name, server)
+
+    assert caught.value.resets_at is not None
+    assert (
+        before + timedelta(seconds=110) < caught.value.resets_at < before + timedelta(seconds=180)
+    )
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_a_rate_limit_without_a_reset_is_a_model_call_error(name: str, server: FakeApi) -> None:
+    server.replies.append(failure_reply(429, "slow down"))
+
+    with pytest.raises(ModelCallError, match="429"):
+        ask(name, server)
+
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_a_server_error_is_a_model_call_error_and_is_not_retried(
+    name: str, server: FakeApi
+) -> None:
+    server.replies.append(failure_reply(500, "boom"))
+
+    with pytest.raises(ModelCallError, match=r"500.*boom"):
+        ask(name, server)
+
+    assert len(server.requests) == 1

@@ -1,4 +1,5 @@
 import json
+import stat
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from fake_codex import (
     with_headers,
 )
 from fakes import FakeProvider
+from muninn.adapters.api_keys import api_keys_path
 from muninn.adapters.codex import CodexAccount, CodexProvider, auth_path
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli import auth
@@ -226,3 +228,163 @@ def test_login_failure_exits_one_with_the_reason(monkeypatch: pytest.MonkeyPatch
 
     assert result.exit_code == 1
     assert "error: Codex login failed: timed out" in result.output
+
+
+API_KEY = "fake-anthropic-key-1"
+OTHER_KEY = "fake-openai-key-2"
+
+
+def stored_keys(home: Path) -> dict[str, str]:
+    result: dict[str, str] = json.loads(api_keys_path(home).read_text())
+    return result
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_login_saves_a_key_typed_with_hidden_input(muninn_home: Path, provider: str) -> None:
+    result = runner.invoke(app, ["auth", "login", provider], input=f"{API_KEY}\n")
+
+    assert result.exit_code == 0, result.output
+    assert f"Saved the {provider} API key" in result.output
+    assert stored_keys(muninn_home) == {provider: API_KEY}
+    assert stat.S_IMODE(api_keys_path(muninn_home).stat().st_mode) == 0o600
+    assert API_KEY not in result.output
+
+
+def test_login_keeps_the_key_of_the_other_provider(muninn_home: Path) -> None:
+    runner.invoke(app, ["auth", "login", "anthropic"], input=f"{API_KEY}\n")
+
+    result = runner.invoke(app, ["auth", "login", "openai"], input=f"{OTHER_KEY}\n")
+
+    assert result.exit_code == 0, result.output
+    assert stored_keys(muninn_home) == {"anthropic": API_KEY, "openai": OTHER_KEY}
+
+
+def test_login_does_not_take_the_key_as_an_argument(muninn_home: Path) -> None:
+    result = runner.invoke(app, ["auth", "login", "openai", API_KEY])
+
+    assert result.exit_code == 2
+    assert not api_keys_path(muninn_home).exists()
+
+
+@pytest.mark.parametrize("typed", ["\n", "   \n"])
+def test_login_with_an_empty_key_writes_nothing(muninn_home: Path, typed: str) -> None:
+    result = runner.invoke(app, ["auth", "login", "openai"], input=typed)
+
+    assert result.exit_code == 1
+    assert "error: the key is empty" in result.output
+    assert not api_keys_path(muninn_home).exists()
+
+
+@pytest.mark.parametrize("times", [2, 3])
+def test_login_saves_a_key_pasted_more_than_once_a_single_time(
+    muninn_home: Path, times: int
+) -> None:
+    result = runner.invoke(app, ["auth", "login", "anthropic"], input=f"{API_KEY * times}\n")
+
+    assert result.exit_code == 0, result.output
+    assert f"same key {times} times" in result.output
+    assert stored_keys(muninn_home) == {"anthropic": API_KEY}
+    assert API_KEY not in result.output
+
+
+def test_login_reports_a_malformed_key_file_without_its_content(muninn_home: Path) -> None:
+    api_keys_path(muninn_home).parent.mkdir(parents=True)
+    api_keys_path(muninn_home).write_text('{"openai": {"k": "SECRET-IN-FILE"}}')
+
+    result = runner.invoke(app, ["auth", "login", "openai"], input=f"{API_KEY}\n")
+
+    assert result.exit_code == 1
+    assert str(api_keys_path(muninn_home)) in result.output
+    assert "SECRET-IN-FILE" not in result.output
+
+
+def test_logout_removes_only_the_key_of_that_provider(muninn_home: Path) -> None:
+    runner.invoke(app, ["auth", "login", "anthropic"], input=f"{API_KEY}\n")
+    runner.invoke(app, ["auth", "login", "openai"], input=f"{OTHER_KEY}\n")
+
+    first = runner.invoke(app, ["auth", "logout", "anthropic"])
+    second = runner.invoke(app, ["auth", "logout", "anthropic"])
+    last = runner.invoke(app, ["auth", "logout", "openai"])
+
+    assert first.exit_code == 0
+    assert "Logged out of anthropic" in first.output
+    assert "No saved key for anthropic." in second.output
+    assert "Logged out of openai" in last.output
+    assert not api_keys_path(muninn_home).exists()
+
+
+def test_logout_of_an_api_provider_leaves_the_codex_login_alone(muninn_home: Path) -> None:
+    log_in(muninn_home)
+    runner.invoke(app, ["auth", "login", "openai"], input=f"{API_KEY}\n")
+
+    runner.invoke(app, ["auth", "logout", "openai"])
+
+    assert auth_path(muninn_home).exists()
+
+
+def test_codex_logout_leaves_the_saved_keys_alone(muninn_home: Path) -> None:
+    log_in(muninn_home)
+    runner.invoke(app, ["auth", "login", "openai"], input=f"{API_KEY}\n")
+
+    runner.invoke(app, ["auth", "logout", "codex"])
+
+    assert stored_keys(muninn_home) == {"openai": API_KEY}
+
+
+def test_status_tells_where_each_key_comes_from_and_never_shows_it(
+    muninn_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.invoke(app, ["auth", "login", "anthropic"], input=f"{API_KEY}\n")
+    monkeypatch.setenv("OPENAI_API_KEY", OTHER_KEY)
+
+    result = runner.invoke(app, ["auth", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert f"anthropic: key set ({api_keys_path(muninn_home)})" in result.output
+    assert "openai: key set (environment variable OPENAI_API_KEY)" in result.output
+    assert "codex: not logged in" in result.output
+    for secret in (API_KEY, OTHER_KEY, API_KEY[:6], OTHER_KEY[:6]):
+        assert secret not in result.output
+
+
+def test_status_says_how_to_give_a_missing_key() -> None:
+    result = runner.invoke(app, ["auth", "status"])
+
+    assert result.exit_code == 0
+    assert (
+        "anthropic: no key. Set ANTHROPIC_API_KEY or run `muninn auth login anthropic`."
+        in result.output
+    )
+    assert "openai: no key. Set OPENAI_API_KEY or run `muninn auth login openai`." in result.output
+
+
+def test_status_names_the_environment_when_it_overrides_the_saved_key(
+    muninn_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.invoke(app, ["auth", "login", "openai"], input=f"{API_KEY}\n")
+    monkeypatch.setenv("OPENAI_API_KEY", OTHER_KEY)
+
+    result = runner.invoke(app, ["auth", "status"])
+
+    assert "openai: key set (environment variable OPENAI_API_KEY)" in result.output
+
+
+def test_status_reports_a_malformed_key_file_without_its_content(muninn_home: Path) -> None:
+    api_keys_path(muninn_home).parent.mkdir(parents=True)
+    api_keys_path(muninn_home).write_text("[SECRET-IN-FILE")
+
+    result = runner.invoke(app, ["auth", "status"])
+
+    assert result.exit_code == 1
+    assert str(api_keys_path(muninn_home)) in result.output
+    assert "SECRET-IN-FILE" not in result.output
+
+
+def test_status_still_checks_codex_usage_next_to_the_key_lines(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    result = check(muninn_home, server, with_headers(text_reply("OK"), WITH_USAGE))
+
+    assert "anthropic: no key" in result.output
+    assert "codex: logged in as dev@example.test" in result.output
+    assert USAGE_LINE in result.output

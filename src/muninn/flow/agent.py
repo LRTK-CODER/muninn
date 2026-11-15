@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from muninn.core.flow import AgentNode
 from muninn.core.models import JsonObject
 from muninn.core.results import NodeResult
+from muninn.flow.ports import StructuredOutput
 from muninn.flow.transcript import Transcript
 
 MAX_MODEL_CALLS = 40
@@ -18,6 +19,12 @@ MAX_MODEL_CALLS = 40
 FINAL_INSTRUCTION = (
     "You are done with tools. Give the final result of this node as the structured answer."
 )
+
+
+STRUCTURED_OUTPUT: Mapping[StructuredOutput, dict[str, Any]] = {
+    StructuredOutput.STRICT_TOOL: {"method": "function_calling", "strict": True},
+    StructuredOutput.JSON_SCHEMA: {"method": "json_schema"},
+}
 
 
 class AgentError(Exception):
@@ -36,6 +43,7 @@ def run_agent(
     chat_model: BaseChatModel,
     tools: Sequence[BaseTool],
     transcript: Transcript,
+    structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL,
 ) -> JsonObject:
     schema = task.schema
     transcript.add("system", SystemMessage(task.node.prompt))
@@ -66,7 +74,7 @@ def run_agent(
     answer = cast(
         "dict[str, Any]",
         chat_model.with_structured_output(
-            schema, method="function_calling", strict=True, include_raw=True
+            schema, include_raw=True, **STRUCTURED_OUTPUT[structured_output]
         ).invoke(transcript.messages),
     )
     transcript.add("assistant", answer["raw"])
