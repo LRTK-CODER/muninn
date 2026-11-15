@@ -25,6 +25,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.cli import auth
 from muninn.cli.app import app
 from muninn.core.errors import LoginError
+from muninn.core.flow import ModelSpec, load_flow, resolve_flow
 
 runner = CliRunner()
 
@@ -93,7 +94,9 @@ def test_status_shows_the_account_and_the_usage_read_by_one_call(
     assert "codex: logged in as dev@example.test (plan: plus)." in result.output
     assert USAGE_LINE in result.output
     assert len(server.requests) == 1
-    assert server.payloads()[0]["model"] == "gpt-5.6-sol"
+    assert (
+        server.payloads()[0]["model"] == ModelSpec.parse(load_flow(resolve_flow("auth")).model).name
+    )
     for secret in ("SECRET-ACCESS", "SECRET-REFRESH", id_token(), "FAKE-ACCESS"):
         assert secret not in result.output
     assert LocalRunStore(muninn_home).list_runs() == []
