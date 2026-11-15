@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
@@ -13,6 +14,13 @@ def not_measured() -> Usage | None:
     return None
 
 
+class StructuredOutput(StrEnum):
+    """How a provider is made to return a result that fits the result schema."""
+
+    STRICT_TOOL = "strict_tool"
+    JSON_SCHEMA = "json_schema"
+
+
 @dataclass(frozen=True, slots=True)
 class ChatModel:
     """A model plus what the provider reports about the account it bills.
@@ -24,6 +32,7 @@ class ChatModel:
     model: BaseChatModel
     billing: Billing
     usage: Callable[[], Usage | None] = not_measured
+    structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
 
 
 class ModelProvider(Protocol):

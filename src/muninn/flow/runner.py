@@ -274,7 +274,11 @@ class Engine:
             self.observer(NodeStarted(node.id, step.position, total))
             try:
                 result = run_agent(
-                    AgentTask(node, schema, state["_results"]), chat.model, step.tools, transcript
+                    AgentTask(node, schema, state["_results"]),
+                    chat.model,
+                    step.tools,
+                    transcript,
+                    chat.structured_output,
                 )
                 self.store.write_node_result(run_id, node.id, result)
             except KeyboardInterrupt:

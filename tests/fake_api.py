@@ -33,6 +33,25 @@ def anthropic_reply(
     return Reply(200, json.dumps(body).encode(), "application/json")
 
 
+def anthropic_text_reply(text: str) -> Reply:
+    body = {
+        "id": "msg_2",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-fake",
+        "content": [{"type": "text", "text": text}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": 10,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 5,
+        },
+    }
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
 def openai_reply(
     args: dict[str, Any], *, prompt_tokens: int = 100, cached: int = 90, output_tokens: int = 5
 ) -> Reply:

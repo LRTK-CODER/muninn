@@ -12,6 +12,7 @@ from fake_api import (
     OPENAI_PATH,
     FakeApi,
     anthropic_reply,
+    anthropic_text_reply,
     failure_reply,
     fake_api,
     openai_reply,
@@ -21,6 +22,7 @@ from muninn.adapters.api import ApiProvider, read_dotenv
 from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
+from muninn.flow.agent import STRUCTURED_OUTPUT
 
 KEY = "not-a-real-key"
 VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
@@ -212,6 +214,32 @@ def test_the_agents_structured_output_call_works_and_forces_the_answer_tool(
             "function": {"name": "Answer"},
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "reply", "constrained"),
+    [
+        ("anthropic", lambda: anthropic_text_reply('{"files": ["a.py"]}'), "output_config"),
+        ("openai", lambda: openai_reply({"files": ["a.py"]}), "tools"),
+    ],
+)
+def test_the_final_answer_is_constrained_to_the_schema_by_the_providers_own_mechanism(
+    name: str, reply: Callable[[], Reply], constrained: str, server: FakeApi
+) -> None:
+    server.replies.append(reply())
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:model-fake"))
+
+    answer: Any = chat.model.with_structured_output(
+        Answer, include_raw=True, **STRUCTURED_OUTPUT[chat.structured_output]
+    ).invoke([HumanMessage("hi")])
+
+    assert answer["parsed"] == Answer(files=["a.py"])
+    payload = server.requests[0].payload
+    if constrained == "output_config":
+        assert payload["output_config"]["format"]["type"] == "json_schema"
+        assert "tools" not in payload
+    else:
+        assert payload["tools"][0]["function"]["strict"] is True
 
 
 def test_openai_asks_for_strict_tool_arguments(server: FakeApi) -> None:

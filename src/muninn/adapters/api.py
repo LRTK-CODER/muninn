@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
-from muninn.flow.ports import ChatModel
+from muninn.flow.ports import ChatModel, StructuredOutput
 
 DEFAULT_TIMEOUT = 600.0
 UNAUTHORIZED = 401
@@ -133,11 +133,12 @@ def _openai(name: str, key: str, base_url: str | None) -> BaseChatModel:
 class ApiKind:
     key_variable: str
     build: Callable[[str, str, str | None], BaseChatModel]
+    structured_output: StructuredOutput
 
 
 API_KINDS = {
-    "anthropic": ApiKind(ApiChatAnthropic.key_variable, _anthropic),
-    "openai": ApiKind(ApiChatOpenAI.key_variable, _openai),
+    "anthropic": ApiKind(ApiChatAnthropic.key_variable, _anthropic, StructuredOutput.JSON_SCHEMA),
+    "openai": ApiKind(ApiChatOpenAI.key_variable, _openai, StructuredOutput.STRICT_TOOL),
 }
 
 
@@ -163,7 +164,11 @@ class ApiProvider:
             raise ModelUnavailableError(
                 f"{spec} needs an API key: set {kind.key_variable} in the environment or in .env"
             )
-        return ChatModel(model=kind.build(spec.name, key, self.base_url), billing=Billing.API)
+        return ChatModel(
+            model=kind.build(spec.name, key, self.base_url),
+            billing=Billing.API,
+            structured_output=kind.structured_output,
+        )
 
     def _key(self, variable: str) -> str:
         if value := self.environ.get(variable):
