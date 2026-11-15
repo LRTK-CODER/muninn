@@ -98,7 +98,7 @@ def test_without_a_cache_a_failed_fetch_leaves_every_model_unpriced(
 
     assert prices == {}
     assert len(warnings) == 1
-    assert "costs will be unknown" in warnings[0]
+    assert "no model can run without prices" in warnings[0]
     assert not cache_file(tmp_path).exists()
 
 

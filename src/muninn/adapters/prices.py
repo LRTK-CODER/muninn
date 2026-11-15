@@ -38,7 +38,7 @@ def load_prices(
         fetched = _download(fetch or fetch_litellm_prices)
     except (httpx.HTTPError, OSError, ValueError, TypeError) as error:
         if cached is None:
-            warn(f"could not fetch model prices ({error}); costs will be unknown")
+            warn(f"could not fetch model prices ({error}); no model can run without prices")
         else:
             warn(f"could not refresh model prices ({error}); using the cache from {_date(path)}")
         return parse_prices(cached)

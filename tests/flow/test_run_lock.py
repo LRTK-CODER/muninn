@@ -18,6 +18,7 @@ from muninn.core.errors import RunInProgressError
 from muninn.core.models import NodeStatus, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 from muninn.flow.runner import Engine
+from sample_prices import sample_prices
 
 STUCK_RUN = Path(__file__).parent.parent / "stuck_run.py"
 WAIT_SECONDS = 30
@@ -79,7 +80,9 @@ def stuck(muninn_home: Path, tmp_path: Path) -> Iterator[Stuck]:
 
 def resume(stuck: Stuck) -> RunStatus:
     with open_checkpointer(stuck.home) as saver:
-        engine = Engine(stuck.store, provider_for(demo_model()), saver, SCHEMAS)
+        engine = Engine(
+            stuck.store, provider_for(demo_model()), saver, SCHEMAS, prices=sample_prices()
+        )
         return engine.resume(stuck.run_id).status
 
 

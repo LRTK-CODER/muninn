@@ -66,18 +66,6 @@ def test_cached_tokens_are_priced_at_the_cached_rate_and_kept_in_the_usage_line(
     assert (transcript.input_tokens, transcript.output_tokens) == (3_000, 150)
 
 
-def test_a_model_without_a_price_leaves_the_cost_unknown_but_counts_tokens(
-    store: LocalRunStore,
-) -> None:
-    transcript = Transcript(store, RUN_ID, "list")
-
-    transcript.add("assistant", reply(100, 10))
-
-    assert transcript.cost_usd is None
-    assert transcript.input_tokens == 100
-    assert "cost_usd" not in store.read_messages(RUN_ID, "list")[0]["usage"]
-
-
 def test_a_reply_without_usage_makes_the_cost_unknown(store: LocalRunStore) -> None:
     transcript = Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol"))
 
