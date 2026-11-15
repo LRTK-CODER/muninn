@@ -174,7 +174,9 @@ def test_a_usage_limit_becomes_a_core_error_with_its_reset_time_and_is_not_retri
         model_for(provider).invoke([HumanMessage("x")])
 
     assert raised.value.resets_at == datetime.fromtimestamp(RESET_EPOCH, tz=UTC)
-    assert "2030-03-17 17:46 UTC" in str(raised.value)
+    assert datetime.fromtimestamp(RESET_EPOCH, UTC).astimezone().strftime(
+        "%Y-%m-%d %H:%M %Z"
+    ) in str(raised.value)
     assert len(server.requests) == 1
 
 

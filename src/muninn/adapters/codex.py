@@ -73,7 +73,11 @@ def _translate(error: Exception) -> Exception:
 
 def _usage_limit(body: dict[str, Any]) -> UsageLimitError:
     resets_at = _resets_at(body)
-    when = f"resets at {resets_at:%Y-%m-%d %H:%M} UTC" if resets_at else "reset time unknown"
+    when = (
+        f"resets at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}"
+        if resets_at
+        else "reset time unknown"
+    )
     return UsageLimitError(f"ChatGPT usage limit reached; {when}", resets_at)
 
 
