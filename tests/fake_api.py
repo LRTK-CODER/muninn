@@ -9,7 +9,7 @@ from typing import Any
 from fake_codex import Reply, Seen
 
 ANTHROPIC_PATH = "/v1/messages"
-OPENAI_PATH = "/v1/chat/completions"
+OPENAI_PATH = "/v1/responses"
 
 
 def anthropic_reply(
@@ -55,23 +55,27 @@ def anthropic_text_reply(text: str) -> Reply:
 def openai_reply(
     args: dict[str, Any], *, prompt_tokens: int = 100, cached: int = 90, output_tokens: int = 5
 ) -> Reply:
-    call = {"name": "Answer", "arguments": json.dumps(args)}
-    message = {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [{"id": "call_1", "type": "function", "function": call}],
+    call = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "Answer",
+        "arguments": json.dumps(args),
+        "status": "completed",
     }
     body = {
-        "id": "chatcmpl_1",
-        "object": "chat.completion",
-        "created": 1,
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
         "model": "gpt-fake",
-        "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}],
+        "output": [call],
         "usage": {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": output_tokens,
+            "input_tokens": prompt_tokens,
+            "input_tokens_details": {"cached_tokens": cached},
+            "output_tokens": output_tokens,
+            "output_tokens_details": {"reasoning_tokens": 0},
             "total_tokens": prompt_tokens + output_tokens,
-            "prompt_tokens_details": {"cached_tokens": cached},
         },
     }
     return Reply(200, json.dumps(body).encode(), "application/json")

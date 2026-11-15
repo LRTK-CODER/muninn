@@ -109,6 +109,7 @@ def _openai(name: str, key: str, base_url: str | None) -> BaseChatModel:
         base_url=base_url,
         max_retries=0,
         timeout=DEFAULT_TIMEOUT,
+        use_responses_api=True,
     )
 
 

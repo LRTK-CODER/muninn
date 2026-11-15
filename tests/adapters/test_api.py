@@ -198,10 +198,7 @@ def test_the_agents_structured_output_call_works_and_forces_the_answer_tool(
     payload = server.requests[0].payload
     assert payload["tool_choice"] in (
         {"type": "tool", "name": "Answer"},
-        {
-            "type": "function",
-            "function": {"name": "Answer"},
-        },
+        {"type": "function", "name": "Answer"},
     )
 
 
@@ -228,7 +225,7 @@ def test_the_final_answer_is_constrained_to_the_schema_by_the_providers_own_mech
         assert payload["output_config"]["format"]["type"] == "json_schema"
         assert "tools" not in payload
     else:
-        assert payload["tools"][0]["function"]["strict"] is True
+        assert payload["tools"][0]["strict"] is True
 
 
 def test_openai_asks_for_strict_tool_arguments(server: FakeApi) -> None:
@@ -239,7 +236,7 @@ def test_openai_asks_for_strict_tool_arguments(server: FakeApi) -> None:
         Answer, method="function_calling", strict=True, include_raw=True
     ).invoke([HumanMessage("hi")])
 
-    assert server.requests[0].payload["tools"][0]["function"]["strict"] is True
+    assert server.requests[0].payload["tools"][0]["strict"] is True
 
 
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
