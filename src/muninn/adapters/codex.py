@@ -1,7 +1,7 @@
 import math
 import warnings
 from collections.abc import AsyncIterator, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ LOGIN_COMMAND = "muninn auth login codex"
 USAGE_LIMIT = "usage_limit_reached"
 USAGE_SLOTS = ("primary", "secondary")
 MODEL_ENDPOINT_SUFFIX = "/codex/responses"
+DEFAULT_TIMEOUT = httpx.Timeout(600.0, connect=5.0)
 
 
 def auth_path(home: Path) -> Path:
@@ -128,11 +129,35 @@ def _epoch(text: str | None) -> datetime | None:
         return None
 
 
+class UsageRecorder:
+    """Keeps the latest usage a client has seen on a Codex model response.
+
+    The token refresh may share the client, so only model responses are read.
+    Responses without readable usage leave the last reading in place.
+    """
+
+    def __init__(self) -> None:
+        self.latest: Usage | None = None
+
+    def on_response(self, response: httpx.Response) -> None:
+        if not response.request.url.path.endswith(MODEL_ENDPOINT_SUFFIX):
+            return
+        usage = codex_usage(response.headers)
+        if usage is not None:
+            self.latest = usage
+
+    def watch(self, client: httpx.Client) -> None:
+        hooks = client.event_hooks["response"]
+        if self.on_response not in hooks:
+            hooks.append(self.on_response)
+
+
 @dataclass(frozen=True, slots=True)
 class CodexProvider:
     home: Path
     http_client: httpx.Client | None = None
     token_url: str = chatgpt_oauth.CHATGPT_TOKEN_URL
+    recorder: UsageRecorder = field(default_factory=UsageRecorder)
 
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         if spec.provider != "codex":
@@ -143,16 +168,20 @@ class CodexProvider:
         if not path.exists():
             raise ModelUnavailableError(f"not logged in to Codex; run `{LOGIN_COMMAND}` first")
         tokens = _FileChatGPTOAuthTokenProvider(path=path, token_url=self.token_url)
+        client = self.http_client or httpx.Client(timeout=DEFAULT_TIMEOUT)
+        self.recorder.watch(client)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="`_ChatOpenAICodex` is experimental")
             model = CodexChatModel(
                 model=spec.name,
                 token_provider=tokens,
-                http_client=self.http_client,
+                http_client=client,
                 max_retries=0,
                 include=["reasoning.encrypted_content"],
             )
-        return ChatModel(model=model, billing=Billing.SUBSCRIPTION)
+        return ChatModel(
+            model=model, billing=Billing.SUBSCRIPTION, usage=lambda: self.recorder.latest
+        )
 
 
 @dataclass(frozen=True, slots=True)

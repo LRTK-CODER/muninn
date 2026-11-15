@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
@@ -29,10 +30,13 @@ from fake_codex import (
     id_token,
     stream_error_reply,
     text_reply,
+    usage_headers,
     usage_limit_reply,
+    with_headers,
 )
 from muninn.adapters.codex import (
     CodexProvider,
+    UsageRecorder,
     auth_path,
     codex_account,
     login_codex,
@@ -41,6 +45,7 @@ from muninn.adapters.codex import (
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
+from muninn.core.usage import UsageWindow
 
 RESET_EPOCH = 1_900_000_000
 
@@ -346,3 +351,99 @@ def test_a_corrupt_token_file_is_reported_not_treated_as_logged_out(muninn_home:
 
     with pytest.raises(LoginError, match="not valid JSON"):
         codex_account(muninn_home)
+
+
+PRIMARY = (300, 8, 1_794_719_183)
+SECONDARY = (10080, 100, 1_794_714_284)
+
+
+def seen_windows() -> tuple[UsageWindow, ...]:
+    return (
+        UsageWindow(300, 0.08, datetime.fromtimestamp(1_794_719_183, tz=UTC)),
+        UsageWindow(10080, 1.0, datetime.fromtimestamp(1_794_714_284, tz=UTC)),
+    )
+
+
+def test_usage_is_not_measured_before_any_response(provider: CodexProvider) -> None:
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+    assert chat.usage() is None
+
+
+def test_a_streamed_reply_reports_the_usage_in_its_headers(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(with_headers(text_reply("hi"), usage_headers(PRIMARY, SECONDARY)))
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+    chat.model.invoke([HumanMessage("hi")])
+
+    assert chat.usage() == seen_windows()
+
+
+def test_a_usage_limit_response_still_reports_the_usage(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(
+        with_headers(usage_limit_reply(RESET_EPOCH), usage_headers(PRIMARY, SECONDARY))
+    )
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+    with pytest.raises(UsageLimitError):
+        chat.model.invoke([HumanMessage("x")])
+
+    assert chat.usage() == seen_windows()
+
+
+def test_a_response_without_usage_keeps_the_last_reading(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.extend(
+        [with_headers(text_reply("one"), usage_headers(PRIMARY, SECONDARY)), text_reply("two")]
+    )
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+    chat.model.invoke([HumanMessage("a")])
+    chat.model.invoke([HumanMessage("b")])
+
+    assert chat.usage() == seen_windows()
+
+
+def test_models_of_one_provider_share_the_latest_reading(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(with_headers(text_reply("hi"), usage_headers(PRIMARY, SECONDARY)))
+    first = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+    second = provider.chat_model(ModelSpec.parse("codex:gpt-other"))
+
+    first.model.invoke([HumanMessage("hi")])
+
+    assert second.usage() == seen_windows()
+    assert len(provider.http_client.event_hooks["response"]) == 1  # type: ignore[union-attr]
+
+
+def test_the_default_client_is_watched_too(muninn_home: Path) -> None:
+    log_in(muninn_home)
+    provider = CodexProvider(muninn_home)
+
+    chat: Any = provider.chat_model(ModelSpec.parse("codex:gpt-fake")).model
+
+    assert provider.recorder.on_response in chat.root_client._client.event_hooks["response"]
+
+
+def test_only_model_responses_are_read() -> None:
+    recorder = UsageRecorder()
+    headers = usage_headers(PRIMARY, SECONDARY)
+    refresh = httpx.Response(
+        200, headers=headers, request=httpx.Request("POST", "https://auth.example.test/oauth/token")
+    )
+    model = httpx.Response(
+        200,
+        headers=headers,
+        request=httpx.Request("POST", "https://chatgpt.example.test/backend-api/codex/responses"),
+    )
+
+    recorder.on_response(refresh)
+    assert recorder.latest is None
+    recorder.on_response(model)
+    assert recorder.latest == seen_windows()
