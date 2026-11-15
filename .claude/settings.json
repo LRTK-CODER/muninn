@@ -12,6 +12,12 @@
       "Bash(tail .env*)",
       "Bash(less .env*)",
       "Bash(more .env*)",
+      "Read(~/.muninn/auth/**)",
+      "Bash(cat ~/.muninn/auth*)",
+      "Bash(head ~/.muninn/auth*)",
+      "Bash(tail ~/.muninn/auth*)",
+      "Bash(less ~/.muninn/auth*)",
+      "Bash(more ~/.muninn/auth*)",
       "Read(./benchmarks/dev/**)",
       "Read(./benchmarks/holdout/**)"
     ]

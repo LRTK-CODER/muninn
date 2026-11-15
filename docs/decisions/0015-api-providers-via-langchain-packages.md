@@ -7,7 +7,7 @@
 
 ## Decision
 
-`anthropic:<model>` and `openai:<model>` run through `langchain-anthropic` and `langchain-openai` with an API key, billed as `Billing.API`. A flow never mentions the key. It comes from `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or else from `.env` in the working directory. muninn does not depend on LiteLLM, any-llm, or aisuite.
+`anthropic:<model>` and `openai:<model>` run through `langchain-anthropic` and `langchain-openai` with an API key, billed as `Billing.API`. A flow never mentions the key. It comes from `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or else from `~/.muninn/auth/api.json`, which `muninn auth login <provider>` writes. muninn does not read `.env`. muninn does not depend on LiteLLM, any-llm, or aisuite.
 
 ## Why
 

@@ -31,8 +31,10 @@
 
 - 공급자 이름(`codex`, `anthropic`, `openai`)에서 어댑터로 가는 표를 하나 둔다. `if` 분기를 늘리지 않는다.
 - API 공급자는 `init_chat_model` 또는 공식 패키지의 모델 클래스로 만든다. `max_retries`는 Codex와 같은 정책을 따른다.
-- API 키는 환경 변수 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`에서 읽는다. 로컬에서는 저장소 루트의 `.env`도 읽는다(`.claude/rules/secrets.md`). 이미 설정된 환경 변수가 `.env`보다 우선한다.
-- 키가 없으면 실행 전에 어떤 변수가 없는지 알려 주고 멈춘다. 키 값은 로그, 실행 기록, 오류 메시지에 남기지 않는다.
+- API 키는 `~/.muninn/auth/api.json`(권한 0600, `{"anthropic": "...", "openai": "..."}`)에 둔다. Codex 로그인과 같은 폴더다(`.claude/rules/secrets.md`).
+- `muninn auth login anthropic|openai`는 키를 숨김 입력으로 받아 저장한다. 명령 인자로는 받지 않는다. `logout`은 그 공급자의 키만 지운다. `status`는 키가 어디서 오는지(환경 변수인지 파일인지)만 보이고 키는 찍지 않는다.
+- 환경 변수 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`가 있으면 파일보다 우선한다(CI용). `.env`는 읽지 않는다.
+- 키가 없으면 실행 전에 환경 변수 이름과 `muninn auth login <공급자>`를 알려 주고 멈춘다. `api.json`이 깨졌으면 파일 이름만 알려 준다. 키 값은 로그, 실행 기록, 오류 메시지에 남기지 않는다.
 - 단가 확인(결정 0013), 비용 계산, strict 출력은 지금 구조를 그대로 탄다.
 - 새 의존성은 `uv.lock`에 버전과 해시로 고정한다.
 - 공급자 라이브러리 선택은 결정 파일로 남긴다.
@@ -41,7 +43,7 @@
 
 - Anthropic 모델에서 strict 출력(`with_structured_output(..., strict=True)`)이 되는지. 안 되면 그 공급자에서만 strict를 끄고 지금처럼 Pydantic 검증으로 거르는 방법을 쓴다.
 - 두 공급자 모두 토큰 사용량(`usage_metadata`)과 캐시 토큰이 나오는지. 비용 계산이 이 값에 기대고 있다.
-- 실제 API 호출 확인은 사용자가 `.env`에 키를 넣은 뒤에 한다. 비용이 들므로 짧은 호출로만 확인한다.
+- 실제 API 호출 확인은 사용자가 `muninn auth login`으로 키를 넣은 뒤에 한다. 비용이 들므로 짧은 호출로만 확인한다.
 
 ## 구현자에게 맡기는 것
 
