@@ -449,3 +449,14 @@ def test_only_model_responses_are_read() -> None:
     assert recorder.latest is None
     recorder.on_response(model)
     assert recorder.latest == seen_windows()
+
+
+def test_a_proxy_from_the_environment_still_builds_a_model(
+    muninn_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_PROXY", "http://127.0.0.1:9")
+    log_in(muninn_home)
+
+    chat = CodexProvider(muninn_home).chat_model(ModelSpec.parse("codex:gpt-fake"))
+
+    assert chat.usage() is None

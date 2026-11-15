@@ -95,9 +95,11 @@ class RunProgress:
         line = (
             f"{current.label}  {format_seconds(self._clock() - current.started)}  "
             f"{_usage(current.tool_calls, current.input_tokens, current.output_tokens)}"
-            f"{self._limits()}"
         )
-        return f"{line}  last: {current.last_tool}" if current.last_tool else line
+        if current.last_tool:
+            line += f"  last: {current.last_tool}"
+        limits = format_usage(self._usage, self._now())
+        return f"{line}\n{limits}" if limits else line
 
     def _see(self, usage: Usage | None) -> None:
         if usage is not None:

@@ -104,10 +104,21 @@ def test_the_live_status_line_shows_the_latest_usage_and_keeps_it_when_a_reading
         assert LIMITS_TEXT not in progress.status()
         progress(NodeProgress("auth", "grep", 1, 1, 1, LIMITS))
         assert progress.status() == (
-            f"[1/1] auth  0s  1 tool call  tokens 1/1  {LIMITS_TEXT}  last: grep"
+            f"[1/1] auth  0s  1 tool call  tokens 1/1  last: grep\n{LIMITS_TEXT}"
         )
         progress(NodeProgress("auth", None, 2, 2, 1, None))
         assert LIMITS_TEXT in progress.status()
+
+
+def test_both_usage_windows_stay_visible_on_an_80_column_terminal(seoul: None) -> None:
+    out = StringIO()
+    console = Console(file=out, force_terminal=True, width=80, color_system=None)
+    with RunProgress(console, Clock(), lambda: NOW) as progress:
+        progress(NodeStarted("endpoints", 0, 3))
+        progress(NodeProgress("endpoints", "read_file", 97032, 2397, 27, LIMITS))
+        console.print(progress)
+
+    assert LIMITS_TEXT in out.getvalue()
 
 
 def test_printed_lines_end_with_the_usage_seen_by_then(seoul: None) -> None:

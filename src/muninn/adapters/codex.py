@@ -1,4 +1,5 @@
 import math
+import os
 import warnings
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -172,7 +173,9 @@ class CodexProvider:
         if not path.exists():
             raise ModelUnavailableError(f"not logged in to Codex; run `{LOGIN_COMMAND}` first")
         tokens = _FileChatGPTOAuthTokenProvider(path=path, token_url=self.token_url)
-        client = self.http_client or httpx.Client(timeout=DEFAULT_TIMEOUT)
+        client = self.http_client or httpx.Client(
+            timeout=DEFAULT_TIMEOUT, proxy=os.environ.get("OPENAI_PROXY") or None
+        )
         self.recorder.watch(client)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="`_ChatOpenAICodex` is experimental")
@@ -180,6 +183,7 @@ class CodexProvider:
                 model=spec.name,
                 token_provider=tokens,
                 http_client=client,
+                openai_proxy=None,
                 max_retries=0,
                 include=["reasoning.encrypted_content"],
             )
