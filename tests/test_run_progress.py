@@ -1,9 +1,16 @@
+import time
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime
 from io import StringIO
 
+import pytest
 from rich.console import Console
 
+from muninn.cli.common import format_usage
 from muninn.cli.progress import RunProgress
 from muninn.core.models import NodeStatus
+from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted
 
 
@@ -56,4 +63,61 @@ def test_a_pipe_gets_one_plain_line_per_node_start_and_finish() -> None:
         "[2/3] auth started\n"
         "[2/3] auth failed  4m12s  37 tool calls  tokens 210k/9.4k"
         "  error: model unavailable for AUTH, a very long reason\n"
+    )
+
+
+NOW = datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
+LIMITS: Usage = (
+    UsageWindow(300, 0.08, datetime(2026, 11, 15, 5, 6, tzinfo=UTC)),
+    UsageWindow(10080, 1.0, datetime(2026, 11, 20, 3, 44, tzinfo=UTC)),
+)
+LIMITS_TEXT = "5h 8% (resets 14:06) · 7d 100% (resets 11-20 12:44)"
+
+
+@pytest.fixture
+def seoul(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "Asia/Seoul")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_usage_shows_each_window_in_local_time_with_the_date_only_when_not_today(
+    seoul: None,
+) -> None:
+    assert format_usage(LIMITS, NOW) == LIMITS_TEXT
+    assert format_usage((UsageWindow(90, 0.456, NOW),), NOW) == "90m 46% (resets 09:00)"
+
+
+def test_unmeasured_usage_shows_nothing() -> None:
+    assert format_usage(None) == ""
+    assert format_usage(()) == ""
+
+
+def test_the_live_status_line_shows_the_latest_usage_and_keeps_it_when_a_reading_is_missing(
+    seoul: None,
+) -> None:
+    console = Console(file=StringIO(), force_terminal=True, width=200, color_system=None)
+    with RunProgress(console, Clock(), lambda: NOW) as progress:
+        progress(NodeStarted("auth", 0, 1))
+        assert LIMITS_TEXT not in progress.status()
+        progress(NodeProgress("auth", "grep", 1, 1, 1, LIMITS))
+        assert progress.status() == (
+            f"[1/1] auth  0s  1 tool call  tokens 1/1  {LIMITS_TEXT}  last: grep"
+        )
+        progress(NodeProgress("auth", None, 2, 2, 1, None))
+        assert LIMITS_TEXT in progress.status()
+
+
+def test_printed_lines_end_with_the_usage_seen_by_then(seoul: None) -> None:
+    out = StringIO()
+    with RunProgress(Console(file=out, force_terminal=False, width=200), Clock(), lambda: NOW) as p:
+        p(NodeStarted("auth", 0, 1))
+        p(NodeProgress("auth", "grep", 1, 1, 1, LIMITS))
+        p(replace(finished(), usage=LIMITS))
+
+    assert out.getvalue() == (
+        "[1/1] auth started\n"
+        f"[1/1] auth succeeded  4m12s  37 tool calls  tokens 210k/9.4k  {LIMITS_TEXT}\n"
     )
