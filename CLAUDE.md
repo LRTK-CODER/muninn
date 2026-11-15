@@ -12,6 +12,7 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 - Codex 구독 말고 Anthropic, OpenAI API 키로도 실행한다(2026-11-15, 결정 0015). 키는 `muninn auth login anthropic|openai`로 넣는다.
 - `endpoints` 노드가 엔드포인트의 역할, 파라미터, 요청 본문 필드까지 낸다(`endpoints/2`, 2026-11-16). 에이전트 노드 결과는 코드로 검사하고, 걸린 항목을 그 노드에 최대 2번 돌려보낸다. 남은 문제는 `issues.json`에 기록한다(결정 0016). 이 상태에서 점수는 그대로 만점이고, 비용은 VAmPI $0.06, crAPI $0.15다(Luna, 한 번씩).
 - 이 점수도 그대로 믿기 어렵다. VAmPI와 crAPI는 둘 다 유명한 연습용 앱이라 모델이 답을 기억했을 수 있다. holdout(모델이 모를 앱)은 로그인은 필요하지만 권한 검사가 빠진 엔드포인트를 채점한다(결정 0017). 이를 판단하는 노드가 아직 없어서 holdout 점수는 없다. 인증 점수는 OML의 남은 인증 정답을 dev에 가져와 따로 확인한다.
+- 다음 작업은 취약점 찾기다(2026-11-16, 결정 0018, 0019). 새 Flow `scan`에 취약점 노드를 더하고, RealVuln 정답으로 채점한다. 설계는 `docs/superpowers/specs/2026-11-16-vulnerability-findings-design.md`에 있고, 구현은 아직 시작하지 않았다.
 - 아직 없는 것: 웹 화면, 도구 노드 실행(Docker).
 - 가장 최근 인수인계서: `docs/handoff/`(로컬 전용). 세션을 시작하면 먼저 읽는다.
 - 모든 PR이 같은 검사를 통과해야 한다: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy --strict`, `uv run lint-imports`, `uv run pytest`.
