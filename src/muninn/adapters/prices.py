@@ -1,4 +1,5 @@
 import json
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,7 +42,10 @@ def load_prices(
         else:
             warn(f"could not refresh model prices ({error}); using the cache from {_date(path)}")
         return parse_prices(cached)
-    _write_cache(path, fetched)
+    try:
+        _write_cache(path, fetched)
+    except OSError as error:
+        warn(f"could not cache model prices ({error})")
     return parse_prices(fetched)
 
 
@@ -61,9 +65,11 @@ def _read_cache(path: Path) -> object:
 
 def _write_cache(path: Path, data: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".json.part")
-    partial.write_text(json.dumps(data), encoding="utf-8")
-    partial.replace(path)
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, suffix=".part", delete=False, encoding="utf-8"
+    ) as partial:
+        json.dump(data, partial)
+    Path(partial.name).replace(path)
 
 
 def _fetched_at(path: Path) -> datetime:

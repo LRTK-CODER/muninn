@@ -125,3 +125,21 @@ def test_a_corrupt_cache_is_fetched_again(tmp_path: Path, warnings: list[str]) -
 
     assert "gpt-5.6-sol" in prices
     assert fetch.calls == 1
+
+
+def test_a_cache_that_cannot_be_written_warns_and_still_prices_the_run(
+    tmp_path: Path, warnings: list[str]
+) -> None:
+    (tmp_path / "prices").write_text("in the way")
+
+    prices = load_prices(tmp_path, warnings.append, Fetcher())
+
+    assert "gpt-5.6-sol" in prices
+    assert len(warnings) == 1
+    assert "could not cache model prices" in warnings[0]
+
+
+def test_a_refresh_leaves_no_staging_file_behind(tmp_path: Path, warnings: list[str]) -> None:
+    load_prices(tmp_path, warnings.append, Fetcher())
+
+    assert [p.name for p in cache_file(tmp_path).parent.iterdir()] == ["litellm.json"]

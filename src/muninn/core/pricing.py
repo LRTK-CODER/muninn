@@ -65,7 +65,18 @@ def parse_prices(data: object) -> dict[str, Price]:
     return prices
 
 
+class _InvalidRateError(ValueError):
+    pass
+
+
 def _parse_entry(entry: Mapping[str, object]) -> Price | None:
+    try:
+        return _price_of(entry)
+    except _InvalidRateError:
+        return None
+
+
+def _price_of(entry: Mapping[str, object]) -> Price | None:
     input_rate = _rate(entry, "input_cost_per_token")
     output_rate = _rate(entry, "output_cost_per_token")
     if input_rate is None or output_rate is None:
@@ -97,7 +108,11 @@ def _parse_entry(entry: Mapping[str, object]) -> Price | None:
 
 
 def _rate(entry: Mapping[str, object], key: str) -> float | None:
-    value = entry.get(key)
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if key not in entry:
         return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
+    value = entry[key]
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise _InvalidRateError(key)
+    if not math.isfinite(value) or value < 0:
+        raise _InvalidRateError(key)
+    return float(value)

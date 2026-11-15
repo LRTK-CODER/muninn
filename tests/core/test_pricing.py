@@ -55,6 +55,8 @@ def test_entries_that_cannot_be_priced_are_left_out_and_the_rest_are_kept() -> N
         "text-cost",
         "negative-cost",
         "two-tiers",
+        "negative-cache-rate",
+        "text-long-output-rate",
         "not-an-object",
     ):
         assert name not in prices
