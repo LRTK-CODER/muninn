@@ -1,4 +1,6 @@
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 import typer
@@ -22,6 +24,7 @@ from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
 from muninn.core.results import Findings
+from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
 run_app = typer.Typer(name="run", help="Start, resume, and inspect runs.", no_args_is_help=True)
@@ -45,13 +48,9 @@ def start(
         loaded = load_flow(resolve_flow(flow))
     except FlowLoadError as error:
         fail(str(error))
-    provider = model_provider(ctx)
-    prices = _prices()
-    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
+    with open_engine(store, model_provider(ctx)) as engine:
         try:
-            run = Engine(store, provider, saver, observer=progress, prices=prices).start(
-                found, loaded
-            )
+            run = engine.start(found, loaded)
         except ModelUnavailableError as error:
             fail(str(error))
     _finish(store, run)
@@ -60,11 +59,9 @@ def start(
 @run_app.command("resume")
 def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
     store = LocalRunStore(muninn_home())
-    provider = model_provider(ctx)
-    prices = _prices()
-    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
+    with open_engine(store, model_provider(ctx)) as engine:
         try:
-            run = Engine(store, provider, saver, observer=progress, prices=prices).resume(run_id)
+            run = engine.resume(run_id)
         except (RunNotFoundError, RunNotResumableError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
@@ -91,14 +88,10 @@ def rerun(
         loaded = load_flow(resolve_flow(flow or source.flow_name))
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))
-    provider = model_provider(ctx)
-    prices = _prices()
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
-    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
+    with open_engine(store, model_provider(ctx)) as engine:
         try:
-            run = Engine(store, provider, saver, observer=progress, prices=prices).rerun(
-                source.id, loaded, from_node
-            )
+            run = engine.rerun(source.id, loaded, from_node)
         except (RunNotResumableError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
@@ -164,6 +157,13 @@ def show_node(
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
         typer.echo(_format_message(message))
+
+
+@contextmanager
+def open_engine(store: LocalRunStore, provider: ModelProvider) -> Iterator[Engine]:
+    prices = _prices()
+    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
+        yield Engine(store, provider, saver, observer=progress, prices=prices)
 
 
 def _prices() -> dict[str, Price]:

@@ -59,13 +59,17 @@ def write_flow(directory: Path, model: str = "codex:scripted") -> Path:
     return path
 
 
-def create_project(store: LocalRunStore, root: Path, name: str = "demo") -> Project:
-    source = root / "source"
+def write_source(source: Path) -> Path:
     (source / "api_views").mkdir(parents=True)
     (source / "README.md").write_text("demo\n", encoding="utf-8")
     (source / "api_views" / "users.py").write_text(
         "@token_required\ndef users(): ...\ndef books(): ...\n", encoding="utf-8"
     )
+    return source
+
+
+def create_project(store: LocalRunStore, root: Path, name: str = "demo") -> Project:
+    source = write_source(root / "source")
     project = Project(
         name=name,
         source=str(source),

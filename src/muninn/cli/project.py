@@ -17,6 +17,42 @@ from muninn.core.models import Project, validate_identifier
 project_app = typer.Typer(name="project", help="Manage projects.", no_args_is_help=True)
 
 
+class ProjectCreateError(Exception):
+    pass
+
+
+def create_project(name: str, source: Path) -> Project:
+    """Copy `source` into a new project; `source` must be a resolved directory."""
+    home = muninn_home()
+    if home.resolve().is_relative_to(source):
+        raise ProjectCreateError(f"MUNINN_HOME {home} is inside the source {source}")
+    store = LocalRunStore(home)
+    try:
+        validate_identifier(name, "project name")
+    except InvalidIdentifierError as error:
+        raise ProjectCreateError(str(error)) from error
+    if any(existing.name == name for existing in store.list_projects()):
+        raise ProjectCreateError(f"project {name!r} already exists")
+    project_dir = store.project_dir(name)
+    try:
+        project_dir.mkdir(parents=True)
+    except FileExistsError as error:
+        raise ProjectCreateError(f"{project_dir} already exists") from error
+    try:
+        snapshot = snapshot_source(source, project_dir / "source")
+    except OSError as error:
+        shutil.rmtree(project_dir, ignore_errors=True)
+        raise ProjectCreateError(f"could not copy {source}: {error}") from error
+    project = Project(
+        name=name, source=str(source), source_snapshot=snapshot, created_at=datetime.now(UTC)
+    )
+    try:
+        store.add_project(project)
+    except ProjectExistsError as error:
+        raise ProjectCreateError(str(error)) from error
+    return project
+
+
 @project_app.command("create")
 def create(
     name: Annotated[str, typer.Argument(help="Project name.")],
@@ -30,38 +66,11 @@ def create(
         ),
     ],
 ) -> None:
-    home = muninn_home()
-    if home.resolve().is_relative_to(source):
-        fail(f"MUNINN_HOME {home} is inside the source {source}")
-    store = LocalRunStore(home)
     try:
-        validate_identifier(name, "project name")
-    except InvalidIdentifierError as error:
+        project = create_project(name, source)
+    except ProjectCreateError as error:
         fail(str(error))
-    if any(existing.name == name for existing in store.list_projects()):
-        fail(f"project {name!r} already exists")
-    project_dir = store.project_dir(name)
-    try:
-        project_dir.mkdir(parents=True)
-    except FileExistsError:
-        fail(f"{project_dir} already exists")
-    try:
-        snapshot = snapshot_source(source, project_dir / "source")
-    except OSError as error:
-        shutil.rmtree(project_dir, ignore_errors=True)
-        fail(f"could not copy {source}: {error}")
-    try:
-        store.add_project(
-            Project(
-                name=name,
-                source=str(source),
-                source_snapshot=snapshot,
-                created_at=datetime.now(UTC),
-            )
-        )
-    except ProjectExistsError as error:
-        fail(str(error))
-    typer.echo(f"Created project {name} ({snapshot})")
+    typer.echo(f"Created project {name} ({project.source_snapshot})")
 
 
 @project_app.command("list")

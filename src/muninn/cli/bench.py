@@ -45,6 +45,15 @@ from benchmarks.scoring.vulnerabilities import (  # noqa: E402
 from benchmarks.scoring.vulnerability_score import score_vulnerabilities  # noqa: E402
 from muninn.adapters.paths import muninn_home  # noqa: E402
 from muninn.adapters.run_store import LocalRunStore  # noqa: E402
+from muninn.cli.bench_scan import (  # noqa: E402
+    HALTS,
+    PASSES,
+    CaseScan,
+    ScanResult,
+    ScanSetup,
+    print_scans,
+    scan_project,
+)
 from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     ScoredVulnerabilities,
     print_vulnerability_history,
@@ -54,8 +63,11 @@ from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     ratio_text,
     seconds_text,
 )
-from muninn.cli.common import cost_text, fail, local_time, total_cost  # noqa: E402
-from muninn.core.errors import RunNotFoundError  # noqa: E402
+from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost  # noqa: E402
+from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
+from muninn.cli.run import INTERRUPTED_EXIT_CODE  # noqa: E402
+from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotFoundError  # noqa: E402
+from muninn.core.flow import load_flow, resolve_flow  # noqa: E402
 from muninn.core.models import Billing  # noqa: E402
 from muninn.core.ports import RunStore  # noqa: E402
 
@@ -189,6 +201,69 @@ def fetch(
     answer_set: SetOption = "dev",
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
+    for case in _chosen_cases(data_root, answer_set, cases):
+        try:
+            fetched = _fetch_case(case)
+        except SourceFetchError as error:
+            fail(str(error))
+        typer.echo(f"{case.id}: {fetched.tree} (content-sha256:{fetched.content_sha256})")
+
+
+@bench_app.command("scan")
+def scan(  # noqa: PLR0913
+    ctx: typer.Context,
+    cases: Annotated[
+        list[str] | None, typer.Argument(help="Case ids. Default: every case.")
+    ] = None,
+    answer_set: SetOption = "dev",
+    flow: Annotated[str, typer.Option(help="Flow file, or the name of a bundled flow.")] = "scan",
+    *,
+    again: Annotated[
+        bool, typer.Option("--again", help="Start a new run even if the case was scanned.")
+    ] = False,
+    data_root: DataRootOption = DEFAULT_DATA_ROOT,
+) -> None:
+    chosen = _chosen_cases(data_root, answer_set, cases)
+    try:
+        loaded = load_flow(resolve_flow(flow))
+    except FlowLoadError as error:
+        fail(str(error))
+    setup = ScanSetup(
+        store=LocalRunStore(muninn_home()), provider=model_provider(ctx), flow=loaded, again=again
+    )
+    scans: list[CaseScan] = []
+    try:
+        for case in chosen:
+            scans.append(_scan_case(setup, case, answer_set))
+            if scans[-1].result in HALTS:
+                break
+    except ModelUnavailableError as error:
+        fail(str(error))
+    print_scans(scans)
+    if any(entry.result is ScanResult.INTERRUPTED for entry in scans):
+        raise typer.Exit(INTERRUPTED_EXIT_CODE)
+    if any(entry.result not in PASSES for entry in scans):
+        raise typer.Exit(1)
+
+
+def _scan_case(setup: ScanSetup, case: Case | VulnerabilityCase, answer_set: str) -> CaseScan:
+    if any(project.name == case.id for project in setup.store.list_projects()):
+        return scan_project(setup, setup.store.get_project(case.id))
+    try:
+        project = create_project(case.id, _fetch_case(case).tree.resolve())
+    except (SourceFetchError, ProjectCreateError) as error:
+        what = "fetch the source" if isinstance(error, SourceFetchError) else "create the project"
+        # Holdout repository URLs, git errors and paths would tell a model which app it is scanning.
+        reason = "" if answer_set == "holdout" else f": {error}"
+        typer.echo(f"case {case.id}: could not {what}{reason}", err=True)
+        return CaseScan(case.id, ScanResult.NOT_FETCHED)
+    typer.echo(f"case {case.id}: created the project", err=True)
+    return scan_project(setup, project)
+
+
+def _chosen_cases(
+    data_root: Path, answer_set: str, cases: list[str] | None
+) -> list[Case | VulnerabilityCase]:
     auth_cases, vulnerability_cases = _cases(data_root, answer_set)
     # A case id that has both kinds of answers is one project, so its pinned auth source is used.
     auth_ids = {case.id for case in auth_cases}
@@ -201,12 +276,7 @@ def fetch(
         if unknown:
             fail(f"no such case in the {answer_set} set: {', '.join(unknown)}")
         chosen = [case for case in chosen if case.id in cases]
-    for case in chosen:
-        try:
-            fetched = _fetch_case(case)
-        except SourceFetchError as error:
-            fail(str(error))
-        typer.echo(f"{case.id}: {fetched.tree} (content-sha256:{fetched.content_sha256})")
+    return chosen
 
 
 def _fetch_case(case: Case | VulnerabilityCase) -> FetchedSource:
