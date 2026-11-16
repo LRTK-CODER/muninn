@@ -115,6 +115,61 @@ def print_vulnerability_totals(scored: list[ScoredVulnerabilities]) -> None:
     Console().print(table)
 
 
+def print_vulnerability_repeats(
+    scored: list[ScoredVulnerabilities], unscored: list[str] | None = None
+) -> None:
+    by_case: dict[str, list[VulnerabilityCounts]] = {}
+    costs: dict[str, list[float | None]] = {}
+    for entry in scored:
+        by_case.setdefault(entry.case.id, []).append(entry.score.counts)
+        costs.setdefault(entry.case.id, []).append(entry.cost_usd)
+    table = _table(
+        "Vulnerabilities over repeated runs, mean (min..max)",
+        "Case",
+        "Runs",
+        "Recall",
+        "Precision",
+        "F3",
+        "Cost per run",
+    )
+    for case_id, parts in by_case.items():
+        cost = _spread(costs[case_id], ".2f")
+        table.add_row(case_id, str(len(parts)), *_spread_row(parts), f"${cost}")
+    passes = [VulnerabilityCounts.total(parts) for parts in zip(*by_case.values(), strict=False)]
+    if unscored:
+        passes = []
+    table.add_section()
+    table.add_row("all, per pass", str(len(passes)), *_spread_row(passes), "")
+    Console().print(table)
+    if unscored:
+        typer.echo(
+            f"No complete pass: no scored run for {', '.join(unscored)}, so there is no set total.",
+            err=True,
+        )
+    if len({len(parts) for parts in by_case.values()}) > 1:
+        typer.echo(
+            f"Cases have different numbers of runs, so the per-pass total uses {len(passes)} "
+            "passes, as many as the case with the fewest runs.",
+            err=True,
+        )
+
+
+def _spread_row(parts: list[VulnerabilityCounts]) -> list[str]:
+    return [
+        _spread([part.recall for part in parts], ".0%"),
+        _spread([part.precision for part in parts], ".0%"),
+        _spread([part.f3 for part in parts], ".2f"),
+    ]
+
+
+def _spread(values: list[float | None], spec: str) -> str:
+    known = [value for value in values if value is not None]
+    if not known:
+        return "-"
+    mean = sum(known) / len(known)
+    return f"{mean:{spec}} ({min(known):{spec}}..{max(known):{spec}})"
+
+
 def _totals_row(label: str, parts: list[VulnerabilityCounts]) -> list[str]:
     counts = VulnerabilityCounts.total(parts)
     return [

@@ -19,6 +19,7 @@ from benchmark_support import (
     record_run,
     result_of,
 )
+from benchmarks.scoring.history import ScoreHistory
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core.results import Finding
@@ -526,3 +527,92 @@ def test_fetch_of_a_vulnerability_case_without_a_repository_says_so(tmp_path: Pa
 
     assert result.exit_code == 1
     assert "case fakeshop has no repository and commit to fetch" in result.output
+
+
+def test_a_label_scores_every_run_with_it_and_shows_mean_and_range(
+    store: LocalRunStore, tmp_path: Path, muninn_home: Path
+) -> None:
+    root = write_cases(tmp_path, {"alpha": (None, [entry("a1")]), "beta": (None, [entry("b1")])})
+    hit = (finding("app.py", 20),)
+    for number, (project, findings) in enumerate(
+        [("alpha", hit), ("beta", hit), ("alpha", ()), ("beta", hit)]
+    ):
+        record_findings_run(
+            store,
+            run_id=f"20261114-15300{number}-aaa{number}",
+            project=project,
+            minute=number,
+            findings=findings,
+            note="v1",
+        )
+    record_findings_run(
+        store, run_id="20261114-153009-ffff", project="alpha", minute=9, findings=(), note="v2"
+    )
+    record_findings_run(store, run_id="20261114-153008-eeee", project="beta", minute=8, findings=())
+
+    result = bench(root, "run", "--label", "v1")
+
+    assert result.exit_code == 0, result.output
+    table = section(result.output, "Vulnerabilities over repeated runs, mean (min..max)")
+    assert row(table, "alpha") == [
+        "alpha",
+        "2",
+        "50% (0%..100%)",
+        "100% (100%..100%)",
+        "0.50 (0.00..1.00)",
+        "$1.00 (1.00..1.00)",
+    ]
+    assert row(table, "beta") == [
+        "beta",
+        "2",
+        "100% (100%..100%)",
+        "100% (100%..100%)",
+        "1.00 (1.00..1.00)",
+        "$1.00 (1.00..1.00)",
+    ]
+    assert row(table, "all, per pass") == [
+        "all, per pass",
+        "2",
+        "75% (50%..100%)",
+        "100% (100%..100%)",
+        "0.76 (0.53..1.00)",
+        "",
+    ]
+    assert "20261114-153009-ffff" not in result.output
+    assert "20261114-153008-eeee" not in result.output
+    assert len(ScoreHistory(muninn_home).list_vulnerability_scores()) == 4
+
+
+def test_a_label_with_no_runs_fails_and_cannot_be_combined_with_run(
+    store: LocalRunStore, data_root: Path
+) -> None:
+    record_findings_run(store, run_id=FIRST, note="v1")
+
+    missing = bench(data_root, "run", "--label", "nope")
+    both = bench(data_root, "run", "--label", "v1", "--run", FIRST)
+
+    assert missing.exit_code == 1
+    assert "no run labeled 'nope' to score in the dev set" in missing.output
+    assert both.exit_code == 1
+    assert "--run and --label cannot be used together" in both.output
+
+
+def test_a_label_with_a_case_left_unscanned_shows_no_set_total(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    root = write_cases(tmp_path, {"alpha": (None, [entry("a1")]), "beta": (None, [entry("b1")])})
+    record_findings_run(
+        store,
+        run_id="20261114-153000-aaa0",
+        project="alpha",
+        minute=0,
+        findings=(finding("app.py", 20),),
+        note="v1",
+    )
+
+    result = bench(root, "run", "--label", "v1")
+
+    assert result.exit_code == 0, result.output
+    table = section(result.output, "Vulnerabilities over repeated runs, mean (min..max)")
+    assert row(table, "all, per pass")[1:5] == ["0", "-", "-", "-"]
+    assert "No complete pass: no scored run for beta" in result.output

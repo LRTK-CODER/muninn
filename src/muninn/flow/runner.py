@@ -95,7 +95,7 @@ class Engine:
     observer: RunObserver = ignore_events
     prices: Mapping[str, Price] = field(kw_only=True)
 
-    def start(self, project: Project, flow: Flow) -> Run:
+    def start(self, project: Project, flow: Flow, note: str | None = None) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
         text = flow.model_dump_json(indent=2)
         run = Run(
@@ -104,6 +104,7 @@ class Engine:
             flow_name=flow.name,
             flow_sha256=sha256(text.encode()).hexdigest(),
             source_snapshot=project.source_snapshot,
+            note=note,
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
@@ -113,7 +114,7 @@ class Engine:
             self._mark_pending(run.id, steps)
             return self._execute(run, steps, {"_results": {}, "_issues": {}}, _config(run.id))
 
-    def rerun(self, source_run_id: str, flow: Flow, from_node: str) -> Run:
+    def rerun(self, source_run_id: str, flow: Flow, from_node: str, note: str | None = None) -> Run:
         source = self.store.get_run(source_run_id)
         ids = [node.id for node in flow.nodes]
         if from_node not in ids:
@@ -131,7 +132,7 @@ class Engine:
             flow_name=flow.name,
             flow_sha256=sha256(text.encode()).hexdigest(),
             source_snapshot=source.source_snapshot,
-            note=f"rerun of {source.id} from {from_node}",
+            note=note or f"rerun of {source.id} from {from_node}",
             status=RunStatus.RUNNING,
             started_at=_now(),
         )

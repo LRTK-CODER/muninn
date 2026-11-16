@@ -37,11 +37,6 @@ class ScanResult(StrEnum):
 
 HALTS = frozenset({ScanResult.STOPPED, ScanResult.INTERRUPTED})
 PASSES = frozenset({ScanResult.SUCCEEDED, ScanResult.SKIPPED})
-AFTER_STATUS = {
-    RunStatus.SUCCEEDED: ScanAction.DONE,
-    RunStatus.STOPPED: ScanAction.RESUME,
-    RunStatus.FAILED: ScanAction.RESUME,
-}
 SKIPS = {ScanAction.DONE: ScanResult.SKIPPED, ScanAction.HELD: ScanResult.BUSY}
 
 
@@ -51,6 +46,7 @@ class ScanSetup:
     provider: ModelProvider
     flow: Flow
     again: bool
+    label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,27 +57,62 @@ class CaseScan:
     action: ScanAction | None = None
 
 
-def choose_action(newest: Run | None, *, held: bool, again: bool) -> ScanAction:
+def choose_action(
+    runs: list[Run], *, held: bool, again: bool, target: int = 1, labeled: bool = False
+) -> ScanAction:
+    newest = runs[-1] if runs else None
     if newest is None or again:
         return ScanAction.START
     if newest.status is RunStatus.RUNNING:
         return ScanAction.HELD if held else ScanAction.RESUME
-    return AFTER_STATUS[newest.status]
+    if labeled and _succeeded(runs) >= target:
+        return ScanAction.DONE
+    if newest.status is RunStatus.SUCCEEDED:
+        return ScanAction.DONE if _succeeded(runs) >= target else ScanAction.START
+    return ScanAction.RESUME
 
 
-def scan_project(setup: ScanSetup, project: Project) -> CaseScan:
+def _succeeded(runs: list[Run]) -> int:
+    return sum(run.status is RunStatus.SUCCEEDED for run in runs)
+
+
+def project_runs(setup: ScanSetup, name: str) -> list[Run]:
+    return [
+        run
+        for run in setup.store.list_runs(name)
+        if run.flow_name == setup.flow.name and (setup.label is None or run.note == setup.label)
+    ]
+
+
+def scan_project(setup: ScanSetup, project: Project, target: int = 1) -> list[CaseScan]:
+    scans: list[CaseScan] = []
+    while True:
+        scans.append(_scan_once(setup, project, target, again=setup.again and not scans))
+        if (
+            scans[-1].result is not ScanResult.SUCCEEDED
+            or _succeeded(project_runs(setup, project.name)) >= target
+        ):
+            return scans
+
+
+def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) -> CaseScan:
     store, provider, flow = setup.store, setup.provider, setup.flow
     name = project.name
-    runs = [run for run in store.list_runs(name) if run.flow_name == flow.name]
+    runs = project_runs(setup, name)
     newest = runs[-1] if runs else None
     held = newest is not None and store.is_run_held(newest)
-    action = choose_action(newest, held=held, again=setup.again)
+    action = choose_action(
+        runs, held=held, again=again, target=target, labeled=setup.label is not None
+    )
     if action in SKIPS:
-        return CaseScan(name, SKIPS[action], newest.id if newest else None, action)
+        shown = newest
+        if action is ScanAction.DONE and setup.label is not None:
+            shown = [run for run in runs if run.status is RunStatus.SUCCEEDED][target - 1]
+        return CaseScan(name, SKIPS[action], shown.id if shown else None, action)
     try:
         if action is ScanAction.START or newest is None:
             with open_engine(store, provider) as engine:
-                run = engine.start(project, flow)
+                run = engine.start(project, flow, setup.label)
         else:
             run = _resume(store, provider, newest.id)
         for waited in range(1, MAX_RESUMES + 1):
@@ -97,7 +128,7 @@ def scan_project(setup: ScanSetup, project: Project) -> CaseScan:
             except KeyboardInterrupt:
                 return CaseScan(name, ScanResult.INTERRUPTED, run.id, action)
             run = store.get_run(run.id)
-            after = choose_action(run, held=store.is_run_held(run), again=False)
+            after = choose_action([run], held=store.is_run_held(run), again=False)
             if after in SKIPS:
                 return CaseScan(
                     name, _result(run) if after is ScanAction.DONE else SKIPS[after], run.id, action
@@ -122,9 +153,19 @@ def _result(run: Run) -> ScanResult:
     return ScanResult.INTERRUPTED if run.stop_reason == INTERRUPTED else ScanResult.STOPPED
 
 
-def print_scans(scans: list[CaseScan]) -> None:
+def succeeded_runs(setup: ScanSetup, case_ids: list[str]) -> dict[str, int]:
+    return {case_id: _succeeded(project_runs(setup, case_id)) for case_id in case_ids}
+
+
+def print_scans(scans: list[CaseScan], done: dict[str, int] | None = None, target: int = 1) -> None:
     table = Table("Case", "Run", "Action", "Result")
     table.columns[1].overflow = "fold"
     for scan in scans:
         table.add_row(scan.case_id, scan.run_id or "-", scan.action or "-", scan.result)
-    Console().print(table)
+    console = Console()
+    console.print(table)
+    if done is not None:
+        totals = Table("Case", "Succeeded runs")
+        for case_id, count in done.items():
+            totals.add_row(case_id, f"{count}/{target}")
+        console.print(totals)

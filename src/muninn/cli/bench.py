@@ -53,11 +53,13 @@ from muninn.cli.bench_scan import (  # noqa: E402
     ScanSetup,
     print_scans,
     scan_project,
+    succeeded_runs,
 )
 from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     ScoredVulnerabilities,
     print_vulnerability_history,
     print_vulnerability_misses,
+    print_vulnerability_repeats,
     print_vulnerability_scores,
     print_vulnerability_totals,
     ratio_text,
@@ -96,12 +98,22 @@ def run_benchmark(
         str | None,
         typer.Option("--run", metavar="RUN", help="Score this run instead of each latest run."),
     ] = None,
+    label: Annotated[
+        str | None,
+        typer.Option(
+            help="Score every run with this label and show the mean and range per case. "
+            "Vulnerabilities only."
+        ),
+    ] = None,
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
     home = muninn_home()
     store = LocalRunStore(home)
     history = ScoreHistory(home)
     auth_cases, vulnerability_cases = _cases(data_root, answer_set)
+    if label is not None:
+        _run_labeled(store, history, answer_set, vulnerability_cases, label, run_id)
+        return
     if run_id is None:
         auth_picked, notes = _latest_runs(store, auth_cases)
         vulnerability_picked, vulnerability_notes = _latest_findings_runs(
@@ -133,6 +145,34 @@ def run_benchmark(
     if answer_set == "dev":
         _print_misses([entry.score for entry in scored])
         print_vulnerability_misses(vulnerability_scored)
+
+
+def _run_labeled(  # noqa: PLR0913
+    store: RunStore,
+    history: ScoreHistory,
+    answer_set: str,
+    cases: list[VulnerabilityCase],
+    label: str,
+    run_id: str | None,
+) -> None:
+    if run_id is not None:
+        fail("--run and --label cannot be used together")
+    picked: list[tuple[VulnerabilityCase, ScorableFindingsRun]] = []
+    for case in cases:
+        runs = [run for run in store.list_runs(case.id) if run.note == label]
+        if not runs:
+            typer.echo(f"Vulnerability case {case.id}: no run labeled {label!r}.", err=True)
+        for run in runs:
+            try:
+                picked.append((case, check_scorable_findings(store, run)))
+            except RunNotScorableError as error:
+                typer.echo(f"Vulnerability case {case.id}: skipped. {error}", err=True)
+    scored = _score_vulnerabilities(store, history, answer_set, picked)
+    if not scored:
+        fail(f"no run labeled {label!r} to score in the {answer_set} set")
+    print_vulnerability_scores(scored)
+    scored_ids = {entry.case.id for entry in scored}
+    print_vulnerability_repeats(scored, [case.id for case in cases if case.id not in scored_ids])
 
 
 def _score_auth(
@@ -221,34 +261,68 @@ def scan(  # noqa: PLR0913
     again: Annotated[
         bool, typer.Option("--again", help="Start a new run even if the case was scanned.")
     ] = False,
+    label: Annotated[
+        str | None,
+        typer.Option(help="Label the runs and count only runs with this label."),
+    ] = None,
+    runs: Annotated[
+        int | None,
+        typer.Option(min=1, help="Succeeded runs wanted per case. Needs --label."),
+    ] = None,
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
+    if runs is not None and label is None:
+        fail("--runs needs --label, so that the runs to count are the ones with that label")
+    if runs is not None and again:
+        fail("--again and --runs cannot be used together; --runs already says how many runs")
     chosen = _chosen_cases(data_root, answer_set, cases)
     try:
         loaded = load_flow(resolve_flow(flow))
     except FlowLoadError as error:
         fail(str(error))
     setup = ScanSetup(
-        store=LocalRunStore(muninn_home()), provider=model_provider(ctx), flow=loaded, again=again
+        store=LocalRunStore(muninn_home()),
+        provider=model_provider(ctx),
+        flow=loaded,
+        again=again,
+        label=label,
     )
-    scans: list[CaseScan] = []
+    target = runs or 1
     try:
-        for case in chosen:
-            scans.append(_scan_case(setup, case, answer_set))
-            if scans[-1].result in HALTS:
-                break
+        scans = _scan_passes(setup, chosen, answer_set, target)
     except ModelUnavailableError as error:
         fail(str(error))
-    print_scans(scans)
+    done = succeeded_runs(setup, [case.id for case in chosen]) if label is not None else None
+    print_scans(scans, done, target)
     if any(entry.result is ScanResult.INTERRUPTED for entry in scans):
         raise typer.Exit(INTERRUPTED_EXIT_CODE)
     if any(entry.result not in PASSES for entry in scans):
         raise typer.Exit(1)
 
 
-def _scan_case(setup: ScanSetup, case: Case | VulnerabilityCase, answer_set: str) -> CaseScan:
+def _scan_passes(
+    setup: ScanSetup, chosen: list[Case | VulnerabilityCase], answer_set: str, target: int
+) -> list[CaseScan]:
+    scans: list[CaseScan] = []
+    blocked: set[str] = set()
+    for number in range(1, target + 1):
+        for case in chosen:
+            if case.id in blocked:
+                continue
+            made = _scan_case(setup, case, answer_set, number)
+            scans.extend(made)
+            if made[-1].result in HALTS:
+                return scans
+            if made[-1].result not in PASSES:
+                blocked.add(case.id)
+    return scans
+
+
+def _scan_case(
+    setup: ScanSetup, case: Case | VulnerabilityCase, answer_set: str, target: int
+) -> list[CaseScan]:
     if any(project.name == case.id for project in setup.store.list_projects()):
-        return scan_project(setup, setup.store.get_project(case.id))
+        return scan_project(setup, setup.store.get_project(case.id), target)
     try:
         project = create_project(case.id, _fetch_case(case).tree.resolve())
     except (SourceFetchError, ProjectCreateError) as error:
@@ -256,9 +330,9 @@ def _scan_case(setup: ScanSetup, case: Case | VulnerabilityCase, answer_set: str
         # Holdout repository URLs, git errors and paths would tell a model which app it is scanning.
         reason = "" if answer_set == "holdout" else f": {error}"
         typer.echo(f"case {case.id}: could not {what}{reason}", err=True)
-        return CaseScan(case.id, ScanResult.NOT_FETCHED)
+        return [CaseScan(case.id, ScanResult.NOT_FETCHED)]
     typer.echo(f"case {case.id}: created the project", err=True)
-    return scan_project(setup, project)
+    return scan_project(setup, project, target)
 
 
 def _chosen_cases(

@@ -543,3 +543,14 @@ def test_issues_left_after_review_show_in_progress_run_show_and_node_show(
     assert "- endpoints[0].evidence[1]: line 99 is past the end of api_views/users.py" in (
         node.output
     )
+
+
+def test_rerun_with_a_label_uses_it_as_the_note_of_the_new_run(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+
+    result = rerun(source, model, "--from", "report", "--flow", str(flow), "--label", "prompt-b")
+
+    assert result.exit_code == 0, result.output
+    assert store.get_run(run_id_in(result)).note == "prompt-b"
