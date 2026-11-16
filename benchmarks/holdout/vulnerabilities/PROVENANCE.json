@@ -1,0 +1,292 @@
+{
+  "files": {
+    "h01.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "546af777a96523391aafaaadd807e9ee255afd7788e664d954f6a5ad591f0b3d",
+      "entries": {
+        "vulnerable": 32,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h02.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "d5c5866b501c319e7e223dc1bcfcc5530d272bf08555fb8a26bdc55ca5ff21bd",
+      "entries": {
+        "vulnerable": 29,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h03.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "997063a512336174ef5c803becb975b27d0181f53dd805d3e59cf5b7fee7f339",
+      "entries": {
+        "vulnerable": 27,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h04.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "407258afffd116115dce8ad5bf11e48c83e0871c1a39d4a1a2aa1154eac958fc",
+      "entries": {
+        "vulnerable": 31,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h05.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "93b8c36f8fbb32ee2ea9bd7cc1eacd054c640f42d22abea2a58d785d8603e730",
+      "entries": {
+        "vulnerable": 33,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h06.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "b0fd501971eb4be3217c0607553b86f42e8ba2bd57c76914bfbeb83f86662f9f",
+      "entries": {
+        "vulnerable": 32,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h07.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "74242188aa138af00cbdff7884074c50ee84473736c3918e03dfbbc2fbcfe477",
+      "entries": {
+        "vulnerable": 33,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h08.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "39c299f86f0d66d852bbb2d59574782b1459db0e821dd6465021e6d0f92be9a6",
+      "entries": {
+        "vulnerable": 34,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h09.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "afadf4eb8c3a8ecb2318706948e0f345d7e7827214aff73da863c79591401b47",
+      "entries": {
+        "vulnerable": 25,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h10.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "8f986eec0694ce1b702bfccb542a762d770a31574e997569b2472a1d3ea5ee0c",
+      "entries": {
+        "vulnerable": 25,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h11.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "92b5cf3b2d5f27313d28cee52a15d550a6137526094b5ff9c760ca0e34128791",
+      "entries": {
+        "vulnerable": 29,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h12.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "abb35c97c03c599a0189060df4443fe28cfdbdafbbeae08c16069b2989eb6eb9",
+      "entries": {
+        "vulnerable": 25,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h13.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "de27c5ce5ba626f2a6fa3f7b3045d91727fb8d8b8b1278e6056995a9fda4a797",
+      "entries": {
+        "vulnerable": 25,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h14.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "a52bc933064de34ba406851d70febf30d4c5c82e41b5a2d18d59689d8a98efa1",
+      "entries": {
+        "vulnerable": 29,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h15.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "ab96f532ef8d93790eef172442dcf933036cbb5022245237a8613aeae625da1d",
+      "entries": {
+        "vulnerable": 26,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h16.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "09be533f56c3bd9f16dad028709947be1a1f81478cfbdd99dfa252b5437cead0",
+      "entries": {
+        "vulnerable": 28,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h17.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "f9a48d5fe84138097a6f730a848dd6a5892347a556a3573ac61158db61aacf18",
+      "entries": {
+        "vulnerable": 34,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h18.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "a8c712c9fb4e503f46b45a7a9d780d94339195ed60b32716264885e2c50cc46b",
+      "entries": {
+        "vulnerable": 37,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h19.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "97b0113f37cc686ab33b632a9e2bed544437a32039cd9f982477ad4a66c32de7",
+      "entries": {
+        "vulnerable": 41,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h20.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "7f831c1209474ea17c2ccf6e774d927060c8258fabbc711e2b6b380d8b9fc287",
+      "entries": {
+        "vulnerable": 39,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h21.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "79796d767b9b28346d7aac7c7ee384d3e9ae92cc3232d619a723615714f8feba",
+      "entries": {
+        "vulnerable": 33,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h22.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "0fbe5d115115a15fc47f6c429af289847d7c837407df288e1285b6238721d323",
+      "entries": {
+        "vulnerable": 29,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h23.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "497be0a4277ce1222586eb05032e1d83f0525ec34c9820ec9614d2ecfeb93e6e",
+      "entries": {
+        "vulnerable": 31,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h24.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "7a13d79c3105771067a8401b20930f3d792621868dfe4a797f192e49e9d4d6a5",
+      "entries": {
+        "vulnerable": 30,
+        "safe": 3,
+        "non_scoring": 0
+      }
+    },
+    "h25.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "69ad7d7a89966b7d2a8e7406ed099e7421b6e39dc6b28868b2c12b4b020d1912",
+      "entries": {
+        "vulnerable": 27,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h26.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "f50702a79b86fa392155a5e28576cc3f0a26d8368ff142821c8b00704898206c",
+      "entries": {
+        "vulnerable": 28,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h27.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "29b80b7126f40898af0145fe372ccfdc435f78b68f7dfe5e67fd1d53f1962587",
+      "entries": {
+        "vulnerable": 33,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h28.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "eb20dd84eb80c32e1afe34f94d7ebb644e861e1c0e66544c73090c15b3ae2a95",
+      "entries": {
+        "vulnerable": 30,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h29.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "00093fa8f3546f58e36856d0abfe160e128837081154474e1b5e3dfb087ca485",
+      "entries": {
+        "vulnerable": 26,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h30.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "a15204d4cf4cba7457286c960bbd5414b965f43f12d3d918298b4483bca096e8",
+      "entries": {
+        "vulnerable": 31,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h31.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "d02f6648c1a6364f628585ec992dd7efd02d1554a08b4164d51de61a4fe7cf38",
+      "entries": {
+        "vulnerable": 27,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "h32.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "f617107c22d11ce01f620f7726376348b8c2667778278360e1ae6348d8f61e97",
+      "entries": {
+        "vulnerable": 28,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    }
+  }
+}
