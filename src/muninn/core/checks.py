@@ -1,4 +1,5 @@
 import functools
+import posixpath
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from muninn.core.results import (
     EndpointAuth,
     Endpoints,
     Evidence,
+    Findings,
     ListedEndpoint,
     NodeResult,
     normalize_path,
@@ -112,6 +114,58 @@ def _check_endpoint_auth(
     return issues
 
 
+def _check_findings(
+    result: Findings, earlier: Mapping[str, JsonObject], lines: SourceLines
+) -> list[Issue]:
+    listed = _listed_endpoints(earlier)
+    issues: list[Issue] = []
+    seen: dict[tuple[str, int, int], str] = {}
+    for index, finding in enumerate(result.findings):
+        at = f"findings[{index}]"
+        issues += _line_issues(f"{at}.location", finding.location, lines)
+        issues += _evidence_issues(at, finding.evidence, lines)
+        endpoint = finding.endpoint
+        if (
+            endpoint is not None
+            and listed is not None
+            and _key(endpoint.method, endpoint.path) not in listed
+        ):
+            issues.append(
+                Issue(
+                    f"{at}.endpoint",
+                    f"{endpoint.method} {endpoint.path} is not in the endpoint lists of the "
+                    "earlier results; use a method and path from those lists, or null if the "
+                    "flaw is not tied to one endpoint",
+                )
+            )
+        spot = (posixpath.normpath(finding.location.file), finding.location.line, finding.cwe)
+        if spot in seen:
+            issues.append(
+                Issue(
+                    at,
+                    f"CWE-{finding.cwe} at {finding.location.file}:{finding.location.line} "
+                    f"repeats {seen[spot]}; report each flaw once",
+                )
+            )
+        else:
+            seen[spot] = at
+    return issues
+
+
+def _listed_endpoints(earlier: Mapping[str, JsonObject]) -> set[tuple[str, str]] | None:
+    """Every endpoint the earlier results list, or None when no earlier result lists any."""
+    lists = [
+        [(e.method, e.path) for e in Endpoints.from_json(saved).endpoints]
+        if saved.get("schema") == Endpoints.schema_id()
+        else [(e.method, e.path) for e in EndpointAuth.from_json(saved).endpoints]
+        for saved in earlier.values()
+        if saved.get("schema") in (Endpoints.schema_id(), EndpointAuth.schema_id())
+    ]
+    if not lists:
+        return None
+    return {_key(method, path) for listed in lists for method, path in listed}
+
+
 def _key(method: str, path: str) -> tuple[str, str]:
     return method.strip().upper(), _PLACEHOLDER.sub("{}", normalize_path(path))
 
@@ -162,23 +216,29 @@ def _path_parameter_issues(at: str, endpoint: ListedEndpoint) -> list[Issue]:
 
 
 def _evidence_issues(at: str, evidence: Sequence[Evidence], lines: SourceLines) -> list[Issue]:
-    issues: list[Issue] = []
-    for number, cited in enumerate(evidence):
-        where = f"{at}.evidence[{number}]"
-        count = lines(cited.file)
-        if count is None:
-            issues.append(Issue(where, f"{cited.file!r} is not a text file in the project source"))
-        elif cited.line > count:
-            issues.append(
-                Issue(
-                    where,
-                    f"line {cited.line} is past the end of {cited.file}, which has {count} lines",
-                )
+    return [
+        issue
+        for number, cited in enumerate(evidence)
+        for issue in _line_issues(f"{at}.evidence[{number}]", cited, lines)
+    ]
+
+
+def _line_issues(where: str, cited: Evidence, lines: SourceLines) -> list[Issue]:
+    count = lines(cited.file)
+    if count is None:
+        return [Issue(where, f"{cited.file!r} is not a text file in the project source")]
+    if cited.line > count:
+        return [
+            Issue(
+                where,
+                f"line {cited.line} is past the end of {cited.file}, which has {count} lines",
             )
-    return issues
+        ]
+    return []
 
 
 RESULT_CHECKS: Mapping[str, Check] = {
     Endpoints.schema_id(): _check_endpoints,
     EndpointAuth.schema_id(): _check_endpoint_auth,
+    Findings.schema_id(): _check_findings,
 }

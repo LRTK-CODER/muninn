@@ -214,6 +214,74 @@ def test_run_list_and_show_read_the_run_record(
     assert unknown.exit_code == 1
 
 
+def finding(**changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "title": "SQL injection in order search",
+        "kind": "sql_injection",
+        "cwe": 89,
+        "location": {"file": "shop/orders.py", "line": 41},
+        "endpoint": {"method": "GET", "path": "/orders/search"},
+        "reason": "The q query parameter is joined into the SQL string and run without escaping.",
+        "evidence": [],
+    }
+    return {**entry, **changes}
+
+
+def show_with_findings(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, entries: list[dict[str, Any]]
+) -> str:
+    run_id = run_id_in(start(flow, model))
+    store.write_node_result(run_id, "report", {"schema": "findings/1", "findings": entries})
+    return runner.invoke(app, ["run", "show", run_id]).output
+
+
+def test_run_show_lists_the_findings_of_a_run(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    output = show_with_findings(
+        store,
+        flow,
+        model,
+        [
+            finding(),
+            finding(
+                title="Hard-coded signing key",
+                kind="hardcoded_secret",
+                cwe=798,
+                location={"file": "config.py", "line": 3},
+                endpoint=None,
+                reason="The JWT secret is a string literal.",
+            ),
+        ],
+    )
+
+    assert output.rstrip().endswith(
+        "\n\nFindings: 2\n"
+        "1. SQL injection in order search (CWE-89, sql_injection)\n"
+        "   shop/orders.py:41  GET /orders/search\n"
+        "   The q query parameter is joined into the SQL string and run without escaping.\n"
+        "2. Hard-coded signing key (CWE-798, hardcoded_secret)\n"
+        "   config.py:3\n"
+        "   The JWT secret is a string literal."
+    )
+
+
+def test_run_show_says_when_a_run_found_nothing(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    output = show_with_findings(store, flow, model, [])
+
+    assert output.rstrip().endswith("\n\nFindings: 0")
+
+
+def test_run_show_without_a_findings_result_prints_no_findings_block(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+
+    assert "Findings" not in runner.invoke(app, ["run", "show", run_id]).output
+
+
 def test_node_show_prints_the_result_and_the_conversation(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
