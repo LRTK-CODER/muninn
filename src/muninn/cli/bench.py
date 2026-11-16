@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -51,6 +52,7 @@ from muninn.cli.bench_scan import (  # noqa: E402
     CaseScan,
     ScanResult,
     ScanSetup,
+    base_runs,
     print_scans,
     scan_project,
     succeeded_runs,
@@ -69,7 +71,7 @@ from muninn.cli.common import cost_text, fail, local_time, model_provider, total
 from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
 from muninn.cli.run import INTERRUPTED_EXIT_CODE  # noqa: E402
 from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotFoundError  # noqa: E402
-from muninn.core.flow import load_flow, resolve_flow  # noqa: E402
+from muninn.core.flow import Flow, load_flow, resolve_flow  # noqa: E402
 from muninn.core.models import Billing  # noqa: E402
 from muninn.core.ports import RunStore  # noqa: E402
 
@@ -271,6 +273,7 @@ def scan(  # noqa: PLR0913
     ] = None,
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
+    _require_text("--label", label)
     if runs is not None and label is None:
         fail("--runs needs --label, so that the runs to count are the ones with that label")
     if runs is not None and again:
@@ -289,7 +292,9 @@ def scan(  # noqa: PLR0913
     )
     target = runs or 1
     try:
-        scans = _scan_passes(setup, chosen, answer_set, target)
+        scans = _scan_passes(
+            chosen, target, lambda case, number: _scan_case(setup, case, answer_set, number)
+        )
     except ModelUnavailableError as error:
         fail(str(error))
     done = succeeded_runs(setup, [case.id for case in chosen]) if label is not None else None
@@ -300,8 +305,93 @@ def scan(  # noqa: PLR0913
         raise typer.Exit(1)
 
 
+@bench_app.command("rerun")
+def rerun(  # noqa: PLR0913
+    ctx: typer.Context,
+    cases: Annotated[
+        list[str] | None, typer.Argument(help="Case ids. Default: every case.")
+    ] = None,
+    *,
+    label: Annotated[
+        str, typer.Option(help="Label of the scans to rerun. Only their succeeded runs count.")
+    ],
+    from_node: Annotated[
+        str, typer.Option("--from", metavar="NODE", help="Node to start again from.")
+    ],
+    new_label: Annotated[str, typer.Option("--as", metavar="LABEL", help="Label of the new runs.")],
+    answer_set: SetOption = "dev",
+    flow: Annotated[
+        str, typer.Option(help="Flow file, or the name of a bundled flow, with the changes.")
+    ] = "scan",
+    data_root: DataRootOption = DEFAULT_DATA_ROOT,
+) -> None:
+    _require_text("--label", label)
+    _require_text("--as", new_label)
+    if new_label == label:
+        fail("--as must differ from --label, so that the new runs can be told from the old ones")
+    chosen = _chosen_cases(data_root, answer_set, cases)
+    loaded = _flow_with_node(flow, from_node)
+    setup = ScanSetup(
+        store=LocalRunStore(muninn_home()),
+        provider=model_provider(ctx),
+        flow=loaded,
+        again=False,
+        label=new_label,
+        base=label,
+        rerun_from=from_node,
+    )
+    skipped, runnable = _rerunnable(setup, chosen)
+    wanted = {case.id: len(base_runs(setup, case.id)) for case in runnable}
+
+    def rerun_case(case: Case | VulnerabilityCase, number: int) -> list[CaseScan]:
+        if number > wanted[case.id]:
+            return []
+        return scan_project(setup, setup.store.get_project(case.id), number)
+
+    try:
+        scans = _scan_passes(runnable, max(wanted.values(), default=0), rerun_case)
+    except ModelUnavailableError as error:
+        fail(str(error))
+    print_scans([*skipped, *scans], succeeded_runs(setup, list(wanted)), wanted)
+    if any(entry.result is ScanResult.INTERRUPTED for entry in scans):
+        raise typer.Exit(INTERRUPTED_EXIT_CODE)
+    if any(entry.result not in PASSES for entry in scans):
+        raise typer.Exit(1)
+
+
+def _flow_with_node(flow: str, node: str) -> Flow:
+    try:
+        loaded = load_flow(resolve_flow(flow))
+    except FlowLoadError as error:
+        fail(str(error))
+    ids = [each.id for each in loaded.nodes]
+    if node not in ids:
+        fail(f"flow {loaded.name!r} has no node {node!r}; nodes: {', '.join(ids)}")
+    return loaded
+
+
+def _rerunnable(
+    setup: ScanSetup, chosen: list[Case | VulnerabilityCase]
+) -> tuple[list[CaseScan], list[Case | VulnerabilityCase]]:
+    projects = {project.name for project in setup.store.list_projects()}
+    skipped: list[CaseScan] = []
+    runnable: list[Case | VulnerabilityCase] = []
+    for case in chosen:
+        if case.id not in projects:
+            typer.echo(f"case {case.id}: no project, nothing to rerun", err=True)
+            skipped.append(CaseScan(case.id, ScanResult.NO_PROJECT))
+        elif not base_runs(setup, case.id):
+            typer.echo(f"case {case.id}: no succeeded run labeled {setup.base!r}", err=True)
+            skipped.append(CaseScan(case.id, ScanResult.NO_BASE_RUNS))
+        else:
+            runnable.append(case)
+    return skipped, runnable
+
+
 def _scan_passes(
-    setup: ScanSetup, chosen: list[Case | VulnerabilityCase], answer_set: str, target: int
+    chosen: list[Case | VulnerabilityCase],
+    target: int,
+    scan_case: Callable[[Case | VulnerabilityCase, int], list[CaseScan]],
 ) -> list[CaseScan]:
     scans: list[CaseScan] = []
     blocked: set[str] = set()
@@ -309,7 +399,9 @@ def _scan_passes(
         for case in chosen:
             if case.id in blocked:
                 continue
-            made = _scan_case(setup, case, answer_set, number)
+            made = scan_case(case, number)
+            if not made:
+                continue
             scans.extend(made)
             if made[-1].result in HALTS:
                 return scans
@@ -333,6 +425,11 @@ def _scan_case(
         return [CaseScan(case.id, ScanResult.NOT_FETCHED)]
     typer.echo(f"case {case.id}: created the project", err=True)
     return scan_project(setup, project, target)
+
+
+def _require_text(option: str, value: str | None) -> None:
+    if value is not None and not value.strip():
+        fail(f"{option} must not be empty")
 
 
 def _chosen_cases(

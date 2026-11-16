@@ -1,0 +1,271 @@
+import re
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from fakes import ScriptedChatModel, provider_for
+from muninn.adapters.run_store import LocalRunStore
+from muninn.cli import bench_scan
+from muninn.cli.app import app
+from muninn.core.models import Run, RunStatus
+from muninn.flow.runner import Engine
+
+runner = CliRunner()
+
+
+def bench(model: ScriptedChatModel, command: str, *arguments: str) -> Result:
+    return runner.invoke(
+        app,
+        ["bench", command, *arguments],
+        obj={"model_provider": provider_for(model)},
+        env={"COLUMNS": "200"},
+    )
+
+
+def scan_base(
+    data_root: Path, flow: Path, model: ScriptedChatModel, *cases: str, runs: int = 2
+) -> None:
+    result = bench(
+        model,
+        "scan",
+        *cases,
+        "--label",
+        "base",
+        "--runs",
+        str(runs),
+        "--flow",
+        str(flow),
+        "--data-root",
+        str(data_root),
+    )
+    assert result.exit_code == 0, result.output
+
+
+def rerun(
+    data_root: Path, flow: Path, model: ScriptedChatModel, *arguments: str, node: str = "report"
+) -> Result:
+    return bench(
+        model,
+        "rerun",
+        *arguments,
+        "--label",
+        "base",
+        "--from",
+        node,
+        "--as",
+        "new",
+        "--flow",
+        str(flow),
+        "--data-root",
+        str(data_root),
+    )
+
+
+def change_report_prompt(flow: Path) -> None:
+    (flow.parent / "prompts" / "report.md").write_text("REPORT2", encoding="utf-8")
+
+
+@pytest.fixture
+def sources(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    asked: list[str] = []
+    original = Engine.rerun
+
+    def spy(self: Engine, source_run_id: str, *args: object, **kwargs: object) -> Run:
+        asked.append(source_run_id)
+        return original(self, source_run_id, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Engine, "rerun", spy)
+    return asked
+
+
+def test_every_base_run_gets_a_partner_and_a_second_invocation_does_nothing(
+    store: LocalRunStore,
+    two_cases: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sources: list[str],
+) -> None:
+    scan_base(two_cases, flow, model)
+    base = [run.id for run in store.list_runs()]
+    change_report_prompt(flow)
+    model.calls.clear()
+
+    first = rerun(two_cases, flow, model)
+
+    assert first.exit_code == 0, first.output
+    assert sources == base
+    new = [run for run in store.list_runs() if run.note == "new"]
+    assert [run.project for run in new] == ["fakeshop", "other"] * 2
+    assert [run.status for run in new] == [RunStatus.SUCCEEDED] * 4
+    assert len(re.findall(r"rerun\s+│ succeeded", first.output)) == 4
+    assert re.search(r"fakeshop\s+│ 2/2", first.output)
+    assert re.search(r"other\s+│ 2/2", first.output)
+    calls = len(model.calls)
+
+    second = rerun(two_cases, flow, model)
+
+    assert second.exit_code == 0, second.output
+    assert len(model.calls) == calls
+    assert len(store.list_runs()) == 8
+    assert len(sources) == 4
+    assert len(re.findall(r"already scanned\s+│ skipped", second.output)) == 4
+    assert fetches == ["fakeshop", "other"]
+
+
+def test_the_rerun_uses_the_changed_prompt_and_does_not_call_earlier_nodes(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    change_report_prompt(flow)
+    model.calls.clear()
+
+    result = rerun(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert set(model.calls) == {"REPORT2"}
+    [_, new] = store.list_runs("fakeshop")
+    assert store.read_node_result(new.id, "report") == {
+        "schema": "summary/1",
+        "text": "1 endpoint reviewed",
+    }
+    assert [node.node_id for node in store.list_node_runs(new.id)] == ["list", "auth", "report"]
+
+
+def test_a_failed_partner_is_resumed_before_a_new_rerun_starts(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sources: list[str],
+) -> None:
+    scan_base(data_root, flow, model)
+    first_base, second_base = [run.id for run in store.list_runs()]
+    change_report_prompt(flow)
+    model.failing.add("REPORT2")
+    failed = rerun(data_root, flow, model)
+    [broken] = [run for run in store.list_runs() if run.note == "new"]
+    model.failing.clear()
+
+    resumed = rerun(data_root, flow, model)
+
+    assert failed.exit_code == 1
+    assert broken.status is RunStatus.FAILED
+    assert resumed.exit_code == 0, resumed.output
+    new = [run for run in store.list_runs() if run.note == "new"]
+    assert [run.status for run in new] == [RunStatus.SUCCEEDED] * 2
+    assert new[0].id == broken.id
+    assert sources == [first_base, second_base]
+    assert re.search(rf"{broken.id}\s+│ resumed\s+│ succeeded", resumed.output)
+    assert re.search(r"rerun\s+│ succeeded", resumed.output)
+
+
+def test_a_usage_limit_during_a_rerun_waits_and_resumes_the_same_run(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    change_report_prompt(flow)
+    model.limited.add("REPORT2")
+    slept: list[float] = []
+
+    def lift_limit(seconds: float) -> None:
+        slept.append(seconds)
+        model.limited.clear()
+
+    monkeypatch.setattr(bench_scan, "sleep", lift_limit)
+
+    result = rerun(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert slept == [20 * 60]
+    assert "waiting 20 minutes (1/12)" in result.output
+    new = [run for run in store.list_runs() if run.note == "new"]
+    assert [run.status for run in new] == [RunStatus.SUCCEEDED]
+
+
+def test_a_case_without_a_project_or_base_runs_is_noted_and_skipped(
+    store: LocalRunStore,
+    two_cases: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sources: list[str],
+) -> None:
+    scan_base(two_cases, flow, model, "fakeshop")
+    change_report_prompt(flow)
+
+    missing = rerun(two_cases, flow, model)
+
+    assert missing.exit_code == 0, missing.output
+    assert "case other: no project, nothing to rerun" in missing.output
+    assert re.search(r"other\s+│ -\s+│ -\s+│ no project", missing.output)
+    assert [project.name for project in store.list_projects()] == ["fakeshop"]
+    assert fetches == ["fakeshop"]
+    assert len(sources) == 2
+
+    labeled = bench(
+        model,
+        "scan",
+        "other",
+        "--label",
+        "else",
+        "--flow",
+        str(flow),
+        "--data-root",
+        str(two_cases),
+    )
+    other = rerun(two_cases, flow, model)
+
+    assert labeled.exit_code == 0, labeled.output
+    assert other.exit_code == 0, other.output
+    assert "case other: no succeeded run labeled 'base'" in other.output
+    assert re.search(r"other\s+│ -\s+│ -\s+│ no base runs", other.output)
+    assert [run.project for run in store.list_runs() if run.note == "new"] == ["fakeshop"] * 2
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--from", "nope", "--as", "new", "--label", "base"], "has no node 'nope'"),
+        (["--from", "report", "--as", "base", "--label", "base"], "--as must differ"),
+        (["--from", "report", "--as", "", "--label", "base"], "--as must not be empty"),
+        (["--from", "report", "--as", "new", "--label", " "], "--label must not be empty"),
+    ],
+)
+def test_a_bad_request_is_rejected_before_any_run_starts(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    arguments: list[str],
+    message: str,
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    model.calls.clear()
+
+    result = bench(model, "rerun", *arguments, "--flow", str(flow), "--data-root", str(data_root))
+
+    assert result.exit_code == 1
+    assert message in result.output
+    assert model.calls == []
+    assert len(store.list_runs()) == 1
+
+
+def test_a_missing_label_is_a_usage_error(
+    data_root: Path, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = bench(model, "rerun", "--from", "report", "--as", "new", "--data-root", str(data_root))
+
+    assert result.exit_code == 2

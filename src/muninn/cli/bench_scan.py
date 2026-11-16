@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from time import sleep
@@ -20,6 +21,7 @@ INTERRUPTED = "interrupted"
 
 class ScanAction(StrEnum):
     START = "started"
+    RERUN = "rerun"
     RESUME = "resumed"
     DONE = "already scanned"
     HELD = "running elsewhere"
@@ -33,10 +35,14 @@ class ScanResult(StrEnum):
     STOPPED = "stopped"
     INTERRUPTED = "interrupted"
     NOT_FETCHED = "not fetched"
+    NO_PROJECT = "no project"
+    NO_BASE_RUNS = "no base runs"
 
 
 HALTS = frozenset({ScanResult.STOPPED, ScanResult.INTERRUPTED})
-PASSES = frozenset({ScanResult.SUCCEEDED, ScanResult.SKIPPED})
+PASSES = frozenset(
+    {ScanResult.SUCCEEDED, ScanResult.SKIPPED, ScanResult.NO_PROJECT, ScanResult.NO_BASE_RUNS}
+)
 SKIPS = {ScanAction.DONE: ScanResult.SKIPPED, ScanAction.HELD: ScanResult.BUSY}
 
 
@@ -47,6 +53,8 @@ class ScanSetup:
     flow: Flow
     again: bool
     label: str | None = None
+    base: str | None = None
+    rerun_from: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,12 +117,31 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
         if action is ScanAction.DONE and setup.label is not None:
             shown = [run for run in runs if run.status is RunStatus.SUCCEEDED][target - 1]
         return CaseScan(name, SKIPS[action], shown.id if shown else None, action)
-    try:
+    if action is ScanAction.START and setup.rerun_from is not None:
+        action = ScanAction.RERUN
+    previous = newest.id if newest else None
+
+    def begin() -> Run:
+        if action is ScanAction.RERUN:
+            return _rerun(setup, name, runs, setup.rerun_from or "")
         if action is ScanAction.START or newest is None:
             with open_engine(store, provider) as engine:
-                run = engine.start(project, flow, setup.label)
-        else:
-            run = _resume(store, provider, newest.id)
+                return engine.start(project, flow, setup.label)
+        return _resume(store, provider, newest.id)
+
+    return advance(store, provider, name, action, previous, begin)
+
+
+def advance(  # noqa: PLR0913
+    store: LocalRunStore,
+    provider: ModelProvider,
+    name: str,
+    action: ScanAction,
+    previous: str | None,
+    begin: Callable[[], Run],
+) -> CaseScan:
+    try:
+        run = begin()
         for waited in range(1, MAX_RESUMES + 1):
             if run.status is not RunStatus.STOPPED or run.stop_reason == INTERRUPTED:
                 break
@@ -136,8 +163,22 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
             run = _resume(store, provider, run.id)
     except (RunNotFoundError, RunNotResumableError) as error:
         typer.echo(f"{name}: {error}", err=True)
-        return CaseScan(name, ScanResult.FAILED, newest.id if newest else None, action)
+        return CaseScan(name, ScanResult.FAILED, previous, action)
     return CaseScan(name, _result(run), run.id, action)
+
+
+def base_runs(setup: ScanSetup, name: str) -> list[Run]:
+    return [
+        run
+        for run in setup.store.list_runs(name)
+        if run.note == setup.base and run.status is RunStatus.SUCCEEDED
+    ]
+
+
+def _rerun(setup: ScanSetup, name: str, runs: list[Run], node: str) -> Run:
+    source = base_runs(setup, name)[_succeeded(runs)]
+    with open_engine(setup.store, setup.provider) as engine:
+        return engine.rerun(source.id, setup.flow, node, setup.label)
 
 
 def _resume(store: LocalRunStore, provider: ModelProvider, run_id: str) -> Run:
@@ -157,7 +198,11 @@ def succeeded_runs(setup: ScanSetup, case_ids: list[str]) -> dict[str, int]:
     return {case_id: _succeeded(project_runs(setup, case_id)) for case_id in case_ids}
 
 
-def print_scans(scans: list[CaseScan], done: dict[str, int] | None = None, target: int = 1) -> None:
+def print_scans(
+    scans: list[CaseScan],
+    done: dict[str, int] | None = None,
+    target: int | Mapping[str, int] = 1,
+) -> None:
     table = Table("Case", "Run", "Action", "Result")
     table.columns[1].overflow = "fold"
     for scan in scans:
@@ -167,5 +212,6 @@ def print_scans(scans: list[CaseScan], done: dict[str, int] | None = None, targe
     if done is not None:
         totals = Table("Case", "Succeeded runs")
         for case_id, count in done.items():
-            totals.add_row(case_id, f"{count}/{target}")
+            wanted = target if isinstance(target, int) else target[case_id]
+            totals.add_row(case_id, f"{count}/{wanted}")
         console.print(totals)
