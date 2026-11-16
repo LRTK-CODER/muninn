@@ -130,6 +130,23 @@ def test_the_bundled_auth_flow_loads_with_the_default_registry() -> None:
     assert all(node.prompt.strip() for node in flow.nodes)
 
 
+def test_the_bundled_scan_flow_adds_vulnerabilities_and_shares_the_auth_prompts() -> None:
+    scan = load_flow(resolve_flow("scan"))
+    auth = load_flow(resolve_flow("auth"))
+
+    assert scan.name == "scan"
+    assert [(node.id, node.output) for node in scan.nodes] == [
+        ("endpoints", "endpoints"),
+        ("auth", "endpoint-auth"),
+        ("vulnerabilities", "findings"),
+        ("report", "report"),
+    ]
+    assert all(str(scan.model_for(node)) == "codex:gpt-5.6-luna" for node in scan.nodes)
+    assert scan.nodes[0].prompt == auth.nodes[0].prompt
+    assert scan.nodes[1].prompt == auth.nodes[1].prompt
+    assert all(node.prompt.strip() for node in scan.nodes)
+
+
 def test_every_bundled_flow_loads() -> None:
     for name in bundled_flow_names():
         load_flow(BUNDLED_FLOWS / name / "flow.yaml")

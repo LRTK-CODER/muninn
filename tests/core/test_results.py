@@ -5,7 +5,7 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
-from muninn.core.results import RESULT_SCHEMAS, Endpoints
+from muninn.core.results import RESULT_SCHEMAS, Endpoints, Findings
 
 PLACE = {"file": "app/users.py", "line": 12}
 
@@ -183,3 +183,63 @@ def test_the_strict_function_schema_a_provider_receives_is_inlined_and_closed() 
         "request_body",
     }
     assert "in" in endpoint["properties"]["parameters"]["items"]["properties"]
+
+
+def test_findings_round_trip_and_are_registered() -> None:
+    data: dict[str, Any] = {
+        "schema": "findings/1",
+        "findings": [
+            {
+                "title": "SQL injection in order search",
+                "kind": "sql_injection",
+                "cwe": 89,
+                "location": PLACE,
+                "endpoint": {"method": "GET", "path": "/orders/search"},
+                "reason": "q is joined into the query.",
+                "evidence": [PLACE],
+            },
+            {
+                "title": "Hard-coded key",
+                "kind": "hardcoded_secret",
+                "cwe": 798,
+                "location": PLACE,
+                "endpoint": None,
+                "reason": "The key is in the source.",
+                "evidence": [],
+            },
+        ],
+    }
+
+    assert Findings.from_json(data).to_json() == data
+    assert RESULT_SCHEMAS["findings"] is Findings
+    assert Findings.schema_id() == "findings/1"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("cwe", 0), ("endpoint", {"method": "GET"}), ("severity", "high")],
+)
+def test_bad_findings_are_rejected(field: str, value: Any) -> None:
+    finding: dict[str, Any] = {
+        "title": "t",
+        "kind": "k",
+        "cwe": 89,
+        "location": PLACE,
+        "endpoint": None,
+        "reason": "r",
+        "evidence": [],
+    }
+
+    with pytest.raises(ValidationError):
+        Findings.from_json({"schema": "findings/1", "findings": [{**finding, field: value}]})
+
+
+def test_the_strict_function_schema_of_findings_is_inlined_and_closed() -> None:
+    parameters = convert_to_openai_tool(Findings, strict=True)["function"]["parameters"]
+
+    assert '"$ref"' not in json.dumps(parameters)
+    objects = walk(parameters, {})
+    assert len(objects) >= 4
+    for obj in objects:
+        assert obj["additionalProperties"] is False
+        assert set(obj["required"]) == set(obj["properties"])

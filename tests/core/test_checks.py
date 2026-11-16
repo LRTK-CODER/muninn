@@ -1,10 +1,11 @@
+import posixpath
 from typing import Any
 
 import pytest
 
 from muninn.core.checks import Issue, check_result
 from muninn.core.models import JsonObject
-from muninn.core.results import EndpointAuth, Endpoints, Report
+from muninn.core.results import EndpointAuth, Endpoints, Findings, Report
 
 SOURCE = {"app.py": 20, "spec/openapi.yaml": 300}
 
@@ -53,6 +54,23 @@ def judged(method: str = "GET", path: str = "/users/{user_id}", line: int = 3) -
 
 def auth(*entries: JsonObject) -> EndpointAuth:
     return EndpointAuth.model_validate({"endpoints": list(entries)})
+
+
+def found(title: str = "SQL injection", line: int = 5, cwe: int = 89, **changes: Any) -> JsonObject:
+    finding: JsonObject = {
+        "title": title,
+        "kind": "sql_injection",
+        "cwe": cwe,
+        "location": {"file": "app.py", "line": line},
+        "endpoint": {"method": "GET", "path": "/users/{user_id}"},
+        "reason": "r",
+        "evidence": [{"file": "app.py", "line": 3}],
+    }
+    return {**finding, **changes}
+
+
+def findings(*entries: JsonObject) -> Findings:
+    return Findings.model_validate({"findings": list(entries)})
 
 
 def places(issues: list[Issue]) -> list[str]:
@@ -181,3 +199,85 @@ def test_endpoint_auth_must_keep_every_endpoint_of_the_earlier_list() -> None:
 
 def test_a_schema_without_checks_has_no_issues() -> None:
     assert check_result(Report(text="anything"), {}, lines) == []
+
+
+def test_a_clean_findings_result_has_no_issues() -> None:
+    earlier = {"endpoints": endpoints(listed()).to_json()}
+    result = findings(found(), found("Open admin", 6, 306, endpoint=None, evidence=[]))
+
+    assert check_result(result, earlier, lines) == []
+    assert check_result(findings(), earlier, lines) == []
+
+
+def test_findings_location_and_evidence_must_name_a_source_line() -> None:
+    result = findings(
+        found(
+            line=21,
+            evidence=[{"file": "gone.py", "line": 1}, {"file": "app.py", "line": 20}],
+        ),
+        found(line=7, cwe=79, location={"file": "gone.py", "line": 1}),
+    )
+
+    issues = check_result(result, {}, lines)
+
+    assert places(issues) == [
+        "findings[0].location",
+        "findings[0].evidence[0]",
+        "findings[1].location",
+    ]
+    assert "past the end of app.py" in issues[0].message
+
+
+def test_a_finding_endpoint_must_be_in_an_earlier_endpoint_list() -> None:
+    earlier = {
+        "endpoints": endpoints(listed()).to_json(),
+        "auth": auth(judged("POST", "/login")).to_json(),
+    }
+    result = findings(
+        found(endpoint={"method": "get", "path": "/users/<int:id>"}),
+        found(line=6, endpoint={"method": "POST", "path": "/login"}),
+        found(line=7, endpoint={"method": "DELETE", "path": "/users/{user_id}"}),
+    )
+
+    issues = check_result(result, earlier, lines)
+
+    assert places(issues) == ["findings[2].endpoint"]
+    assert "DELETE /users/{user_id}" in issues[0].message
+
+
+def test_the_endpoint_of_a_finding_is_not_checked_without_an_earlier_list() -> None:
+    earlier = {"list": {"schema": "files/1", "files": []}}
+    result = findings(found(endpoint={"method": "GET", "path": "/anything"}))
+
+    assert check_result(result, earlier, lines) == []
+    assert check_result(result, {}, lines) == []
+
+
+def test_an_empty_earlier_endpoint_list_still_checks_the_endpoint_of_a_finding() -> None:
+    earlier = {"endpoints": endpoints().to_json()}
+    result = findings(found(endpoint={"method": "GET", "path": "/invented"}))
+
+    assert places(check_result(result, earlier, lines)) == ["findings[0].endpoint"]
+
+
+def test_the_same_file_written_two_ways_is_still_a_repeat() -> None:
+    result = findings(found(), found(location={"file": "./app.py", "line": 5}))
+
+    def sandbox_lines(path: str) -> int | None:
+        return lines(posixpath.normpath(path))
+
+    assert places(check_result(result, {}, sandbox_lines)) == ["findings[1]"]
+
+
+def test_the_same_location_and_cwe_twice_is_one_issue_at_the_repeat() -> None:
+    result = findings(
+        found(),
+        found("Again", 5, 89, endpoint=None),
+        found("Other flaw", 5, 79),
+        found("Other line", 6, 89),
+    )
+
+    issues = check_result(result, {}, lines)
+
+    assert places(issues) == ["findings[1]"]
+    assert "findings[0]" in issues[0].message

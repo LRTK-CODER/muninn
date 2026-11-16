@@ -115,6 +115,34 @@ class EndpointAuth(NodeResult):
     endpoints: list[AuthenticatedEndpoint]
 
 
+class EndpointRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str
+    path: str
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    kind: str
+    cwe: int = Field(ge=1)
+    location: Evidence
+    endpoint: EndpointRef | None
+    reason: str
+    evidence: list[Evidence]
+
+
+class Findings(NodeResult):
+    """The security vulnerabilities found in the project, each tied to a line of code."""
+
+    name: ClassVar[str] = "findings"
+    version: ClassVar[int] = 1
+
+    findings: list[Finding]
+
+
 class Report(NodeResult):
     """A short written summary of the earlier results, for a person to read."""
 
@@ -125,5 +153,5 @@ class Report(NodeResult):
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
-    schema.name: schema for schema in (Endpoints, EndpointAuth, Report)
+    schema.name: schema for schema in (Endpoints, EndpointAuth, Findings, Report)
 }
