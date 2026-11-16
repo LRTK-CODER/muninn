@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from fake_codex import (
     REVOKED_PATH,
     FakeCodex,
+    batched_call_reply,
     call_reply,
     error_reply,
     fake_codex,
@@ -90,6 +91,12 @@ def read_file(path: str) -> str:
     return path
 
 
+@tool
+def grep(pattern: str) -> str:
+    """Search the code."""
+    return pattern
+
+
 def test_without_a_login_the_provider_says_how_to_log_in(muninn_home: Path) -> None:
     with pytest.raises(ModelUnavailableError, match="muninn auth login codex"):
         CodexProvider(muninn_home).chat_model(ModelSpec.parse("codex:gpt-fake"))
@@ -147,6 +154,22 @@ def test_a_tool_call_round_trips(provider: CodexProvider, server: FakeCodex) -> 
     assert answered.text == "done"
     types = [item.get("type") for item in server.payloads()[-1]["input"]]
     assert types == ["message", "function_call", "function_call_output"]
+
+
+def test_calls_batched_in_one_reply_keep_their_arguments(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(
+        batched_call_reply([("read_file", {"path": "app.py"}), ("grep", {"pattern": "login"})])
+    )
+    chat = model_for(provider).bind_tools([read_file, grep])
+
+    asked = chat.invoke([SystemMessage("audit"), HumanMessage("look around")])
+
+    assert [(call["name"], call["args"]) for call in asked.tool_calls] == [
+        ("read_file", {"path": "app.py"}),
+        ("grep", {"pattern": "login"}),
+    ]
 
 
 def test_structured_output_works_through_function_calling(
