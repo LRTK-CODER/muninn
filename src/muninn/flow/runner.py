@@ -79,6 +79,14 @@ class Step:
 
 
 @dataclass(frozen=True, slots=True)
+class _Kept:
+    row: NodeRun
+    result: JsonObject
+    issues: list[JsonObject]
+    messages: list[JsonObject]
+
+
+@dataclass(frozen=True, slots=True)
 class Engine:
     store: RunStore
     provider: ModelProvider
@@ -104,6 +112,89 @@ class Engine:
             self.store.write_flow(run.id, text)
             self._mark_pending(run.id, steps)
             return self._execute(run, steps, {"_results": {}, "_issues": {}}, _config(run.id))
+
+    def rerun(self, source_run_id: str, flow: Flow, from_node: str) -> Run:
+        source = self.store.get_run(source_run_id)
+        ids = [node.id for node in flow.nodes]
+        if from_node not in ids:
+            raise RunNotResumableError(
+                f"flow {flow.name!r} has no node {from_node!r}; nodes: {', '.join(ids)}"
+            )
+        index = ids.index(from_node)
+        steps = self._steps(source.project, flow, resolve_from=index)
+        with self.store.hold_run(source):
+            earlier = self._reusable(source, flow, index)
+        text = flow.model_dump_json(indent=2)
+        run = Run(
+            id=new_run_id(_now()),
+            project=source.project,
+            flow_name=flow.name,
+            flow_sha256=sha256(text.encode()).hexdigest(),
+            source_snapshot=source.source_snapshot,
+            note=f"rerun of {source.id} from {from_node}",
+            status=RunStatus.RUNNING,
+            started_at=_now(),
+        )
+        config = _config(run.id)
+        with self.store.hold_run(run):
+            self.store.save_run(run)
+            self.store.write_flow(run.id, text)
+            for kept in earlier:
+                self._copy_node(run.id, kept)
+            self._mark_pending(run.id, steps[index:])
+            if not earlier:
+                return self._execute(run, steps, {"_results": {}, "_issues": {}}, config)
+            graph = self._graph(run.id, steps)
+            config = graph.update_state(config, {"_results": {}, "_issues": {}}, as_node=START)
+            for kept in earlier:
+                node_id = kept.row.node_id
+                config = graph.update_state(
+                    config,
+                    {"_results": {node_id: kept.result}, "_issues": {node_id: kept.issues}},
+                    as_node=node_id,
+                )
+            return self._execute(run, steps, None, config)
+
+    def _reusable(self, source: Run, flow: Flow, index: int) -> list[_Kept]:
+        saved = Flow.model_validate_json(self.store.read_flow(source.id)).nodes
+        rows = {row.node_id: row for row in self.store.list_node_runs(source.id)}
+        kept: list[_Kept] = []
+        for position, node in enumerate(flow.nodes[:index]):
+            was = saved[position].id if position < len(saved) else None
+            if was != node.id:
+                raise RunNotResumableError(
+                    f"run {source.id} cannot be rerun with this flow: node {position} is "
+                    f"{node.id!r} here but {was!r} in the run"
+                )
+            result = self.store.read_node_result(source.id, node.id)
+            if result is None or node.id not in rows:
+                raise RunNotResumableError(
+                    f"run {source.id} has no saved result for node {node.id!r}"
+                )
+            try:
+                self._schema(node).from_json(result)
+            except ValueError as error:
+                raise RunNotResumableError(
+                    f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
+                ) from error
+            kept.append(
+                _Kept(
+                    rows[node.id],
+                    result,
+                    self.store.read_node_issues(source.id, node.id),
+                    self.store.read_messages(source.id, node.id),
+                )
+            )
+        return kept
+
+    def _copy_node(self, run_id: str, kept: _Kept) -> None:
+        node_id = kept.row.node_id
+        self.store.save_node_run(replace(kept.row, run_id=run_id))
+        self.store.write_node_result(run_id, node_id, kept.result)
+        if kept.issues:
+            self.store.write_node_issues(run_id, node_id, kept.issues)
+        for message in kept.messages:
+            self.store.append_message(run_id, node_id, message)
 
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
