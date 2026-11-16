@@ -70,6 +70,40 @@ def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RU
     _finish(store, run)
 
 
+@run_app.command("rerun")
+def rerun(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(metavar="RUN")],
+    from_node: Annotated[
+        str, typer.Option("--from", metavar="NODE", help="Node to start again from.")
+    ],
+    flow: Annotated[
+        str | None,
+        typer.Option(
+            help="Flow file, or the name of a bundled flow. Defaults to the bundled flow "
+            "with the name the run used."
+        ),
+    ] = None,
+) -> None:
+    store = LocalRunStore(muninn_home())
+    try:
+        source = store.get_run(run_id)
+        loaded = load_flow(resolve_flow(flow or source.flow_name))
+    except (RunNotFoundError, FlowLoadError) as error:
+        fail(str(error))
+    provider = model_provider(ctx)
+    prices = _prices()
+    typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
+    with open_checkpointer(muninn_home()) as saver, _progress() as progress:
+        try:
+            run = Engine(store, provider, saver, observer=progress, prices=prices).rerun(
+                source.id, loaded, from_node
+            )
+        except (RunNotResumableError, ModelUnavailableError) as error:
+            fail(str(error))
+    _finish(store, run)
+
+
 @run_app.command("list")
 def list_runs(
     project: Annotated[str | None, typer.Argument(help="Only runs of this project.")] = None,

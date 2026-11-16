@@ -195,6 +195,89 @@ def test_resume_refuses_a_finished_run_and_an_unknown_run(
     assert "does not exist" in unknown.output
 
 
+def rerun(run_id: str, model: ScriptedChatModel, *args: str) -> Result:
+    return runner.invoke(
+        app,
+        ["run", "rerun", run_id, *args],
+        obj={"model_provider": provider_for(model)},
+    )
+
+
+def test_rerun_starts_a_new_run_from_one_node_with_the_changed_prompt(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+    model.calls.clear()
+    (flow.parent / "prompts" / "report.md").write_text("REPORT2", encoding="utf-8")
+
+    result = rerun(source, model, "--from", "report", "--flow", str(flow))
+
+    assert result.exit_code == 0, result.output
+    assert f"Rerunning run {source} from node report." in result.output
+    new = run_id_in(result)
+    assert new != source
+    assert set(model.calls) == {"REPORT2"}
+    assert store.get_run(new).note == f"rerun of {source} from report"
+
+
+def test_rerun_without_a_flow_uses_the_bundled_flow_the_run_was_started_with(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = run_id_in(start(flow, model))
+    model.calls.clear()
+    asked: list[str] = []
+
+    def resolve(reference: str) -> Path:
+        asked.append(reference)
+        return flow
+
+    monkeypatch.setattr("muninn.cli.run.resolve_flow", resolve)
+
+    result = rerun(source, model, "--from", "report")
+
+    assert result.exit_code == 0, result.output
+    assert asked == ["demo"]
+
+
+def test_rerun_reports_a_bad_request_before_calling_a_model(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+    model.calls.clear()
+
+    unknown_node = rerun(source, model, "--from", "nope", "--flow", str(flow))
+    unknown_run = rerun("20260101-000000-abcd", model, "--from", "report", "--flow", str(flow))
+    unknown_flow = rerun(source, model, "--from", "report")
+
+    assert unknown_node.exit_code == 1
+    assert "no node 'nope'" in unknown_node.output
+    assert unknown_run.exit_code == 1
+    assert "does not exist" in unknown_run.output
+    assert unknown_flow.exit_code == 1
+    assert "not a flow file or a bundled flow" in unknown_flow.output
+    assert model.calls == []
+    assert [run.id for run in store.list_runs()] == [source]
+
+
+def test_a_failed_rerun_exits_one_and_resume_finishes_it(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+    model.failing.add("AUTH")
+
+    failed = rerun(source, model, "--from", "auth", "--flow", str(flow))
+    new = run_id_in(failed)
+
+    assert failed.exit_code == 1
+    assert f"Resume with: muninn run resume {new}" in failed.output
+    model.failing.clear()
+    resumed = runner.invoke(
+        app, ["run", "resume", new], obj={"model_provider": provider_for(model)}
+    )
+    assert resumed.exit_code == 0, resumed.output
+    assert store.get_run(new).status is RunStatus.SUCCEEDED
+
+
 def test_run_list_and_show_read_the_run_record(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:

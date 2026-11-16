@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
@@ -11,9 +12,14 @@ from demo import SCHEMAS, Files, Summary, create_project, demo_model, write_flow
 from fakes import FakeProvider, ScriptedChatModel, provider_for, text, tool_call
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotResumableError
+from muninn.core.errors import (
+    FlowLoadError,
+    ModelUnavailableError,
+    RunInProgressError,
+    RunNotResumableError,
+)
 from muninn.core.flow import load_flow
-from muninn.core.models import Billing, NodeStatus, Project, RunStatus
+from muninn.core.models import Billing, NodeStatus, Project, Run, RunStatus
 from muninn.core.results import NodeResult
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
@@ -494,3 +500,224 @@ def test_a_node_stopped_by_a_usage_limit_still_reports_the_usage(env: Env) -> No
     failure = events[-1]
     assert isinstance(failure, NodeFinished)
     assert failure.usage == (window,)
+
+
+def change_prompt(env: Env, name: str, prompt: str) -> None:
+    (env.flow_path.parent / "prompts" / f"{name}.md").write_text(prompt, encoding="utf-8")
+
+
+def rerun(env: Env, source: str, from_node: str) -> Run:
+    return env.engine.rerun(source, load_flow(env.flow_path, SCHEMAS), from_node)
+
+
+def test_a_rerun_reuses_earlier_results_and_runs_the_node_on_with_the_new_prompt(
+    env: Env,
+) -> None:
+    source = start(env)
+    env.model.calls.clear()
+    change_prompt(env, "report", "REPORT2")
+
+    run = rerun(env, source, "report")
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.id != source
+    assert set(env.model.calls) == {"REPORT2"}
+    assert run.note == f"rerun of {source} from report"
+    assert (run.project, run.source_snapshot) == (
+        env.store.get_run(source).project,
+        env.store.get_run(source).source_snapshot,
+    )
+    assert run.flow_sha256 != env.store.get_run(source).flow_sha256
+    assert [n["prompt"] for n in json.loads(env.store.read_flow(run.id))["nodes"]] == [
+        "LIST",
+        "AUTH",
+        "REPORT2",
+    ]
+    assert env.store.read_messages(run.id, "report")[0]["content"] == "REPORT2"
+    assert node_statuses(env, run.id) == dict.fromkeys(
+        ("list", "auth", "report"), NodeStatus.SUCCEEDED
+    )
+
+
+def test_a_rerun_from_the_middle_runs_that_node_and_every_later_one(env: Env) -> None:
+    source = start(env)
+    env.model.calls.clear()
+    change_prompt(env, "report", "REPORT2")
+
+    run = rerun(env, source, "auth")
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"AUTH", "REPORT2"}
+    report = env.store.read_node_result(run.id, "report")
+    assert report == {"schema": "summary/1", "text": "1 endpoint reviewed"}
+
+
+def test_a_rerun_from_the_first_node_runs_everything(env: Env) -> None:
+    source = start(env)
+    env.model.calls.clear()
+
+    run = rerun(env, source, "list")
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"LIST", "AUTH", "REPORT"}
+    assert env.store.read_node_result(run.id, "report") is not None
+
+
+def test_a_rerun_copies_the_earlier_nodes_and_leaves_the_source_run_alone(env: Env) -> None:
+    source = start(env)
+    issue = {"where": "auth[0]", "message": "line 9 is past the end of the file"}
+    env.store.write_node_issues(source, "auth", [issue])
+    env.model.answer = lambda messages: {"text": "done"}
+    run_before = env.store.get_run(source)
+    flow_before = env.store.read_flow(source)
+    rows_before = env.store.list_node_runs(source)
+    results = {n: env.store.read_node_result(source, n) for n in ("list", "auth", "report")}
+    messages = {n: env.store.read_messages(source, n) for n in ("list", "auth", "report")}
+
+    run = rerun(env, source, "report")
+
+    for node_id in ("list", "auth"):
+        assert env.store.read_node_result(run.id, node_id) == results[node_id]
+        assert env.store.read_messages(run.id, node_id) == messages[node_id]
+    assert env.store.read_node_issues(run.id, "auth") == [issue]
+    assert env.store.read_node_issues(run.id, "list") == []
+    copied = {n.node_id: n for n in env.store.list_node_runs(run.id)}
+    originals = {n.node_id: n for n in rows_before}
+    for node_id in ("list", "auth"):
+        assert copied[node_id] == replace(originals[node_id], run_id=run.id)
+    assert "line 9 is past the end of the file" in json.dumps(
+        env.store.read_messages(run.id, "report")
+    )
+    assert env.store.read_node_result(run.id, "report") == {"schema": "summary/1", "text": "done"}
+    assert env.store.get_run(source) == run_before
+    assert env.store.read_flow(source) == flow_before
+    assert env.store.list_node_runs(source) == rows_before
+    for node_id in ("list", "auth", "report"):
+        assert env.store.read_node_result(source, node_id) == results[node_id]
+        assert env.store.read_messages(source, node_id) == messages[node_id]
+
+
+def test_a_rerun_that_cannot_work_is_refused_before_any_model_call(env: Env) -> None:
+    source = start(env)
+    env.model.calls.clear()
+    renamed = env.flow_path.read_text().replace("id: list", "id: files")
+    env.flow_path.write_text(renamed, encoding="utf-8")
+
+    with pytest.raises(RunNotResumableError, match="no node 'nope'"):
+        rerun(env, source, "nope")
+    with pytest.raises(RunNotResumableError, match=r"node 0 is 'files' here but 'list'"):
+        rerun(env, source, "report")
+    env.flow_path.write_text(renamed.replace("id: files", "id: list"), encoding="utf-8")
+    env.store.reset_node(source, "auth")
+    with pytest.raises(RunNotResumableError, match="no saved result for node 'auth'"):
+        rerun(env, source, "report")
+
+    assert env.model.calls == []
+    assert [r.id for r in env.store.list_runs()] == [source]
+
+
+def test_a_rerun_refuses_a_saved_result_that_no_longer_validates(env: Env) -> None:
+    source = start(env)
+    env.model.calls.clear()
+
+    class FilesWithCount(Files):
+        count: int
+
+    stricter: dict[str, type[NodeResult]] = {**SCHEMAS, "files": FilesWithCount}
+    engine = replace(env.engine, schemas=stricter)
+
+    with pytest.raises(RunNotResumableError, match="saved result of node 'list'"):
+        engine.rerun(source, load_flow(env.flow_path, stricter), "auth")
+
+    assert env.model.calls == []
+
+
+def test_a_rerun_without_a_price_stops_before_any_run_is_recorded(env: Env) -> None:
+    source = start(env)
+    engine = replace(env.engine, prices={})
+
+    with pytest.raises(ModelUnavailableError, match="no price"):
+        engine.rerun(source, load_flow(env.flow_path, SCHEMAS), "auth")
+
+    assert [r.id for r in env.store.list_runs()] == [source]
+
+
+def test_a_run_in_progress_in_another_process_cannot_be_rerun(env: Env) -> None:
+    source = start(env)
+
+    with env.store.hold_run(env.store.get_run(source)), pytest.raises(RunInProgressError):
+        rerun(env, source, "report")
+
+    assert [r.id for r in env.store.list_runs()] == [source]
+
+
+def test_a_rerun_that_stops_midway_resumes_like_any_other_run(env: Env) -> None:
+    source = start(env)
+    env.model.calls.clear()
+    env.model.failing.add("AUTH")
+
+    stopped = rerun(env, source, "auth")
+
+    assert stopped.status is RunStatus.FAILED
+    assert node_statuses(env, stopped.id) == {
+        "list": NodeStatus.SUCCEEDED,
+        "auth": NodeStatus.FAILED,
+        "report": NodeStatus.PENDING,
+    }
+    env.model.failing.clear()
+    env.model.calls.clear()
+
+    resumed = env.engine.resume(stopped.id)
+
+    assert resumed.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"AUTH", "REPORT"}
+    assert env.store.read_node_result(stopped.id, "report") is not None
+
+
+def test_a_rerun_from_the_first_node_that_stops_resumes_like_any_other_run(env: Env) -> None:
+    source = start(env)
+    env.model.failing.add("AUTH")
+    stopped = rerun(env, source, "list")
+    env.model.failing.clear()
+    env.model.calls.clear()
+
+    resumed = env.engine.resume(stopped.id)
+
+    assert resumed.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"AUTH", "REPORT"}
+
+
+def test_a_rerun_can_itself_be_rerun(env: Env) -> None:
+    source = start(env)
+    first = rerun(env, source, "report")
+    env.model.calls.clear()
+    change_prompt(env, "report", "REPORT3")
+
+    second = rerun(env, first.id, "report")
+
+    assert second.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"REPORT3"}
+    assert second.note == f"rerun of {first.id} from report"
+
+
+class FilesV2(Files):
+    version: ClassVar[int] = 2
+
+
+def test_a_rerun_whose_copied_result_goes_stale_resumes_from_that_node(
+    env: Env, muninn_home: Path
+) -> None:
+    source = start(env)
+    env.model.failing.add("REPORT")
+    stopped = rerun(env, source, "report")
+    env.model.failing.clear()
+    env.model.calls.clear()
+    newer: dict[str, type[NodeResult]] = {**SCHEMAS, "files": FilesV2}
+
+    with open_checkpointer(muninn_home) as saver:
+        engine = Engine(env.store, provider_for(env.model), saver, newer, prices=sample_prices())
+        resumed = engine.resume(stopped.id)
+
+    assert resumed.status is RunStatus.SUCCEEDED
+    assert set(env.model.calls) == {"LIST", "AUTH", "REPORT"}
+    assert (env.store.read_node_result(stopped.id, "list") or {})["schema"] == "files/2"
