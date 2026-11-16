@@ -163,6 +163,44 @@ def call_reply(name: str, args: dict[str, Any]) -> Reply:
     )
 
 
+def batched_call_reply(calls: list[tuple[str, dict[str, Any]]]) -> Reply:
+    """Several calls in one reply, as the Codex backend sends them: no argument deltas."""
+    items = [
+        {
+            "id": f"fc_{i}",
+            "type": "function_call",
+            "call_id": f"call_{i}",
+            "name": name,
+            "arguments": json.dumps(args),
+            "status": "completed",
+        }
+        for i, (name, args) in enumerate(calls)
+    ]
+    events: list[dict[str, Any]] = [
+        {"type": "response.created", "response": _response("in_progress", [], usage=False)}
+    ]
+    for i, item in enumerate(items):
+        events += [
+            {
+                "type": "response.output_item.added",
+                "output_index": i,
+                "item": {**item, "arguments": "", "status": "in_progress"},
+            },
+            {
+                "type": "response.function_call_arguments.done",
+                "output_index": i,
+                "item_id": item["id"],
+                "arguments": item["arguments"],
+                "name": item["name"],
+            },
+            {"type": "response.output_item.done", "output_index": i, "item": item},
+        ]
+    events.append(
+        {"type": "response.completed", "response": _response("completed", items, usage=True)}
+    )
+    return _events(events)
+
+
 def error_reply(status: int, error: dict[str, Any]) -> Reply:
     return Reply(status, json.dumps({"error": error}).encode(), "application/json")
 

@@ -5,7 +5,8 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
 
 import httpx
 import openai
@@ -16,6 +17,8 @@ from langchain_openai.chatgpt_oauth import (
     _ChatGPTOAuthRefreshError,
     _FileChatGPTOAuthTokenProvider,
 )
+from openai.types.responses import ResponseFunctionCallArgumentsDeltaEvent
+from pydantic import model_validator
 
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
@@ -42,6 +45,15 @@ class CodexChatModel(_ChatOpenAICodex):
     `_stream` or `_astream`.
     """
 
+    @model_validator(mode="after")
+    def _keep_batched_call_arguments(self) -> Self:
+        # langchain-openai builds tool call arguments only from argument delta events,
+        # and the Codex backend sends none when a reply holds several calls.
+        responses = self.root_client.responses
+        create = responses.create
+        responses.create = lambda **payload: _WithArgumentDeltas(create(**payload))
+        return self
+
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
         try:
             yield from super()._stream(*args, **kwargs)
@@ -54,6 +66,44 @@ class CodexChatModel(_ChatOpenAICodex):
                 yield chunk
         except (openai.APIError, httpx.HTTPError, _ChatGPTOAuthRefreshError) as error:
             raise _translate(error) from error
+
+
+class _WithArgumentDeltas:
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def __enter__(self) -> Self:
+        self._stream.__enter__()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._stream.__exit__(exc_type, exc, traceback)
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def __iter__(self) -> Iterator[Any]:
+        with_deltas: set[str] = set()
+        for event in self._stream:
+            if event.type == "response.function_call_arguments.delta":
+                with_deltas.add(event.item_id)
+            elif (
+                event.type == "response.function_call_arguments.done"
+                and event.item_id not in with_deltas
+            ):
+                yield ResponseFunctionCallArgumentsDeltaEvent(
+                    type="response.function_call_arguments.delta",
+                    item_id=event.item_id,
+                    output_index=event.output_index,
+                    delta=event.arguments,
+                    sequence_number=event.sequence_number,
+                )
+            yield event
 
 
 def _translate(error: Exception) -> Exception:
