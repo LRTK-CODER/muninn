@@ -135,7 +135,7 @@ class Case(_Strict):
         return f"{prefix}:{snapshot.value}"
 
 
-_CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def parse_answers(text: str) -> AnswerFile:
@@ -149,7 +149,7 @@ def parse_answers(text: str) -> AnswerFile:
 
 
 def load_case(path: Path) -> Case:
-    if not _CASE_ID.fullmatch(path.stem):
+    if not CASE_ID.fullmatch(path.stem):
         raise AnswerFormatError(f"{path.name}: the file name is not a usable case id")
     try:
         text = path.read_text(encoding="utf-8")

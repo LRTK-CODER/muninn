@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -6,13 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scoring.answers import AnswerFile, Case
+from benchmarks.scoring.vulnerabilities import VulnerabilityCase, parse_vulnerability_answers
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus
-from muninn.core.results import AuthenticatedEndpoint, EndpointAuth
+from muninn.core.results import AuthenticatedEndpoint, EndpointAuth, Finding, Findings
 
 BENCHMARK_DATA = Path(__file__).resolve().parent / "data" / "benchmark"
 FAKESHOP_ANSWERS = BENCHMARK_DATA / "dev" / "answers" / "fakeshop.json"
 FAKESHOP_SOURCE = BENCHMARK_DATA / "sources" / "fakeshop"
+FAKESHOP_VULNERABILITIES = BENCHMARK_DATA / "dev" / "vulnerabilities" / "fakeshop.json"
 PINNED_HASH = "0a509f08e6b0812a83b50a1c52bd8491d6de3892c0452520eb9ddbca4b352c8a"
 FAKESHOP_SNAPSHOT = f"content-sha256:{PINNED_HASH}"
 GIT = shutil.which("git") or "git"
@@ -70,6 +73,7 @@ def record_run(
     note: str | None = None,
     with_result: bool = True,
     cost: float | None = 0.25,
+    flow_name: str = "simple",
 ) -> str:
     started = T0 + timedelta(minutes=minute)
     if all(existing.name != project for existing in store.list_projects()):
@@ -80,7 +84,7 @@ def record_run(
         Run(
             id=run_id,
             project=project,
-            flow_name="simple",
+            flow_name=flow_name,
             flow_sha256="f" * 64,
             source_snapshot=source_snapshot,
             status=status,
@@ -110,6 +114,107 @@ def record_run(
     if human_message:
         store.append_message(run_id, "list", {"role": "user", "content": "try the admin routes"})
     return run_id
+
+
+def finding(
+    file: str, line: int, cwe: int = 89, kind: str = "sql_injection", title: str = "A finding"
+) -> Finding:
+    return Finding.model_validate(
+        {
+            "title": title,
+            "kind": kind,
+            "cwe": cwe,
+            "location": {"file": file, "line": line},
+            "endpoint": None,
+            "reason": "test",
+            "evidence": [],
+        }
+    )
+
+
+def record_findings_run(
+    store: LocalRunStore,
+    *,
+    run_id: str,
+    findings: tuple[Finding, ...] = (),
+    project: str = "fakeshop",
+    flow_name: str = "scan",
+    minute: int = 0,
+    status: RunStatus = RunStatus.SUCCEEDED,
+    human_message: bool = False,
+    note: str | None = None,
+    with_result: bool = True,
+    cost: float | None = 0.25,
+    source_snapshot: str = FAKESHOP_SNAPSHOT,
+) -> str:
+    record_run(
+        store,
+        run_id=run_id,
+        project=project,
+        minute=minute,
+        status=status,
+        source_snapshot=source_snapshot,
+        note=note,
+        with_result=False,
+        human_message=human_message,
+        cost=cost,
+        flow_name=flow_name,
+    )
+    store.save_node_run(
+        NodeRun(
+            run_id=run_id,
+            node_id="vulnerabilities",
+            position=3,
+            kind="agent",
+            status=NodeStatus.SUCCEEDED,
+            input_tokens=1000,
+            output_tokens=100,
+            billing=Billing.SUBSCRIPTION,
+            cost_usd=cost,
+        )
+    )
+    store.append_message(run_id, "vulnerabilities", {"role": "assistant", "content": "done"})
+    if with_result:
+        store.write_node_result(
+            run_id, "vulnerabilities", Findings(findings=list(findings)).to_json()
+        )
+    return run_id
+
+
+def entry(
+    entry_id: str,
+    file: str = "app.py",
+    start: int | None = 20,
+    end: int | None = None,
+    *,
+    cwes: tuple[str, ...] = ("CWE-89",),
+    vulnerable: bool = True,
+    **extra: Any,
+) -> dict[str, Any]:
+    location = {k: v for k, v in {"start_line": start, "end_line": end}.items() if v is not None}
+    return {
+        "id": entry_id,
+        "is_vulnerable": vulnerable,
+        "vulnerability_class": "sql_injection",
+        "primary_cwe": cwes[0],
+        "acceptable_cwes": list(cwes),
+        "file": file,
+        "location": location,
+        **extra,
+    }
+
+
+def vulnerability_case(
+    *entries: dict[str, Any], case_id: str = "app", model: str | None = None
+) -> VulnerabilityCase:
+    raw = {
+        "repo_id": case_id,
+        "repo_url": None,
+        "commit_sha": None,
+        "authorship_model": model,
+        "findings": list(entries),
+    }
+    return VulnerabilityCase(id=case_id, answers=parse_vulnerability_answers(json.dumps(raw)))
 
 
 def git(directory: Path, *arguments: str) -> str:
