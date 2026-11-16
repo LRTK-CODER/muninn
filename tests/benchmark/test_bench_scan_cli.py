@@ -1,3 +1,4 @@
+import json
 import re
 import shutil
 from pathlib import Path
@@ -261,3 +262,158 @@ def test_a_run_finished_by_another_command_during_the_wait_counts_as_succeeded(
 
     assert result.exit_code == 0, result.output
     assert re.search(r"started\s+│ succeeded", result.output)
+
+
+@pytest.fixture
+def two_cases(tmp_path: Path, data_root: Path) -> Path:
+    root = tmp_path / "two"
+    shutil.copytree(data_root, root)
+    raw = json.loads((root / "dev" / "vulnerabilities" / "fakeshop.json").read_text())
+    raw["repo_id"] = "other"
+    (root / "dev" / "vulnerabilities" / "other.json").write_text(json.dumps(raw))
+    return root
+
+
+def test_a_label_and_a_run_count_converge_to_that_many_succeeded_runs(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    first = scan(data_root, flow, model, "--label", "v1", "--runs", "3")
+    calls = len(model.calls)
+
+    second = scan(data_root, flow, model, "--label", "v1", "--runs", "3")
+
+    runs = store.list_runs("fakeshop")
+    assert first.exit_code == 0, first.output
+    assert [run.status for run in runs] == [RunStatus.SUCCEEDED] * 3
+    assert {run.note for run in runs} == {"v1"}
+    assert re.search(r"fakeshop\s+│ 3/3", first.output)
+    assert second.exit_code == 0, second.output
+    assert len(store.list_runs()) == 3
+    assert len(model.calls) == calls
+    assert len(re.findall(r"already scanned\s+│ skipped", second.output)) == 3
+    for run in runs:
+        assert run.id in second.output
+
+
+def test_a_label_without_a_run_count_makes_one_labeled_run(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model, "--label", "v1")
+    calls = len(model.calls)
+
+    again = scan(data_root, flow, model, "--label", "v1")
+
+    [run] = store.list_runs()
+    assert run.note == "v1"
+    assert again.exit_code == 0, again.output
+    assert len(model.calls) == calls
+    assert re.search(r"fakeshop\s+│ 1/1", again.output)
+
+
+def test_a_labeled_scan_counts_only_runs_with_that_label(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model)
+    scan(data_root, flow, model, "--label", "other")
+
+    result = scan(data_root, flow, model, "--label", "v1")
+
+    assert result.exit_code == 0, result.output
+    assert [run.note for run in store.list_runs()] == [None, "other", "v1"]
+    assert re.search(r"started\s+│ succeeded", result.output)
+
+
+def test_passes_go_round_the_cases_before_any_case_gets_a_second_run(
+    store: LocalRunStore,
+    two_cases: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    result = scan(two_cases, flow, model, "--label", "v1", "--runs", "2")
+
+    assert result.exit_code == 0, result.output
+    assert [run.project for run in store.list_runs()] == ["fakeshop", "other"] * 2
+    assert fetches == ["fakeshop", "other"]
+    assert re.search(r"fakeshop\s+│ 2/2", result.output)
+    assert re.search(r"other\s+│ 2/2", result.output)
+
+
+def test_a_failed_labeled_run_is_resumed_before_new_runs_start(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    model.failing.add("AUTH")
+    failed = scan(data_root, flow, model, "--label", "v1", "--runs", "2")
+    [broken] = store.list_runs()
+    model.failing.clear()
+
+    resumed = scan(data_root, flow, model, "--label", "v1", "--runs", "2")
+
+    assert failed.exit_code == 1
+    assert broken.status is RunStatus.FAILED
+    assert resumed.exit_code == 0, resumed.output
+    runs = store.list_runs()
+    assert [run.status for run in runs] == [RunStatus.SUCCEEDED] * 2
+    assert runs[0].id == broken.id
+    assert re.search(rf"{broken.id}\s+│ resumed\s+│ succeeded", resumed.output)
+    assert re.search(r"started\s+│ succeeded", resumed.output)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--label", "v1", "--runs", "2", "--again"], "--again and --runs cannot be used together"),
+        (["--runs", "2"], "--runs needs --label"),
+    ],
+)
+def test_a_run_count_that_conflicts_is_rejected_before_anything_starts(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    arguments: list[str],
+    message: str,
+) -> None:
+    result = scan(data_root, flow, model, *arguments)
+
+    assert result.exit_code == 1
+    assert message in result.output
+    assert fetches == []
+    assert store.list_projects() == []
+
+
+def test_a_label_with_enough_runs_does_not_resume_its_failed_run(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model, "--label", "v1", "--runs", "2")
+    model.failing.add("AUTH")
+    scan(data_root, flow, model, "--label", "v1", "--runs", "3")
+    model.failing.clear()
+    calls = len(model.calls)
+
+    result = scan(data_root, flow, model, "--label", "v1", "--runs", "2")
+
+    assert result.exit_code == 0, result.output
+    assert len(model.calls) == calls
+    assert store.list_runs()[-1].status is RunStatus.FAILED

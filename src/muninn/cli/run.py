@@ -81,6 +81,9 @@ def rerun(
             "with the name the run used."
         ),
     ] = None,
+    label: Annotated[
+        str | None, typer.Option(help="Note for the new run, instead of the default one.")
+    ] = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -91,7 +94,7 @@ def rerun(
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
     with open_engine(store, model_provider(ctx)) as engine:
         try:
-            run = engine.rerun(source.id, loaded, from_node)
+            run = engine.rerun(source.id, loaded, from_node, label)
         except (RunNotResumableError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
