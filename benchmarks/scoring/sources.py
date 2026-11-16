@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from benchmarks.scoring.answers import Case
+from benchmarks.scoring.vulnerabilities import VulnerabilityCase
 from muninn.adapters.source_snapshot import GIT_DIR_NAME, tree_sha256
 
 
@@ -24,6 +25,14 @@ def sources_dir(home: Path) -> Path:
     return home / "benchmarks" / "sources"
 
 
+@dataclass(frozen=True, slots=True)
+class _Pin:
+    label: str
+    repository: str | None
+    commit: str | None
+    path: str
+
+
 def fetch_source(case: Case, home: Path) -> FetchedSource:
     """Clone the case's source at its pinned commit and keep it under its content hash.
 
@@ -35,27 +44,42 @@ def fetch_source(case: Case, home: Path) -> FetchedSource:
     if kept is not None:
         return kept
     origin = case.answers.origin
-    if origin.repository is None or origin.commit is None:
-        raise SourceFetchError(f"case {case.id} has no repository and commit to fetch")
-    relative = PurePosixPath(origin.path)
+    pin = _Pin(f"case {case.id}", origin.repository, origin.commit, origin.path)
+    return _fetch(pin, home, lambda computed: _verify(case, computed))
+
+
+def fetch_vulnerability_source(case: VulnerabilityCase, home: Path) -> FetchedSource:
+    """Clone the repository at the commit its answers pin, and keep it under its content hash.
+
+    The answers pin a commit and no content hash, so the computed hash is only returned.
+    """
+    answers = case.answers
+    pin = _Pin(f"case {case.id}", answers.repo_url, answers.commit_sha, "")
+    return _fetch(pin, home, lambda computed: None)
+
+
+def _fetch(pin: _Pin, home: Path, verify: Callable[[str], None]) -> FetchedSource:
+    if pin.repository is None or pin.commit is None:
+        raise SourceFetchError(f"{pin.label} has no repository and commit to fetch")
+    relative = PurePosixPath(pin.path)
     if relative.is_absolute() or ".." in relative.parts:
-        raise SourceFetchError(f"case {case.id}: origin.path must stay inside the repository")
+        raise SourceFetchError(f"{pin.label}: origin.path must stay inside the repository")
     root = sources_dir(home)
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".fetch-", dir=root))
     try:
         checkout = work / "checkout"
-        _git(work, "clone", "--quiet", "--no-checkout", origin.repository, str(checkout))
-        _git(checkout, "checkout", "--quiet", "--detach", origin.commit)
-        if _git(checkout, "rev-parse", "HEAD") != origin.commit:
-            raise SourceFetchError(f"case {case.id}: checked out a commit other than the pin")
+        _git(work, "clone", "--quiet", "--no-checkout", pin.repository, str(checkout))
+        _git(checkout, "checkout", "--quiet", "--detach", pin.commit)
+        if _git(checkout, "rev-parse", "HEAD") != pin.commit:
+            raise SourceFetchError(f"{pin.label}: checked out a commit other than the pin")
         service = checkout.joinpath(*relative.parts)
         if not service.is_dir() or not service.resolve().is_relative_to(checkout.resolve()):
-            raise SourceFetchError(f"case {case.id}: {origin.path!r} is not a directory there")
+            raise SourceFetchError(f"{pin.label}: {pin.path!r} is not a directory there")
         tree = work / "tree"
         shutil.copytree(service, tree, symlinks=True, ignore=_ignore_top_level_git(service))
         computed = tree_sha256(tree)
-        _verify(case, computed)
+        verify(computed)
         return _install(tree, root / computed, computed)
     finally:
         shutil.rmtree(work, ignore_errors=True)

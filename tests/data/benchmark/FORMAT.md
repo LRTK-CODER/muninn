@@ -1,5 +1,7 @@
 # Authentication answer format, version 1
 
+The format of the vulnerability answers is in `VULNERABILITIES.md`.
+
 This describes the answer files that muninn's benchmark scores against. It is copied from the
 public description in the OML project (`tests/auth_answers.py` and the README next to its answer
 files). Development agents read this file and the fake sample under this folder. They do not read

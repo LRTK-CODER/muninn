@@ -11,32 +11,70 @@ CHECKOUT = Path(__file__).resolve().parents[3]
 if (CHECKOUT / "benchmarks").is_dir() and str(CHECKOUT) not in sys.path:
     sys.path.insert(0, str(CHECKOUT))
 
-from benchmarks.scoring.answers import ANSWER_SETS, AnswerFormatError, Case, load_cases  # noqa: E402
+from benchmarks.scoring.answers import (  # noqa: E402
+    ANSWER_SETS,
+    AnswerFormatError,
+    Case,
+    answers_dir,
+    load_cases,
+)
 from benchmarks.scoring.history import ScoreHistory, ScoreRecord  # noqa: E402
 from benchmarks.scoring.runs import (  # noqa: E402
     RunNotScorableError,
+    ScorableFindingsRun,
     ScorableRun,
     SkippedRun,
     check_scorable,
+    check_scorable_findings,
     human_nodes,
+    latest_scorable_findings_run,
     latest_scorable_run,
 )
 from benchmarks.scoring.score import CaseScore, Counts, Outcome, score_case  # noqa: E402
-from benchmarks.scoring.sources import SourceFetchError, fetch_source  # noqa: E402
+from benchmarks.scoring.sources import (  # noqa: E402
+    FetchedSource,
+    SourceFetchError,
+    fetch_source,
+    fetch_vulnerability_source,
+)
+from benchmarks.scoring.vulnerabilities import (  # noqa: E402
+    VulnerabilityCase,
+    load_vulnerability_cases,
+    vulnerabilities_dir,
+)
+from benchmarks.scoring.vulnerability_score import score_vulnerabilities  # noqa: E402
 from muninn.adapters.paths import muninn_home  # noqa: E402
 from muninn.adapters.run_store import LocalRunStore  # noqa: E402
-from muninn.cli.common import cost_text, fail, format_seconds, local_time  # noqa: E402
+from muninn.cli.bench_vulnerabilities import (  # noqa: E402
+    ScoredVulnerabilities,
+    print_vulnerability_history,
+    print_vulnerability_misses,
+    print_vulnerability_scores,
+    print_vulnerability_totals,
+    ratio_text,
+    seconds_text,
+)
+from muninn.cli.common import cost_text, fail, local_time, total_cost  # noqa: E402
 from muninn.core.errors import RunNotFoundError  # noqa: E402
+from muninn.core.models import Billing  # noqa: E402
 from muninn.core.ports import RunStore  # noqa: E402
 
 bench_app = typer.Typer(name="bench", help="Score runs against the answers.", no_args_is_help=True)
 
 DEFAULT_DATA_ROOT = CHECKOUT / "benchmarks"
 SET_HELP = f"Answer set: {' or '.join(ANSWER_SETS)}."
-DATA_ROOT_HELP = "Folder that holds <set>/answers/*.json."
+DATA_ROOT_HELP = "Folder that holds <set>/answers/*.json and <set>/vulnerabilities/*.json."
 
 SetOption = Annotated[str, typer.Option("--set", help=SET_HELP)]
 DataRootOption = Annotated[Path, typer.Option(help=DATA_ROOT_HELP, file_okay=False)]
+
+
+@dataclass(frozen=True, slots=True)
+class Scored:
+    run_id: str
+    flow_name: str
+    score: CaseScore
+    snapshot_matches: bool
 
 
 @bench_app.command("run")
@@ -51,22 +89,28 @@ def run_benchmark(
     home = muninn_home()
     store = LocalRunStore(home)
     history = ScoreHistory(home)
-    cases = _cases(data_root, answer_set)
+    auth_cases, vulnerability_cases = _cases(data_root, answer_set)
     if run_id is None:
-        picked, notes = _latest_runs(store, cases)
+        auth_picked, notes = _latest_runs(store, auth_cases)
+        vulnerability_picked, vulnerability_notes = _latest_findings_runs(
+            store, vulnerability_cases
+        )
+        notes.extend(vulnerability_notes)
     else:
-        picked, notes = [_requested_run(store, cases, run_id)], []
-    scored: list[Scored] = []
-    for case, found in picked:
-        score = score_case(case, found.result)
-        matches = found.run.source_snapshot == case.snapshot
-        history.save(found.run.id, answer_set, case.id, score.counts, snapshot_matches=matches)
-        scored.append(Scored(found.run.id, score, matches))
+        auth_picked, vulnerability_picked, notes = _requested_run(
+            store, auth_cases, vulnerability_cases, run_id
+        )
+    scored = _score_auth(history, answer_set, auth_picked)
+    vulnerability_scored = _score_vulnerabilities(store, history, answer_set, vulnerability_picked)
     for note in notes:
         typer.echo(note, err=True)
-    if not scored:
+    if not scored and not vulnerability_scored:
         fail(f"no run to score in the {answer_set} set")
-    _print_scores(scored)
+    if scored:
+        _print_scores(scored)
+    if vulnerability_scored:
+        print_vulnerability_scores(vulnerability_scored)
+        print_vulnerability_totals(vulnerability_scored)
     for entry in scored:
         if not entry.snapshot_matches:
             typer.echo(
@@ -76,6 +120,36 @@ def run_benchmark(
             )
     if answer_set == "dev":
         _print_misses([entry.score for entry in scored])
+        print_vulnerability_misses(vulnerability_scored)
+
+
+def _score_auth(
+    history: ScoreHistory, answer_set: str, picked: list[tuple[Case, ScorableRun]]
+) -> list[Scored]:
+    scored: list[Scored] = []
+    for case, found in picked:
+        score = score_case(case, found.result)
+        matches = found.run.source_snapshot == case.snapshot
+        history.save(found.run.id, answer_set, case.id, score.counts, snapshot_matches=matches)
+        scored.append(Scored(found.run.id, found.run.flow_name, score, matches))
+    return scored
+
+
+def _score_vulnerabilities(
+    store: RunStore,
+    history: ScoreHistory,
+    answer_set: str,
+    picked: list[tuple[VulnerabilityCase, ScorableFindingsRun]],
+) -> list[ScoredVulnerabilities]:
+    scored: list[ScoredVulnerabilities] = []
+    for case, found in picked:
+        score = score_vulnerabilities(case, found.result)
+        history.save_vulnerabilities(found.run.id, answer_set, case.id, score.counts)
+        cost, billings = _run_cost(store, found.run.id)
+        scored.append(
+            ScoredVulnerabilities(found.run.id, found.run.flow_name, case, score, cost, billings)
+        )
+    return scored
 
 
 @bench_app.command("report")
@@ -85,13 +159,22 @@ def report(
 ) -> None:
     home = muninn_home()
     store = LocalRunStore(home)
-    records = ScoreHistory(home).list_scores(answer_set, case_id)
-    touched = {record.run_id for record in records if human_nodes(store, record.run_id)}
+    scores = ScoreHistory(home)
+    records = scores.list_scores(answer_set, case_id)
+    vulnerability_records = scores.list_vulnerability_scores(answer_set, case_id)
+    run_ids = {record.run_id for record in records}
+    run_ids |= {record.run_id for record in vulnerability_records}
+    touched = {run_id for run_id in run_ids if human_nodes(store, run_id)}
     shown = [record for record in records if record.run_id not in touched]
-    if not shown:
+    vulnerability_shown = [
+        record for record in vulnerability_records if record.run_id not in touched
+    ]
+    if not shown and not vulnerability_shown:
         typer.echo("No scores.")
-    else:
+    if shown:
         _print_history(shown)
+    if vulnerability_shown:
+        print_vulnerability_history(vulnerability_shown)
     if touched:
         typer.echo(
             f"Left out {len(touched)} run(s) with a human message: {', '.join(sorted(touched))}"
@@ -106,7 +189,13 @@ def fetch(
     answer_set: SetOption = "dev",
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
-    chosen = _cases(data_root, answer_set)
+    auth_cases, vulnerability_cases = _cases(data_root, answer_set)
+    # A case id that has both kinds of answers is one project, so its pinned auth source is used.
+    auth_ids = {case.id for case in auth_cases}
+    chosen: list[Case | VulnerabilityCase] = [
+        *auth_cases,
+        *(case for case in vulnerability_cases if case.id not in auth_ids),
+    ]
     if cases:
         unknown = sorted(set(cases) - {case.id for case in chosen})
         if unknown:
@@ -114,27 +203,30 @@ def fetch(
         chosen = [case for case in chosen if case.id in cases]
     for case in chosen:
         try:
-            fetched = fetch_source(case, muninn_home())
+            fetched = _fetch_case(case)
         except SourceFetchError as error:
             fail(str(error))
         typer.echo(f"{case.id}: {fetched.tree} (content-sha256:{fetched.content_sha256})")
 
 
-@dataclass(frozen=True, slots=True)
-class Scored:
-    run_id: str
-    score: CaseScore
-    snapshot_matches: bool
+def _fetch_case(case: Case | VulnerabilityCase) -> FetchedSource:
+    if isinstance(case, Case):
+        return fetch_source(case, muninn_home())
+    return fetch_vulnerability_source(case, muninn_home())
 
 
-def _cases(data_root: Path, answer_set: str) -> list[Case]:
+def _cases(data_root: Path, answer_set: str) -> tuple[list[Case], list[VulnerabilityCase]]:
     try:
-        cases = load_cases(data_root, answer_set)
+        auth_cases = load_cases(data_root, answer_set)
+        vulnerability_cases = load_vulnerability_cases(data_root, answer_set)
     except AnswerFormatError as error:
         fail(str(error))
-    if not cases:
-        fail(f"no answers in {data_root / answer_set / 'answers'}")
-    return cases
+    if not auth_cases and not vulnerability_cases:
+        fail(
+            f"no answers in {answers_dir(data_root, answer_set)} "
+            f"or {vulnerabilities_dir(data_root, answer_set)}"
+        )
+    return auth_cases, vulnerability_cases
 
 
 def _latest_runs(
@@ -156,26 +248,70 @@ def _skip_note(case: Case, skip: SkippedRun) -> str:
     return f"Case {case.id}: skipped. {skip.reason}"
 
 
-def _requested_run(store: RunStore, cases: list[Case], run_id: str) -> tuple[Case, ScorableRun]:
+def _latest_findings_runs(
+    store: RunStore, cases: list[VulnerabilityCase]
+) -> tuple[list[tuple[VulnerabilityCase, ScorableFindingsRun]], list[str]]:
+    picked: list[tuple[VulnerabilityCase, ScorableFindingsRun]] = []
+    notes: list[str] = []
+    for case in cases:
+        found, skipped = latest_scorable_findings_run(store, case)
+        notes.extend(f"Vulnerability case {case.id}: skipped. {skip.reason}" for skip in skipped)
+        if found is None:
+            notes.append(f"Vulnerability case {case.id}: no run to score (project {case.id!r}).")
+        else:
+            picked.append((case, found))
+    return picked, notes
+
+
+def _requested_run(
+    store: RunStore,
+    auth_cases: list[Case],
+    vulnerability_cases: list[VulnerabilityCase],
+    run_id: str,
+) -> tuple[
+    list[tuple[Case, ScorableRun]],
+    list[tuple[VulnerabilityCase, ScorableFindingsRun]],
+    list[str],
+]:
     try:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
-    matching = [case for case in cases if case.id == run.project]
-    if not matching:
-        known = ", ".join(case.id for case in cases)
+    auth_matching = [case for case in auth_cases if case.id == run.project]
+    vulnerability_matching = [case for case in vulnerability_cases if case.id == run.project]
+    if not auth_matching and not vulnerability_matching:
+        known = ", ".join(
+            sorted({case.id for case in auth_cases} | {case.id for case in vulnerability_cases})
+        )
         fail(f"no case for project {run.project!r} of run {run_id}; cases: {known}")
+    reasons: list[str] = []
+    auth_picked: list[tuple[Case, ScorableRun]] = []
+    vulnerability_picked: list[tuple[VulnerabilityCase, ScorableFindingsRun]] = []
     try:
-        found = check_scorable(store, run)
+        auth_picked = [(case, check_scorable(store, run)) for case in auth_matching]
     except RunNotScorableError as error:
-        fail(str(error))
-    return matching[0], found
+        reasons.append(str(error))
+    try:
+        vulnerability_picked = [
+            (case, check_scorable_findings(store, run)) for case in vulnerability_matching
+        ]
+    except RunNotScorableError as error:
+        reasons.append(str(error))
+    if not auth_picked and not vulnerability_picked:
+        fail("; ".join(dict.fromkeys(reasons)))
+    return auth_picked, vulnerability_picked, list(dict.fromkeys(reasons))
+
+
+def _run_cost(store: RunStore, run_id: str) -> tuple[float | None, frozenset[Billing | None]]:
+    nodes = store.list_node_runs(run_id)
+    return total_cost(node.cost_usd for node in nodes), frozenset(node.billing for node in nodes)
 
 
 def _print_scores(scored: list[Scored]) -> None:
     table = Table(
         "Case",
         "Run",
+        "Flow",
         "Recall",
         "Precision",
         "Unknown",
@@ -184,6 +320,8 @@ def _print_scores(scored: list[Scored]) -> None:
         "Missing",
         "Extra",
         "Source",
+        title="Authentication",
+        title_justify="left",
     )
     table.columns[1].overflow = "fold"
     for entry in scored:
@@ -191,6 +329,7 @@ def _print_scores(scored: list[Scored]) -> None:
         table.add_row(
             entry.score.case_id,
             entry.run_id,
+            entry.flow_name,
             _recall(counts),
             _precision(counts),
             str(counts.unknown),
@@ -220,6 +359,7 @@ def _print_misses(scores: list[CaseScore]) -> None:
 def _print_history(records: list[ScoreRecord]) -> None:
     table = Table(
         "Run",
+        "Flow",
         "Set",
         "Case",
         "Started",
@@ -232,44 +372,38 @@ def _print_history(records: list[ScoreRecord]) -> None:
         "Time",
         "Source",
         "Note",
+        title="Authentication",
+        title_justify="left",
     )
     table.columns[0].overflow = "fold"
     previous: dict[tuple[str, str], float | None] = {}
     for record in records:
+        facts = record.run
         recall = record.counts.recall
         before = previous.get((record.set_name, record.case_id))
         previous[(record.set_name, record.case_id)] = recall
         table.add_row(
             record.run_id,
+            facts.flow_name,
             record.set_name,
             record.case_id,
-            local_time(record.started_at),
+            local_time(facts.started_at),
             _recall(record.counts),
             "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
             _precision(record.counts),
             str(record.counts.unknown),
-            cost_text(record.cost_usd, record.billings),
-            f"{record.input_tokens}/{record.output_tokens}",
-            _seconds(record.seconds),
+            cost_text(facts.cost_usd, facts.billings),
+            f"{facts.input_tokens}/{facts.output_tokens}",
+            seconds_text(facts.seconds),
             "ok" if record.snapshot_matches else "differs",
-            record.note or "",
+            facts.note or "",
         )
     Console().print(table)
 
 
 def _recall(counts: Counts) -> str:
-    return _ratio(counts.public_caught, counts.public_total)
+    return ratio_text(counts.public_caught, counts.public_total)
 
 
 def _precision(counts: Counts) -> str:
-    return _ratio(counts.public_caught, counts.public_caught + counts.false_public)
-
-
-def _ratio(part: int, whole: int) -> str:
-    return "-" if whole == 0 else f"{part}/{whole} ({part / whole:.0%})"
-
-
-def _seconds(value: float | None) -> str:
-    if value is None:
-        return "-"
-    return format_seconds(value)
+    return ratio_text(counts.public_caught, counts.public_caught + counts.false_public)
