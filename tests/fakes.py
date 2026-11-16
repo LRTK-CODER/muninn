@@ -42,6 +42,8 @@ class ScriptedChatModel(BaseChatModel):
     respond: Respond
     answer: Answer
     calls: list[str] = Field(default_factory=list)
+    structured_calls: list[str] = Field(default_factory=list)
+    bound: list[list[str]] = Field(default_factory=list)
     failing: set[str] = Field(default_factory=set)
     limited: set[str] = Field(default_factory=set)
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
@@ -55,6 +57,15 @@ class ScriptedChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=self.respond(messages))])
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        *others, submit = tools
+        assert isinstance(submit, dict)
+        function = submit["function"]
+        assert function["name"] == "submit_result"
+        assert "properties" in function["parameters"]
+        assert function.get("strict") is (
+            True if self.structured_output is StructuredOutput.STRICT_TOOL else None
+        )
+        self.bound.append([tool.name for tool in others])
         return self
 
     def with_structured_output(self, schema: dict[str, Any] | type, **kwargs: Any) -> Any:
@@ -71,6 +82,7 @@ class ScriptedChatModel(BaseChatModel):
 
         def structured(messages: Sequence[BaseMessage]) -> dict[str, Any]:
             self._enter(messages)
+            self.structured_calls.append(messages[0].text)
             args = self.answer(messages)
             usage = {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
             raw = (

@@ -87,6 +87,7 @@ def test_an_agent_reads_files_through_tools_and_answers_in_its_schema(env: Env) 
     assert [m["role"] for m in messages] == [
         "system",
         "muninn",
+        "muninn",
         "assistant",
         "tool",
         "assistant",
@@ -96,10 +97,10 @@ def test_an_agent_reads_files_through_tools_and_answers_in_its_schema(env: Env) 
         "assistant",
     ]
     assert messages[0]["content"] == "LIST"
-    assert messages[2]["tool_calls"] == [{"id": "c1", "name": "list_files", "args": {"path": "."}}]
-    assert messages[3]["content"] == "README.md\napi_views/"
+    assert messages[3]["tool_calls"] == [{"id": "c1", "name": "list_files", "args": {"path": "."}}]
+    assert messages[4]["content"] == "README.md\napi_views/"
     assert (
-        messages[5]["content"]
+        messages[6]["content"]
         == "api_views/users.py (3 lines)\n1: @token_required\n2: def users(): ..."
     )
     assert all("at" in m for m in messages)
@@ -144,7 +145,7 @@ def test_a_priced_model_gives_each_node_the_exact_list_price_of_its_tokens(
     assert nodes["list"].cost_usd == pytest.approx((307 * 4 + 28 * 20) / 1_000_000)
     assert nodes["report"].cost_usd == pytest.approx((107 * 4 + 8 * 20) / 1_000_000)
     assert all(n.billing is Billing.SUBSCRIPTION for n in nodes.values())
-    usage = env.store.read_messages(run_id, "report")[2]["usage"]
+    usage = env.store.read_messages(run_id, "report")[3]["usage"]
     assert usage == {"input_tokens": 100, "output_tokens": 5, "cost_usd": pytest.approx(0.0005)}
 
 

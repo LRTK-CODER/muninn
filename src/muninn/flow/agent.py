@@ -6,6 +6,7 @@ from typing import Any, cast
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
 from muninn.core.checks import Issue, SourceLines, check_result
@@ -20,6 +21,13 @@ MAX_REVIEW_ROUNDS = 2
 
 FINAL_INSTRUCTION = (
     "You are done with tools. Give the final result of this node as the structured answer."
+)
+
+SUBMIT_TOOL = "submit_result"
+SUBMIT_INSTRUCTION = (
+    f"When you have read what you need, call the {SUBMIT_TOOL} tool with the final result of "
+    "this node. Do not write the result as text first. "
+    "Call it alone, not together with other tools."
 )
 
 
@@ -43,6 +51,15 @@ class AgentTask:
 
 
 @dataclass(frozen=True, slots=True)
+class Submission:
+    """A call of the submit tool that ended the tool loop. `args` is None when unreadable."""
+
+    reply: AIMessage
+    args: dict[str, Any] | None
+    error: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class AgentAnswer:
     result: JsonObject
     issues: list[Issue]
@@ -59,24 +76,55 @@ def run_agent(
     transcript.add("muninn", HumanMessage(_context(task.earlier)))
     if any(task.earlier_issues.values()):
         transcript.add("muninn", HumanMessage(_earlier_issues(task.earlier_issues)))
-    _use_tools(chat_model, tools, transcript)
-    transcript.add("muninn", HumanMessage(FINAL_INSTRUCTION))
-    return _answer(task, chat_model, transcript, structured_output)
+    transcript.add("muninn", HumanMessage(SUBMIT_INSTRUCTION))
+    submission = _use_tools(
+        chat_model, tools, _submit_tool(task.schema, structured_output), transcript
+    )
+    if submission is None:
+        transcript.add("muninn", HumanMessage(FINAL_INSTRUCTION))
+    return _answer(task, chat_model, transcript, structured_output, submission)
+
+
+def _submit_tool(schema: type[NodeResult], structured_output: StructuredOutput) -> dict[str, Any]:
+    strict = True if structured_output is StructuredOutput.STRICT_TOOL else None
+    tool = convert_to_openai_tool(schema, strict=strict)
+    function = tool["function"]
+    description = f"Submit the final result of this node. {function.get('description', '')}"
+    return {**tool, "function": {**function, "name": SUBMIT_TOOL, "description": description}}
 
 
 def _use_tools(
-    chat_model: BaseChatModel, tools: Sequence[BaseTool], transcript: Transcript
-) -> None:
+    chat_model: BaseChatModel,
+    tools: Sequence[BaseTool],
+    submit_tool: dict[str, Any],
+    transcript: Transcript,
+) -> Submission | None:
     by_name = {tool.name: tool for tool in tools}
-    caller = chat_model.bind_tools(list(tools)) if tools else chat_model
+    caller = chat_model.bind_tools([*tools, submit_tool])
     for _ in range(MAX_MODEL_CALLS):
         reply = caller.invoke(transcript.messages)
         if not isinstance(reply, AIMessage):
             raise AgentError(f"model returned {type(reply).__name__}, expected an AI message")
         transcript.add("assistant", reply)
-        if not reply.tool_calls:
-            return
-        for call in reply.tool_calls:
+        calls = reply.tool_calls
+        if not calls:
+            for invalid in reply.invalid_tool_calls:
+                if invalid["name"] == SUBMIT_TOOL:
+                    return Submission(reply, None, invalid["error"] or "unreadable arguments")
+            return None
+        if len(calls) == 1 and calls[0]["name"] == SUBMIT_TOOL:
+            return Submission(reply, calls[0]["args"])
+        for call in calls:
+            if call["name"] == SUBMIT_TOOL:
+                transcript.add(
+                    "muninn",
+                    ToolMessage(
+                        content=f"error: call {SUBMIT_TOOL} alone, after the other tools returned",
+                        tool_call_id=call["id"],
+                        name=call["name"],
+                    ),
+                )
+                continue
             transcript.add(
                 "tool",
                 ToolMessage(
@@ -93,6 +141,7 @@ def _answer(
     chat_model: BaseChatModel,
     transcript: Transcript,
     structured_output: StructuredOutput,
+    submission: Submission | None,
 ) -> AgentAnswer:
     schema = task.schema
     ask = chat_model.with_structured_output(
@@ -101,9 +150,13 @@ def _answer(
     best: tuple[NodeResult, list[Issue]] | None = None
     mismatch = ""
     for round_number in range(MAX_REVIEW_ROUNDS + 1):
-        answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
-        raw = answer["raw"]
-        transcript.add("assistant", raw)
+        if submission is None:
+            answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
+            raw = answer["raw"]
+            transcript.add("assistant", raw)
+        else:
+            answer = _parse_submission(schema, submission)
+            raw, submission = submission.reply, None
         parsed = answer.get("parsed")
         if isinstance(parsed, schema):
             issues = check_result(parsed, task.earlier, task.source_lines)
@@ -120,6 +173,15 @@ def _answer(
     if best is None:
         raise AgentError(mismatch)
     return AgentAnswer(best[0].to_json(), best[1])
+
+
+def _parse_submission(schema: type[NodeResult], submission: Submission) -> dict[str, Any]:
+    if submission.args is None:
+        return {"parsed": None, "parsing_error": submission.error}
+    try:
+        return {"parsed": schema.model_validate(submission.args), "parsing_error": None}
+    except ValidationError as error:
+        return {"parsed": None, "parsing_error": error}
 
 
 def _review(issues: Sequence[Issue]) -> str:
