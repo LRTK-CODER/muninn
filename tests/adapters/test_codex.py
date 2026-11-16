@@ -172,6 +172,19 @@ def test_calls_batched_in_one_reply_keep_their_arguments(
     ]
 
 
+def test_a_single_call_keeps_its_arguments_exactly_once(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(call_reply("read_file", {"path": "app.py"}))
+    chat = model_for(provider).bind_tools([read_file])
+
+    asked = chat.invoke([SystemMessage("audit"), HumanMessage("look at app.py")])
+
+    assert [(call["name"], call["args"]) for call in asked.tool_calls] == [
+        ("read_file", {"path": "app.py"})
+    ]
+
+
 def test_structured_output_works_through_function_calling(
     provider: CodexProvider, server: FakeCodex
 ) -> None:
