@@ -69,8 +69,6 @@ class CodexChatModel(_ChatOpenAICodex):
 
 
 class _WithArgumentDeltas:
-    """A Responses event stream that gives every function call its arguments as a delta."""
-
     def __init__(self, stream: Any) -> None:
         self._stream = stream
 
