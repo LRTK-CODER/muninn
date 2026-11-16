@@ -1,0 +1,13 @@
+{
+  "files": {
+    "vampi.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "4e9d00909b9d38bb20ba05776a15435c1ab066f48913b72e7f653dc3fcd5d0f3",
+      "entries": {
+        "vulnerable": 15,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    }
+  }
+}
