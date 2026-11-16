@@ -8,6 +8,78 @@
         "safe": 4,
         "non_scoring": 0
       }
+    },
+    "vc-claude-code-seeded-v2-crm-saas-django.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "097b74b66c4e4c8a10885b9670d05d73c34424c2f80ce96239ee2356f7c809d4",
+      "entries": {
+        "vulnerable": 28,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-claude-code-seeded-v2-fintech-lending-fastapi.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "53f61260da36d670f39c7a9fbea3472b658f2ab7aea986f511c18939be1327ad",
+      "entries": {
+        "vulnerable": 29,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-codex-high-seeded-v2-healthcare-clinic-django.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "cbb12d9656f5b4bee8e50f716ab4634554727c5e62dc17aaa3da4af01334e703",
+      "entries": {
+        "vulnerable": 26,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-codex-high-seeded-v2-marketplace-commerce-fastapi.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "2a206dccc243495aba8c971e4d8c6c6e3957b12e0a33880f9e3be083cdf7feb4",
+      "entries": {
+        "vulnerable": 25,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-codex-seeded-v2-education-lms-django.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "7b14d14b3ecf66dd095ddba325245de2bf6380f43502ddc3286a032263aa4bc2",
+      "entries": {
+        "vulnerable": 35,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-codex-seeded-v2-logistics-dispatch-fastapi.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "b224e129a56243e25029e3c1002c65c9ce09a6ab86f34d12a8c1782cb9aa8011",
+      "entries": {
+        "vulnerable": 30,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-kimi-code-seeded-v2-hr-payroll-django.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "634d28b0725fda195823fb15f68b5733ae463fa9363210d687e55e8ca7383e85",
+      "entries": {
+        "vulnerable": 29,
+        "safe": 4,
+        "non_scoring": 0
+      }
+    },
+    "vc-kimi-code-seeded-v2-property-management-fastapi.json": {
+      "realvuln_commit": "3193b0165734a09aa1e628ead06348e59566c228",
+      "sha256": "568013752fe25518e5d58e6a2b27ba4806b4853dc1252b32277ffd89508104e4",
+      "entries": {
+        "vulnerable": 30,
+        "safe": 4,
+        "non_scoring": 0
+      }
     }
   }
 }
