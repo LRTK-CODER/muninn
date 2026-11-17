@@ -5,7 +5,7 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
-from muninn.core.results import RESULT_SCHEMAS, Endpoints, Findings
+from muninn.core.results import RESULT_SCHEMAS, Endpoints, FindingReports, Findings
 
 PLACE = {"file": "app/users.py", "line": 12}
 
@@ -243,3 +243,46 @@ def test_the_strict_function_schema_of_findings_is_inlined_and_closed() -> None:
     for obj in objects:
         assert obj["additionalProperties"] is False
         assert set(obj["required"]) == set(obj["properties"])
+
+
+REPORT: dict[str, Any] = {
+    "finding": 1,
+    "title": "SQL injection in order search",
+    "cvss_v3_1": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "cvss_v4_0": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+    "cvss_reason": "No login is needed.",
+    "impact": "An attacker reads every order.",
+    "reproduction": "GET /orders/search?q=' OR 1=1--",
+    "remediation": "Bind q as a parameter in orders.py.",
+}
+
+
+def test_finding_reports_round_trip_and_are_registered() -> None:
+    data: dict[str, Any] = {"schema": "finding-reports/1", "reports": [REPORT]}
+
+    assert FindingReports.from_json(data).to_json() == data
+    assert RESULT_SCHEMAS["finding-reports"] is FindingReports
+    assert FindingReports.schema_id() == "finding-reports/1"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("finding", 0), ("severity", "high"), ("impact", None)],
+)
+def test_bad_finding_reports_are_rejected(field: str, value: Any) -> None:
+    with pytest.raises(ValidationError):
+        FindingReports.from_json(
+            {"schema": "finding-reports/1", "reports": [{**REPORT, field: value}]}
+        )
+
+
+def test_the_strict_function_schema_of_finding_reports_is_inlined_and_closed() -> None:
+    parameters = convert_to_openai_tool(FindingReports, strict=True)["function"]["parameters"]
+
+    assert '"$ref"' not in json.dumps(parameters)
+    objects = walk(parameters, {})
+    assert len(objects) >= 2
+    for obj in objects:
+        assert obj["additionalProperties"] is False
+        assert set(obj["required"]) == set(obj["properties"])
+    assert set(parameters["properties"]["reports"]["items"]["properties"]) == set(REPORT)

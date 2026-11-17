@@ -152,6 +152,28 @@ class Report(NodeResult):
     text: str
 
 
+class FindingReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding: int = Field(ge=1)
+    title: str
+    cvss_v3_1: str
+    cvss_v4_0: str
+    cvss_reason: str
+    impact: str
+    reproduction: str
+    remediation: str
+
+
+class FindingReports(NodeResult):
+    """One report for each finding: its CVSS vectors, impact, reproduction, and fix."""
+
+    name: ClassVar[str] = "finding-reports"
+    version: ClassVar[int] = 1
+
+    reports: list[FindingReport]
+
+
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
-    schema.name: schema for schema in (Endpoints, EndpointAuth, Findings, Report)
+    schema.name: schema for schema in (Endpoints, EndpointAuth, Findings, Report, FindingReports)
 }
