@@ -5,11 +5,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from muninn.core.cvss import CvssVectorError, CvssVersion, base_score
 from muninn.core.models import JsonObject
 from muninn.core.results import (
     EndpointAuth,
     Endpoints,
     Evidence,
+    FindingReports,
     Findings,
     ListedEndpoint,
     NodeResult,
@@ -27,6 +29,9 @@ HTTP_METHODS = frozenset(
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.-]*)\}")
 _LITERAL = re.compile(r"/[^{}<>?#\s]*")
 _EXPRESS_PARAMETER = re.compile(r"(?:^|/):[A-Za-z_]")
+
+_VECTORS = (("cvss_v3_1", CvssVersion.V3_1), ("cvss_v4_0", CvssVersion.V4_0))
+_REPORT_TEXTS = ("cvss_reason", "impact", "reproduction", "remediation")
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +157,67 @@ def _check_findings(
     return issues
 
 
+def _check_finding_reports(
+    result: FindingReports, earlier: Mapping[str, JsonObject], lines: SourceLines
+) -> list[Issue]:
+    titles = _finding_titles(earlier)
+    issues: list[Issue] = []
+    seen: dict[int, str] = {}
+    for index, report in enumerate(result.reports):
+        at = f"reports[{index}]"
+        if not 1 <= report.finding <= len(titles):
+            issues.append(
+                Issue(
+                    f"{at}.finding",
+                    f"{report.finding} is not the number of a finding; the findings are "
+                    f"numbered 1 to {len(titles)}, and a result with no findings has no reports",
+                )
+            )
+            continue
+        if report.finding in seen:
+            issues.append(
+                Issue(
+                    f"{at}.finding",
+                    f"finding {report.finding} already has the report {seen[report.finding]}; "
+                    "give one report for each finding",
+                )
+            )
+            continue
+        seen[report.finding] = at
+        expected = titles[report.finding - 1]
+        if report.title != expected:
+            issues.append(
+                Issue(
+                    f"{at}.title",
+                    f"the title of finding {report.finding} is {expected!r}; copy it exactly",
+                )
+            )
+        for name, version in _VECTORS:
+            try:
+                base_score(version, getattr(report, name))
+            except CvssVectorError as error:
+                issues.append(Issue(f"{at}.{name}", str(error)))
+        issues += [
+            Issue(f"{at}.{name}", f"{name} is empty; write it")
+            for name in _REPORT_TEXTS
+            if not getattr(report, name).strip()
+        ]
+    left_out = [str(number) for number in range(1, len(titles) + 1) if number not in seen]
+    if left_out:
+        issues.append(
+            Issue(
+                "reports",
+                f"findings {', '.join(left_out)} have no report; give one report for each finding",
+            )
+        )
+    return issues
+
+
+def _finding_titles(earlier: Mapping[str, JsonObject]) -> list[str]:
+    saved = [s for s in earlier.values() if s.get("schema") == Findings.schema_id()]
+    return [finding.title for finding in Findings.from_json(saved[-1]).findings] if saved else []
+
+
 def _listed_endpoints(earlier: Mapping[str, JsonObject]) -> set[tuple[str, str]] | None:
     """Every endpoint the earlier results list, or None when no earlier result lists any."""
     lists = [
@@ -241,4 +307,5 @@ RESULT_CHECKS: Mapping[str, Check] = {
     Endpoints.schema_id(): _check_endpoints,
     EndpointAuth.schema_id(): _check_endpoint_auth,
     Findings.schema_id(): _check_findings,
+    FindingReports.schema_id(): _check_finding_reports,
 }
