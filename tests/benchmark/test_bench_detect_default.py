@@ -19,7 +19,7 @@ EMPTY: dict[str, dict[str, Any]] = {
     "endpoints": {"endpoints": []},
     "auth": {"endpoints": []},
     "vulnerabilities": {"findings": []},
-    "report": {"text": "Nothing was found."},
+    "report": {"reports": []},
 }
 
 

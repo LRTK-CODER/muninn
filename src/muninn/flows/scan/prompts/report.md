@@ -31,7 +31,7 @@ If the `findings` list is empty, return an empty `reports` list.
 
 ## CVSS vectors
 
-Give the base metrics only, as a vector string. Do not give a score: muninn computes it from the vector. Rate the flaw as this code has it, for a realistic worst case. The two vectors describe the same flaw, so they must agree where the versions share a metric.
+Give the base metrics only, as a vector string. Do not give a score: muninn computes it from the vector. Rate the flaw as this code has it, for a realistic worst case. The two vectors describe the same flaw, so `AV` and `PR` are the same in both. The other metrics differ only where the two versions define them differently, as described below.
 
 CVSS 3.1 has eight metrics, as in `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`:
 
@@ -44,7 +44,8 @@ CVSS 3.1 has eight metrics, as in `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`
 
 CVSS 4.0 has eleven metrics, always in this order, as in `CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N`:
 
-- `AV`, `AC`, `PR`: as in 3.1
+- `AV`, `PR`: as in 3.1
+- `AC` attack complexity: `L` low, `H` high
 - `AT` attack requirements: `N` none, `P` present
 - `UI` user interaction: `N` none, `P` passive, `A` active
 - `VC`, `VI`, `VA` impact on the vulnerable system: `H` high, `L` low, `N` none
@@ -52,8 +53,8 @@ CVSS 4.0 has eleven metrics, always in this order, as in `CVSS:4.0/AV:N/AC:L/AT:
 
 How to choose the values:
 
-- `PR` follows the `auth` result and the code: `N` when the endpoint is `public`, `L` when any logged-in user reaches the flaw, `H` when only an admin does.
+- `PR` is what the attacker must hold before the attack. Use the `auth` result and the code: `N` when the attacker needs no account, `L` when the attacker must be logged in as a normal user, `H` when the attacker must be an admin. When the attack rides on a victim's login, as with request forgery or clickjacking, the attacker needs no account: use `PR:N` and count the victim under `UI`.
 - `UI` is `N` unless a victim has to do something. A victim who must follow a link or submit a form is `R` in 3.1 and `A` in 4.0. A victim who only has to view a page, as with stored script, is `R` in 3.1 and `P` in 4.0.
-- `AC` is `H`, and `AT` is `P`, only when the attack depends on something the attacker does not control, such as a race or a setting that is off by default.
+- When the attack depends on a condition of the service that the attacker does not control, such as a race or a setting that is off by default, use `AC:H` in 3.1. In 4.0 that same condition is `AT:P`, and `AC` stays `L`. `AC:H` in 4.0 is only for an attack that must get around a defense that is in place, or needs a secret that the attacker cannot look up. Without such a condition, use `AC:L` in both and `AT:N`.
 - The scope is changed (`S:C` in 3.1, and `SC`, `SI`, or `SA` above `N` in 4.0) only when the harm lands outside the service itself, such as script that runs in a victim's browser or a request that the server sends to another host. Otherwise use `S:U` and `SC:N/SI:N/SA:N`.
 - The impact values measure what the attacker gets, not how the flaw is named. Reading every user's password is `H` for confidentiality. Reading one field of low value is `L`. A flaw that only weakens a defense, such as a missing rate limit or a missing cookie flag, gets the impact of the attack that the defense would have stopped, which is usually `L`.
