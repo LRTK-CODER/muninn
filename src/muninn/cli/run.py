@@ -156,7 +156,7 @@ def export(
     found = _last_findings(store, run.id, store.list_node_runs(run.id))
     if found is None:
         fail(f"run {run.id} has no findings result to export")
-    text = json.dumps(sarif_log(found, version("muninn")), indent=2)
+    text = json.dumps(sarif_log(found, None, version("muninn")), indent=2)
     if output is None:
         typer.echo(text)
     else:
