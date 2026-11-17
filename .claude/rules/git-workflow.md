@@ -46,6 +46,16 @@ GitHub 무료 계정의 비공개 저장소라 GitHub 브랜치 보호를 쓸 �
   - PR 여러 개로 나뉘는 큰 작업
 - 작은 수정은 Issue 없이 PR만 연다.
 
+## 로드맵
+
+- 나중에 만들 기능은 Issue 하나로 미리 등록하고 `roadmap` 라벨을 붙인다. 목표만 적는다. 범위와 완료 조건은 그 기능을 설계할 때 채운다.
+- 만들기 시작한 기능은 GitHub 마일스톤 하나로 만들고, 그 기능의 작업 Issue를 거기에 넣는다. 진행은 저장소의 Milestones 페이지에서 본다. 하위 Issue는 쓰지 않는다.
+  - 마일스톤 만들기: `gh api repos/{owner}/{repo}/milestones -f title="<이름>"`
+  - Issue를 넣기: `gh issue edit <번호> --milestone "<이름>"`
+- 기능을 만드는 데 필요한 조사 Issue는 그 기능의 마일스톤에 넣는다.
+- 새 기능을 만들지 정하는 조사는 사용자가 시킬 때 독립 `research` Issue로 만든다. 만들기로 결론이 나면 `roadmap` Issue를 등록한다.
+- 버그는 찾는 대로 `bug` Issue로 만들고 별도 PR로 고친다. 진행 중인 기능을 막는 것만 먼저 고친다.
+
 ## 라벨
 
 종류 라벨 하나와 영역 라벨 하나 이상을 붙인다.
@@ -68,6 +78,8 @@ GitHub 무료 계정의 비공개 저장소라 GitHub 브랜치 보호를 쓸 �
 | `area:ci` | CI 연동, SARIF |
 | `area:benchmark` | 벤치마크 데이터, 점수 계산 |
 | `area:project` | 프로젝트 전체에 걸친 규칙, 결정, 설정, 도구 |
+
+`roadmap` 라벨은 나중에 만들 기능의 Issue에 종류 라벨과 함께 붙인다.
 
 ## 주석
 

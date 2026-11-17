@@ -40,14 +40,52 @@ interrogate reviewers: opus high, sonnet high
 
 ## 절차
 
-0. 새 기능이나 설계가 필요한 작업은 `brainstorming` 스킬(`.claude/skills/brainstorming/`)로 설계 문서까지만 만든다. 설계 문서가 승인되면 1번으로 간다.
+무엇을 만들지는 `docs/superpowers/specs/2026-11-17-development-process-design.md` 2절과 `roadmap` 라벨 Issue가 정한다(결정 0024). Claude는 거기에 없는 기능을 스스로 골라 만들지 않는다.
+
+기능 하나는 아래 순서로 만든다.
+
+0. **설계.** `brainstorming` 스킬(`.claude/skills/brainstorming/`)로 최소 버전의 설계 문서를 쓰고 사용자가 승인한다. 승인된 결정은 구현 전에 결정 파일로 남긴다(`decisions.md`).
    - 이 스킬은 Superpowers 7.0.2의 brainstorming을 복사해 끝부분만 pstack으로 넘기게 고친 것이다. Superpowers 플러그인은 이 프로젝트에서 꺼 두었다(`.claude/settings.json`).
-1. 간단하지 않은 작업(기능, 버그 수정, 리팩터링, 조사)은 `/pstack:poteto-mode`로 시작한다.
-   - 오타, 한두 줄 수정, 단순 설정 변경은 pstack 없이 바로 처리한다.
-2. 메인 세션(Opus)이 계획과 설계를 하고, Sonnet subagent가 구현한다.
-3. Claude가 직접 검증한다(테스트 실행, 앱 실행).
-4. 아래 "Codex 교차 리뷰" 기준에 해당하면 Codex 리뷰를 1회 돌린다.
-5. 커밋하거나 PR을 연다.
+1. **쪼개기.** Claude가 Issue로 나누고 그 기능의 GitHub 마일스톤에 넣는다(`git-workflow.md`). Issue마다 `Done when`에 돌려서 확인할 수 있는 조건을 적는다.
+2. **시작.** 사용자가 `/pstack:poteto-mode`로 그 기능을 끝까지 하라고 한 번 입력한다. pstack 스킬은 사용자가 입력해야 열린다.
+3. **만들기.** 메인 세션(Opus)이 계획과 설계를 하고, Sonnet subagent가 구현한다. Issue 하나에 브랜치와 worktree 하나, PR 하나다.
+4. **검증.** Claude가 직접 검증한다(테스트 실행, 앱 실행). 아래 "Codex 교차 리뷰" 기준에 해당하면 Codex 리뷰를 1회 돌린다.
+5. **머지.** PR을 열고 squash 머지한다.
+6. **닫기 전 확인.** 기능의 Issue가 모두 닫히면 실제 앱으로 처음부터 끝까지 한 번 돌려 설계의 완성 조건을 확인한다.
+7. **끝.** 인수인계서를 쓰고 `CLAUDE.md` 현재 상태를 고친다. 다음 기능을 사용자에게 묻는다.
+
+기능이 아닌 일도 같은 기준을 따른다.
+
+- 간단하지 않은 버그 수정, 조사, 리팩터링은 `/pstack:poteto-mode`로 시작한다.
+- 오타, 한두 줄 수정, 단순 설정 변경은 pstack 없이 바로 처리한다.
+
+## 누가 정하나
+
+- **사용자:** 다음에 만들 기능, 설계 승인, 제품 판단(예: 보고서에 무엇을 담을지).
+- **Claude:** Issue 쪼개기, 구현 방식, 리뷰 지적 처리, 머지.
+- Claude가 위임받아 정한 것은 결과만 보고한다. 사용자에게 확인을 다시 넘기지 않는다.
+
+## pstack에서 쓰는 것
+
+- **쓴다:** `/pstack:poteto-mode`의 Feature, Bug fix, Investigation, Hillclimb, Autonomous run 절차와 `poteto-agent` subagent, `/pstack:ketchup`(현황), `/pstack:show-me-your-work`(지난 작업의 감사).
+- **쓰지 않는다:** Orchestrate, Autopilot. 클라우드 에이전트 여러 개를 전제로 하는데, 이 프로젝트는 Claude subagent를 2개까지만 띄운다.
+
+## 자리를 비울 때
+
+- 세션을 열어 둔다. 세션이 닫히면 멈춘다.
+- Claude는 차례를 넘기기 전에 다음에 할 일을 결정 기록(`.audit/`)에 한 줄로 적는다.
+- Claude를 깨우는 신호로는 작업이 끝날 때 오는 알림(subagent, 백그라운드 명령)을 쓴다. 시간 예약은 2026-11-17에 4번 중 2번만 울려서 쓰지 않는다.
+- 맡은 일이 남아 있는 동안에는 기한이 있는 대기 명령을 백그라운드에 항상 하나 걸어 둔다. 이 명령은 일이 끝났는지 확인하다가 기한이 지나면 스스로 끝난다. 그래서 일이 멈춰 버려도 기한에 깨어난다.
+- 깨어났을 때 성공이면 다음 일을 한다. 실패나 기한 초과면 원인에 맞게 두 번까지 다시 시도한다. 그래도 안 되면 인수인계서를 쓰고 멈춘다. 사용량 한도면 초기화 시각까지 기다리는 대기 명령을 건다.
+- 작업 하나가 끝날 때마다 결정 기록에 한 줄을 남긴다.
+
+## 점수 실험
+
+규칙은 프로세스 설계 문서 5절에 있다. 요점만 적는다.
+
+- 1단계 동안에는 새 실험을 시작하지 않는다.
+- 변경을 고를 때는 dev 점수만 본다. holdout은 큰 단계가 끝날 때 고정한 후보에만 돌린다.
+- 기능 작업이 먼저다. Codex 5시간 사용량 60%나 7일 사용량 70%를 넘으면 실험을 멈춘다.
 
 ## 사용량 규칙 (Claude Max 5x)
 
