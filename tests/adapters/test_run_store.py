@@ -12,6 +12,7 @@ from muninn.core.errors import (
     InvalidIdentifierError,
     ProjectExistsError,
     ProjectNotFoundError,
+    RunInProgressError,
     RunNotFoundError,
 )
 from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus
@@ -320,3 +321,28 @@ def test_a_database_from_before_costs_were_computed_reads_them_as_unknown(
     assert priced.cost_usd == 0.0123
     migrated.save_node_run(node("endpoints", 0, cost_usd=None))
     assert LocalRunStore(muninn_home).list_node_runs(RUN_ID)[0].cost_usd is None
+
+
+def test_two_readers_can_hold_a_run_at_once(started: LocalRunStore) -> None:
+    with started.read_run(run()), started.read_run(run()):
+        pass
+
+
+def test_a_reader_is_refused_while_the_run_is_held_for_execution(started: LocalRunStore) -> None:
+    with started.hold_run(run()), pytest.raises(RunInProgressError), started.read_run(run()):
+        pass
+
+
+def test_a_run_cannot_be_held_for_execution_while_a_reader_holds_it(
+    started: LocalRunStore,
+) -> None:
+    with started.read_run(run()), pytest.raises(RunInProgressError), started.hold_run(run()):
+        pass
+
+
+def test_a_reader_does_not_make_the_run_count_as_held(started: LocalRunStore) -> None:
+    with started.read_run(run()):
+        assert not started.is_run_held(run())
+
+    with started.hold_run(run()):
+        assert started.is_run_held(run())
