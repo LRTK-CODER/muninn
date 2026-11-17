@@ -61,6 +61,10 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code"]
 files = ["src", "tests", "benchmarks"]
 
+[[tool.mypy.overrides]]
+module = ["cvss"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
