@@ -78,6 +78,7 @@ from muninn.core.ports import RunStore  # noqa: E402
 bench_app = typer.Typer(name="bench", help="Score runs against the answers.", no_args_is_help=True)
 
 DEFAULT_DATA_ROOT = CHECKOUT / "benchmarks"
+DEFAULT_SCAN_FLOW = "detect"
 SET_HELP = f"Answer set: {' or '.join(ANSWER_SETS)}."
 DATA_ROOT_HELP = "Folder that holds <set>/answers/*.json and <set>/vulnerabilities/*.json."
 
@@ -258,7 +259,9 @@ def scan(  # noqa: PLR0913
         list[str] | None, typer.Argument(help="Case ids. Default: every case.")
     ] = None,
     answer_set: SetOption = "dev",
-    flow: Annotated[str, typer.Option(help="Flow file, or the name of a bundled flow.")] = "scan",
+    flow: Annotated[
+        str, typer.Option(help="Flow file, or the name of a bundled flow.")
+    ] = DEFAULT_SCAN_FLOW,
     *,
     again: Annotated[
         bool, typer.Option("--again", help="Start a new run even if the case was scanned.")
@@ -322,7 +325,7 @@ def rerun(  # noqa: PLR0913
     answer_set: SetOption = "dev",
     flow: Annotated[
         str, typer.Option(help="Flow file, or the name of a bundled flow, with the changes.")
-    ] = "scan",
+    ] = DEFAULT_SCAN_FLOW,
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
     _require_text("--label", label)
