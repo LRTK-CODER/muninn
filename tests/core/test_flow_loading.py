@@ -147,6 +147,20 @@ def test_the_bundled_scan_flow_adds_vulnerabilities_and_shares_the_auth_prompts(
     assert all(node.prompt.strip() for node in scan.nodes)
 
 
+def test_the_bundled_detect_flow_has_the_detection_nodes_of_the_scan_flow() -> None:
+    detect = load_flow(resolve_flow("detect"))
+    scan = load_flow(resolve_flow("scan"))
+
+    assert detect.name == "detect"
+    assert [(node.id, node.output) for node in detect.nodes] == [
+        ("endpoints", "endpoints"),
+        ("auth", "endpoint-auth"),
+        ("vulnerabilities", "findings"),
+    ]
+    assert detect.model == scan.model
+    assert detect.nodes == scan.nodes[: len(detect.nodes)]
+
+
 def test_every_bundled_flow_loads() -> None:
     for name in bundled_flow_names():
         load_flow(BUNDLED_FLOWS / name / "flow.yaml")
