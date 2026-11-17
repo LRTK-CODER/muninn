@@ -14,16 +14,17 @@ from muninn.core.models import RunStatus
 
 runner = CliRunner()
 
-DETECT = BUNDLED_FLOWS / "detect" / "flow.yaml"
+SCAN = BUNDLED_FLOWS / "scan" / "flow.yaml"
 EMPTY: dict[str, dict[str, Any]] = {
     "endpoints": {"endpoints": []},
     "auth": {"endpoints": []},
     "vulnerabilities": {"findings": []},
+    "report": {"text": "Nothing was found."},
 }
 
 
 def detect_model() -> ScriptedChatModel:
-    nodes = node_by_prompt(DETECT)
+    nodes = node_by_prompt(SCAN)
 
     def respond(messages: Sequence[BaseMessage]) -> AIMessage:
         return text("Nothing to report.")
@@ -70,5 +71,23 @@ def test_a_rerun_without_a_flow_reruns_with_the_detect_flow(
 
     assert result.exit_code == 0, result.output
     [new] = [run for run in store.list_runs("fakeshop") if run.note == "new"]
+    assert (new.flow_name, new.status) == ("detect", RunStatus.SUCCEEDED)
+    assert len(store.list_node_runs(new.id)) == 3
+
+
+def test_a_rerun_without_a_flow_reruns_a_set_that_the_scan_flow_made(
+    store: LocalRunStore, data_root: Path, fetches: list[str]
+) -> None:
+    model = detect_model()
+    bench(model, "scan", data_root, "--label", "base", "--flow", "scan")
+
+    result = bench(
+        model, "rerun", data_root, "--label", "base", "--from", "vulnerabilities", "--as", "new"
+    )
+
+    assert result.exit_code == 0, result.output
+    [base] = [run for run in store.list_runs("fakeshop") if run.note == "base"]
+    [new] = [run for run in store.list_runs("fakeshop") if run.note == "new"]
+    assert len(store.list_node_runs(base.id)) == 4
     assert (new.flow_name, new.status) == ("detect", RunStatus.SUCCEEDED)
     assert len(store.list_node_runs(new.id)) == 3
