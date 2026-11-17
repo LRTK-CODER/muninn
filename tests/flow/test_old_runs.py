@@ -3,11 +3,13 @@ from typing import Any, ClassVar
 
 import pytest
 from langchain_core.messages import BaseMessage
+from typer.testing import CliRunner
 
 from demo import SCHEMAS, create_project
 from fakes import ScriptedChatModel, provider_for, text
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.app import app
 from muninn.core.flow import load_flow
 from muninn.core.models import RunStatus
 from muninn.core.results import Endpoints, Evidence, NodeResult
@@ -92,3 +94,26 @@ def test_a_run_saved_with_endpoints_version_one_resumes_from_the_endpoints_node(
     assert result.endpoints[0].summary == "Lists users."
     assert result.endpoints[0].evidence == [Evidence(file="api_views/users.py", line=1)]
     assert store.read_node_result(started.id, "report") == {"schema": "summary/1", "text": "done"}
+
+
+def test_a_run_saved_with_the_old_report_result_still_shows_and_resumes(
+    muninn_home: Path, tmp_path: Path, flow_path: Path
+) -> None:
+    flow_path.write_text(FLOW.replace("output: summary", "output: report"), encoding="utf-8")
+    store = LocalRunStore(muninn_home)
+    project = create_project(store, tmp_path)
+    model = ScriptedChatModel(respond=lambda _: text("ok"), answer=answer(2))
+    with open_checkpointer(muninn_home) as saver:
+        engine = Engine(store, provider_for(model), saver, prices=sample_prices())
+        model.failing.add("REPORT")
+        failed = engine.start(project, load_flow(flow_path))
+        assert failed.status is RunStatus.FAILED
+        model.failing.clear()
+
+        resumed = engine.resume(failed.id)
+
+    assert resumed.status is RunStatus.SUCCEEDED
+    assert store.read_node_result(failed.id, "report") == {"schema": "report/1", "text": "done"}
+    shown = CliRunner().invoke(app, ["node", "show", failed.id, "report"])
+    assert shown.exit_code == 0, shown.output
+    assert "report/1" in shown.output

@@ -19,4 +19,5 @@ nodes:
   - id: report
     kind: agent
     prompt: prompts/report.md
-    output: report
+    tools: [list_files, read_file, grep]
+    output: finding-reports

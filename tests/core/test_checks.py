@@ -5,7 +5,7 @@ import pytest
 
 from muninn.core.checks import Issue, check_result
 from muninn.core.models import JsonObject
-from muninn.core.results import EndpointAuth, Endpoints, Findings, Report
+from muninn.core.results import EndpointAuth, Endpoints, FindingReports, Findings, Report
 
 SOURCE = {"app.py": 20, "spec/openapi.yaml": 300}
 
@@ -281,3 +281,138 @@ def test_the_same_location_and_cwe_twice_is_one_issue_at_the_repeat() -> None:
 
     assert places(issues) == ["findings[1]"]
     assert "findings[0]" in issues[0].message
+
+
+V3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+V4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+
+
+def written(number: int = 1, title: str = "SQL injection", **changes: Any) -> JsonObject:
+    report: JsonObject = {
+        "finding": number,
+        "title": title,
+        "cvss_v3_1": V3,
+        "cvss_v4_0": V4,
+        "cvss_reason": "No login is needed.",
+        "impact": "An attacker reads every user.",
+        "reproduction": "GET /users/1",
+        "remediation": "Bind user_id in app.py.",
+    }
+    return {**report, **changes}
+
+
+def reports(*entries: JsonObject) -> FindingReports:
+    return FindingReports.model_validate({"reports": list(entries)})
+
+
+TWO_FINDINGS = {"vulnerabilities": findings(found(), found("Open admin", 6, 306)).to_json()}
+
+
+def test_a_clean_finding_reports_result_has_no_issues() -> None:
+    result = reports(written(), written(2, "Open admin"))
+
+    assert check_result(result, TWO_FINDINGS, lines) == []
+
+
+def test_no_findings_and_no_reports_is_clean() -> None:
+    earlier = {"vulnerabilities": findings().to_json()}
+
+    assert check_result(reports(), earlier, lines) == []
+    assert check_result(reports(), {}, lines) == []
+
+
+def test_a_report_for_a_number_that_is_not_a_finding_is_an_issue() -> None:
+    result = reports(written(), written(2, "Open admin"), written(3, "Invented"), written(9))
+
+    issues = check_result(result, TWO_FINDINGS, lines)
+
+    assert places(issues) == ["reports[2].finding", "reports[3].finding"]
+    assert "1 to 2" in issues[0].message
+
+
+def test_reports_without_findings_are_issues() -> None:
+    earlier = {"vulnerabilities": findings().to_json()}
+
+    assert places(check_result(reports(written()), earlier, lines)) == ["reports[0].finding"]
+    assert places(check_result(reports(written()), {}, lines)) == ["reports[0].finding"]
+
+
+def test_the_last_findings_result_is_the_one_the_reports_follow() -> None:
+    earlier = {
+        "first": findings(found(), found("Open admin", 6, 306)).to_json(),
+        "last": findings(found("Weak token")).to_json(),
+    }
+
+    issues = check_result(
+        reports(written(1, "Weak token"), written(2, "Open admin")), earlier, lines
+    )
+
+    assert places(issues) == ["reports[1].finding"]
+
+
+def test_a_second_report_for_a_finding_is_one_issue_at_the_repeat() -> None:
+    result = reports(written(), written(), written(2, "Open admin"))
+
+    issues = check_result(result, TWO_FINDINGS, lines)
+
+    assert places(issues) == ["reports[1].finding"]
+    assert "reports[0]" in issues[0].message
+
+
+def test_a_report_title_must_equal_the_title_of_its_finding() -> None:
+    result = reports(written(), written(2, "open admin"))
+
+    issues = check_result(result, TWO_FINDINGS, lines)
+
+    assert places(issues) == ["reports[1].title"]
+    assert "'Open admin'" in issues[0].message
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cvss_v3_1", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H"),
+        ("cvss_v3_1", V4),
+        ("cvss_v4_0", V3),
+        ("cvss_v4_0", "CVSS:4.0/AV:Z/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"),
+    ],
+)
+def test_each_cvss_vector_must_be_a_base_vector_of_its_version(field: str, value: str) -> None:
+    changes: dict[str, Any] = {field: value}
+    result = reports(written(**changes), written(2, "Open admin"))
+
+    issues = check_result(result, TWO_FINDINGS, lines)
+
+    assert places(issues) == [f"reports[0].{field}"]
+    assert issues[0].message
+
+
+def test_a_vector_issue_carries_the_message_of_the_cvss_check() -> None:
+    result = reports(written(cvss_v3_1="CVSS:3.1/AV:N"), written(2, "Open admin"))
+
+    [issue] = check_result(result, TWO_FINDINGS, lines)
+
+    assert "missing base metrics: AC, PR, UI, S, C, I, A" in issue.message
+
+
+@pytest.mark.parametrize("field", ["cvss_reason", "impact", "reproduction", "remediation"])
+@pytest.mark.parametrize("blank", ["", "  \n\t "])
+def test_the_texts_of_a_report_must_not_be_blank(field: str, blank: str) -> None:
+    result = reports(written(), written(2, "Open admin", **{field: blank}))
+
+    issues = check_result(result, TWO_FINDINGS, lines)
+
+    assert places(issues) == [f"reports[1].{field}"]
+
+
+def test_findings_with_no_report_are_named_in_one_issue() -> None:
+    earlier = {
+        "vulnerabilities": findings(
+            found("A"), found("B", 6), found("C", 7), found("D", 8)
+        ).to_json()
+    }
+
+    issues = check_result(reports(written(2, "B")), earlier, lines)
+
+    assert places(issues) == ["reports"]
+    assert "findings 1, 3, 4 have no report" in issues[0].message
