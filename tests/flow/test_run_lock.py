@@ -15,12 +15,14 @@ from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core.errors import RunInProgressError
+from muninn.core.flow import load_flow
 from muninn.core.models import NodeStatus, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 from muninn.flow.runner import Engine
 from sample_prices import sample_prices
 
 STUCK_RUN = Path(__file__).parent.parent / "stuck_run.py"
+STALLED_RERUN = Path(__file__).parent.parent / "stalled_rerun.py"
 WAIT_SECONDS = 30
 
 runner = CliRunner()
@@ -136,3 +138,35 @@ def test_run_list_and_show_mark_only_a_dead_runs_status_as_stale(stuck: Stuck) -
     dead = runner.invoke(app, ["run", "show", stuck.run_id])
     assert f"Run {stuck.run_id}: running (stale)" in dead.output
     assert "running (stale)" in runner.invoke(app, ["run", "list"]).output
+
+
+def test_a_finished_run_can_be_rerun_while_another_process_reads_it(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    store = LocalRunStore(muninn_home)
+    project = create_project(store, tmp_path)
+    flow_path = write_flow(tmp_path / "flow")
+    ready = tmp_path / "ready"
+    with open_checkpointer(muninn_home) as saver:
+        engine = Engine(store, provider_for(demo_model()), saver, SCHEMAS, prices=sample_prices())
+        source = engine.start(project, load_flow(flow_path, SCHEMAS))
+        assert source.status is RunStatus.SUCCEEDED
+        command = [
+            sys.executable,
+            str(STALLED_RERUN),
+            str(muninn_home),
+            str(flow_path),
+            source.id,
+            "report",
+            str(ready),
+        ]
+        process = subprocess.Popen(command)  # noqa: S603
+        try:
+            wait_until(ready.exists)
+
+            rerun = engine.rerun(source.id, load_flow(flow_path, SCHEMAS), "report")
+        finally:
+            process.kill()
+            process.wait()
+
+    assert rerun.status is RunStatus.SUCCEEDED
