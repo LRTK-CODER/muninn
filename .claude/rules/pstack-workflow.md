@@ -100,9 +100,10 @@ interrogate reviewers: opus high, sonnet high
   - 커밋 전 변경이 100줄 이상
   - 설계, 데이터 구조, 공개 인터페이스가 바뀌는 변경
 - **하지 않을 때:** 작은 변경, 문서만 바꾼 변경, 설정만 바꾼 변경.
+- **모델:** `gpt-6.2-sol`로 돌린다(사용자, 2026-11-18). 명령에 `-m gpt-6.2-sol`을 붙인다.
 - **명령:** 항상 읽기 전용으로 실행한다. Codex는 파일을 고치지 않는다.
-  - 커밋 전: `codex exec -s read-only review --uncommitted`
-  - 브랜치나 PR: `codex exec -s read-only review --base main`
+  - 커밋 전: `codex exec -m gpt-6.2-sol -s read-only review --uncommitted`
+  - 브랜치나 PR: `codex exec -m gpt-6.2-sol -s read-only review --base main`
 - **로그인 위치:** 사용자는 Orca 터미널에서 Codex에 로그인한다. Orca는 로그인을 `~/Library/Application Support/orca/codex-accounts/<계정>/home/`에 두고, 자기 터미널에만 `CODEX_HOME`을 설정한다. Claude Code 셸에는 이 변수가 없어서 Codex가 오래된 `~/.codex/`를 읽고 401로 실패한다. 그래서 위 명령 앞에 `CODEX_HOME`을 붙인다.
   - `CODEX_HOME="$(dirname "$(ls -t ~/Library/Application\ Support/orca/codex-accounts/*/home/auth.json | head -1)")" codex exec ...`
   - `codex login status`는 파일이 있는지만 본다. 토큰이 유효한지는 알려 주지 않는다.
