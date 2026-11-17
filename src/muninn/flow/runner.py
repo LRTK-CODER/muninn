@@ -123,7 +123,7 @@ class Engine:
             )
         index = ids.index(from_node)
         steps = self._steps(source.project, flow, resolve_from=index)
-        with self.store.hold_run(source):
+        with self.store.read_run(source):
             earlier = self._reusable(source, flow, index)
         text = flow.model_dump_json(indent=2)
         run = Run(

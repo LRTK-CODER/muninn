@@ -1,4 +1,7 @@
 import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -10,6 +13,9 @@ from muninn.cli import bench_scan
 from muninn.cli.app import app
 from muninn.core.models import Run, RunStatus
 from muninn.flow.runner import Engine
+
+STALLED_RERUN = Path(__file__).parent.parent / "stalled_rerun.py"
+WAIT_SECONDS = 30
 
 runner = CliRunner()
 
@@ -112,6 +118,46 @@ def test_every_base_run_gets_a_partner_and_a_second_invocation_does_nothing(
     assert len(sources) == 4
     assert len(re.findall(r"already scanned\s+│ skipped", second.output)) == 4
     assert fetches == ["fakeshop", "other"]
+
+
+def test_a_rerun_does_not_fail_while_another_process_reads_the_same_base_run(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    muninn_home: Path,
+    tmp_path: Path,
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    [base] = store.list_runs()
+    change_report_prompt(flow)
+    ready = tmp_path / "ready"
+    command = [
+        sys.executable,
+        str(STALLED_RERUN),
+        str(muninn_home),
+        str(flow),
+        base.id,
+        "report",
+        str(ready),
+    ]
+    process = subprocess.Popen(command)  # noqa: S603
+    try:
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not ready.exists():
+            assert time.monotonic() < deadline, "timed out"
+            time.sleep(0.05)
+
+        result = rerun(data_root, flow, model)
+    finally:
+        process.kill()
+        process.wait()
+
+    assert "is in progress in another process" not in result.output
+    assert result.exit_code == 0, result.output
+    new = [run for run in store.list_runs() if run.note == "new"]
+    assert [run.status for run in new] == [RunStatus.SUCCEEDED]
 
 
 def test_the_rerun_uses_the_changed_prompt_and_does_not_call_earlier_nodes(

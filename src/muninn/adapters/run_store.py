@@ -3,7 +3,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -146,14 +146,20 @@ class LocalRunStore:
                 ),
             )
 
+    def hold_run(self, run: Run) -> AbstractContextManager[None]:
+        return self._lock_run(run, fcntl.LOCK_EX)
+
+    def read_run(self, run: Run) -> AbstractContextManager[None]:
+        return self._lock_run(run, fcntl.LOCK_SH)
+
     @contextmanager
-    def hold_run(self, run: Run) -> Iterator[None]:
+    def _lock_run(self, run: Run, mode: int) -> Iterator[None]:
         directory = self._run_dir(run)
         directory.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RunInProgressError(
                     f"run {run.id} is in progress in another process"
