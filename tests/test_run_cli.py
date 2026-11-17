@@ -19,6 +19,7 @@ from muninn.cli.app import app
 from muninn.core.models import Billing, NodeStatus, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 from muninn.flow.ports import ChatModel
+from sarif_schema import schema_errors
 
 runner = CliRunner()
 
@@ -554,3 +555,195 @@ def test_rerun_with_a_label_uses_it_as_the_note_of_the_new_run(
 
     assert result.exit_code == 0, result.output
     assert store.get_run(run_id_in(result)).note == "prompt-b"
+
+
+def export_run(
+    store: LocalRunStore,
+    flow: Path,
+    model: ScriptedChatModel,
+    entries: list[dict[str, Any]],
+    *args: str,
+) -> Result:
+    run_id = run_id_in(start(flow, model))
+    store.write_node_result(run_id, "report", {"schema": "findings/1", "findings": entries})
+    return runner.invoke(app, ["run", "export", run_id, "--format", "sarif", *args])
+
+
+def exported_results(result: Result) -> list[dict[str, Any]]:
+    assert result.exit_code == 0, result.output
+    return list(json.loads(result.stdout)["runs"][0]["results"])
+
+
+def test_export_writes_a_schema_valid_sarif_log_with_one_result_per_finding(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    config = finding(
+        title="Hard-coded signing key",
+        kind="hardcoded_secret",
+        cwe=798,
+        location={"file": "config.py", "line": 3},
+        endpoint=None,
+        reason="The JWT secret is a string literal.",
+    )
+
+    result = export_run(store, flow, model, [finding(), config])
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert schema_errors(document) == []
+    assert document["version"] == "2.1.0"
+    driver = document["runs"][0]["tool"]["driver"]
+    assert driver["name"] == "muninn"
+    results = document["runs"][0]["results"]
+    assert [
+        (r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], r["ruleId"])
+        for r in results
+    ] == [("shop/orders.py", "sql_injection"), ("config.py", "hardcoded_secret")]
+    assert [r["locations"][0]["physicalLocation"]["region"]["startLine"] for r in results] == [
+        41,
+        3,
+    ]
+    assert results[0]["message"]["text"] == (
+        "SQL injection in order search\n\n"
+        "The q query parameter is joined into the SQL string and run without escaping."
+    )
+    assert {r["level"] for r in results} == {"warning"}
+
+
+def test_export_of_a_run_with_no_findings_is_a_valid_log_without_results(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(store, flow, model, [])
+
+    assert result.exit_code == 0, result.output
+    assert schema_errors(json.loads(result.stdout)) == []
+    assert exported_results(result) == []
+
+
+def test_export_gives_findings_of_one_kind_one_rule_with_their_cwe_numbers(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    entries = [
+        finding(kind="injection", cwe=89),
+        finding(kind="secret", cwe=798),
+        finding(kind="injection", cwe=78),
+        finding(kind="injection", cwe=89),
+    ]
+
+    result = export_run(store, flow, model, entries)
+
+    results = exported_results(result)
+    rules = json.loads(result.stdout)["runs"][0]["tool"]["driver"]["rules"]
+    assert rules == [
+        {"id": "injection", "properties": {"cwe": [78, 89]}},
+        {"id": "secret", "properties": {"cwe": [798]}},
+    ]
+    assert [(r["ruleId"], r["ruleIndex"]) for r in results] == [
+        ("injection", 0),
+        ("secret", 1),
+        ("injection", 0),
+        ("injection", 0),
+    ]
+    assert [r["properties"]["cwe"] for r in results] == [89, 798, 78, 89]
+
+
+def test_export_lists_evidence_as_related_locations_without_repeats(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    evidence = [
+        {"file": "shop/orders.py", "line": 41},
+        {"file": "shop/db.py", "line": 7},
+        {"file": "shop/orders.py", "line": 41},
+        {"file": "./shop/orders.py", "line": 41},
+        {"file": "shop/orders.py", "line": 12},
+    ]
+
+    result = export_run(store, flow, model, [finding(evidence=evidence), finding()])
+
+    assert schema_errors(json.loads(result.stdout)) == []
+    with_evidence, without = exported_results(result)
+    assert [
+        (
+            r["physicalLocation"]["artifactLocation"]["uri"],
+            r["physicalLocation"]["region"]["startLine"],
+        )
+        for r in with_evidence["relatedLocations"]
+    ] == [("shop/orders.py", 41), ("shop/db.py", 7), ("shop/orders.py", 12)]
+    assert without["relatedLocations"] == []
+
+
+def test_export_records_the_endpoint_when_the_finding_has_one(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(store, flow, model, [finding(), finding(endpoint=None)])
+
+    with_endpoint, without = exported_results(result)
+    assert with_endpoint["properties"]["endpoint"] == {"method": "GET", "path": "/orders/search"}
+    assert without["properties"]["endpoint"] is None
+
+
+def test_export_makes_a_file_path_a_relative_percent_encoded_uri(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    place = {"file": "./app//my views/ü #1.py", "line": 5}
+
+    result = export_run(store, flow, model, [finding(location=place, evidence=[place])])
+
+    assert schema_errors(json.loads(result.stdout)) == []
+    [only] = exported_results(result)
+    location = only["locations"][0]["physicalLocation"]["artifactLocation"]
+    assert location == {"uri": "app/my%20views/%C3%BC%20%231.py", "uriBaseId": "SRCROOT"}
+    assert only["relatedLocations"][0]["physicalLocation"]["artifactLocation"] == location
+
+
+def test_export_with_output_writes_the_file_and_not_standard_output(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, tmp_path: Path
+) -> None:
+    target = tmp_path / "out" / "scan.sarif"
+    target.parent.mkdir()
+
+    result = export_run(store, flow, model, [finding()], "--output", str(target))
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    document = json.loads(target.read_text(encoding="utf-8"))
+    assert schema_errors(document) == []
+    assert len(document["runs"][0]["results"]) == 1
+
+
+def test_export_reads_the_last_findings_result_of_the_run(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+    store.write_node_result(run_id, "auth", {"schema": "findings/1", "findings": [finding()]})
+    store.write_node_result(
+        run_id, "report", {"schema": "findings/1", "findings": [finding(), finding()]}
+    )
+
+    result = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+    assert len(exported_results(result)) == 2
+
+
+def test_export_fails_for_a_run_without_findings_and_for_an_unknown_run(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+
+    without = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+    unknown = runner.invoke(app, ["run", "export", "20200101-000000-aaaa", "--format", "sarif"])
+
+    assert without.exit_code == 1
+    assert f"error: run {run_id} has no findings result to export" in without.stderr
+    assert without.stdout == ""
+    assert unknown.exit_code == 1
+    assert "20200101-000000-aaaa" in unknown.stderr
+
+
+def test_export_needs_a_format_and_refuses_an_unknown_one(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+
+    assert runner.invoke(app, ["run", "export", run_id]).exit_code == 2
+    assert runner.invoke(app, ["run", "export", run_id, "--format", "xml"]).exit_code == 2

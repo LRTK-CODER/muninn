@@ -32,6 +32,8 @@ dev = [
     "pytest-socket",
     "hypothesis",
     "types-pyyaml>=6.0.12.20261113",
+    "jsonschema>=4.26.0",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [tool.ruff]

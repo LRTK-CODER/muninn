@@ -1,6 +1,9 @@
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from enum import StrEnum
+from importlib.metadata import version
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -24,6 +27,7 @@ from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
 from muninn.core.results import Findings
+from muninn.core.sarif import sarif_log
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
@@ -31,6 +35,10 @@ run_app = typer.Typer(name="run", help="Start, resume, and inspect runs.", no_ar
 node_app = typer.Typer(name="node", help="Inspect the nodes of a run.", no_args_is_help=True)
 
 INTERRUPTED_EXIT_CODE = 130
+
+
+class ExportFormat(StrEnum):
+    SARIF = "sarif"
 
 
 @run_app.command("start")
@@ -130,6 +138,29 @@ def show(run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
     except RunNotFoundError as error:
         fail(str(error))
     _print_run(store, run)
+
+
+@run_app.command("export")
+def export(
+    run_id: Annotated[str, typer.Argument(metavar="RUN")],
+    export_format: Annotated[ExportFormat, typer.Option("--format", help="File format to write.")],
+    output: Annotated[
+        Path | None, typer.Option(help="File to write. Defaults to standard output.")
+    ] = None,
+) -> None:
+    store = LocalRunStore(muninn_home())
+    try:
+        run = store.get_run(run_id)
+    except RunNotFoundError as error:
+        fail(str(error))
+    found = _last_findings(store, run.id, store.list_node_runs(run.id))
+    if found is None:
+        fail(f"run {run.id} has no findings result to export")
+    text = json.dumps(sarif_log(found, version("muninn")), indent=2)
+    if output is None:
+        typer.echo(text)
+    else:
+        output.write_text(text + "\n", encoding="utf-8")
 
 
 @node_app.command("show")
