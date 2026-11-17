@@ -130,7 +130,7 @@ def test_the_bundled_auth_flow_loads_with_the_default_registry() -> None:
     assert all(node.prompt.strip() for node in flow.nodes)
 
 
-def test_the_bundled_scan_flow_adds_vulnerabilities_and_shares_the_auth_prompts() -> None:
+def test_the_bundled_scan_flow_reports_each_finding_and_shares_the_auth_prompts() -> None:
     scan = load_flow(resolve_flow("scan"))
     auth = load_flow(resolve_flow("auth"))
 
@@ -139,8 +139,9 @@ def test_the_bundled_scan_flow_adds_vulnerabilities_and_shares_the_auth_prompts(
         ("endpoints", "endpoints"),
         ("auth", "endpoint-auth"),
         ("vulnerabilities", "findings"),
-        ("report", "report"),
+        ("report", "finding-reports"),
     ]
+    assert scan.nodes[3].tools == ["list_files", "read_file", "grep"]
     assert all(str(scan.model_for(node)) == "codex:gpt-5.6-luna" for node in scan.nodes)
     assert scan.nodes[0].prompt == auth.nodes[0].prompt
     assert scan.nodes[1].prompt == auth.nodes[1].prompt
