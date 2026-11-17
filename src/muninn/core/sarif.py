@@ -8,7 +8,6 @@ SARIF_SCHEMA_URL = "https://json.schemastore.org/sarif-2.1.0.json"
 
 
 def sarif_log(findings: Findings, tool_version: str) -> JsonObject:
-    """Build the SARIF 2.1.0 document for the findings of a run."""
     kinds: dict[str, set[int]] = {}
     for finding in findings.findings:
         kinds.setdefault(finding.kind, set()).add(finding.cwe)
@@ -44,7 +43,10 @@ def sarif_log(findings: Findings, tool_version: str) -> JsonObject:
 
 
 def _distinct(places: list[Evidence]) -> list[Evidence]:
-    return list({(place.file, place.line): place for place in places}.values())
+    seen: dict[tuple[str, int], Evidence] = {}
+    for place in places:
+        seen.setdefault((posixpath.normpath(place.file), place.line), place)
+    return list(seen.values())
 
 
 def _location(place: Evidence) -> JsonObject:

@@ -654,6 +654,7 @@ def test_export_lists_evidence_as_related_locations_without_repeats(
         {"file": "shop/orders.py", "line": 41},
         {"file": "shop/db.py", "line": 7},
         {"file": "shop/orders.py", "line": 41},
+        {"file": "./shop/orders.py", "line": 41},
         {"file": "shop/orders.py", "line": 12},
     ]
 
