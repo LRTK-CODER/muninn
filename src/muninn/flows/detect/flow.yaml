@@ -1,0 +1,18 @@
+name: detect
+model: codex:gpt-5.6-luna
+nodes:
+  - id: endpoints
+    kind: agent
+    prompt: ../auth/prompts/endpoints.md
+    tools: [list_files, read_file, grep]
+    output: endpoints
+  - id: auth
+    kind: agent
+    prompt: ../auth/prompts/auth.md
+    tools: [list_files, read_file, grep]
+    output: endpoint-auth
+  - id: vulnerabilities
+    kind: agent
+    prompt: ../scan/prompts/vulnerabilities.md
+    tools: [list_files, read_file, grep]
+    output: findings
