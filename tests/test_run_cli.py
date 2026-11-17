@@ -747,3 +747,205 @@ def test_export_needs_a_format_and_refuses_an_unknown_one(
 
     assert runner.invoke(app, ["run", "export", run_id]).exit_code == 2
     assert runner.invoke(app, ["run", "export", run_id, "--format", "xml"]).exit_code == 2
+
+
+V3_CRITICAL = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+V3_LOW = "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N"
+V3_MEDIUM = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+V3_NONE = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
+V4_CRITICAL = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+V4_MEDIUM = "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:A/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+V4_HIGH = "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
+V4_NONE = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
+
+DETAIL_KEYS = {
+    "cvss_v3_1",
+    "cvss_v4_0",
+    "cvss_reason",
+    "impact",
+    "reproduction",
+    "remediation",
+}
+
+CONFIG_FINDING = finding(
+    title="Hard-coded signing key",
+    kind="hardcoded_secret",
+    cwe=798,
+    location={"file": "config.py", "line": 3},
+    endpoint=None,
+    reason="The JWT secret is a string literal.",
+)
+
+
+def report(number: int, title: str, **changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "finding": number,
+        "title": title,
+        "cvss_v3_1": V3_CRITICAL,
+        "cvss_v4_0": V4_CRITICAL,
+        "cvss_reason": "No login is needed and the whole database can be read.",
+        "impact": "An attacker reads every order.",
+        "reproduction": "Send GET /orders/search?q=%27 and read the error.",
+        "remediation": "Pass q as a bound parameter.",
+    }
+    return {**entry, **changes}
+
+
+def export_with_reports(
+    store: LocalRunStore,
+    flow: Path,
+    model: ScriptedChatModel,
+    entries: list[dict[str, Any]],
+    reports: list[dict[str, Any]],
+) -> Result:
+    run_id = run_id_in(start(flow, model))
+    store.write_node_result(run_id, "auth", {"schema": "findings/1", "findings": entries})
+    store.write_node_result(run_id, "report", {"schema": "finding-reports/1", "reports": reports})
+    return runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+
+def test_export_puts_the_report_of_every_finding_into_its_result(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    low = report(
+        2,
+        CONFIG_FINDING["title"],
+        cvss_v3_1=V3_LOW,
+        cvss_v4_0=V4_HIGH,
+        impact="An attacker signs any token.",
+    )
+    sql = report(1, finding()["title"])
+
+    result = export_with_reports(store, flow, model, [finding(), CONFIG_FINDING], [sql, low])
+
+    assert result.exit_code == 0, result.output
+    assert schema_errors(json.loads(result.stdout)) == []
+    first, second = exported_results(result)
+    assert first["level"] == "error"
+    assert first["properties"] == {
+        "cwe": 89,
+        "endpoint": {"method": "GET", "path": "/orders/search"},
+        "cvss_v3_1": {"vector": V3_CRITICAL, "score": 9.8, "rating": "critical"},
+        "cvss_v4_0": {"vector": V4_CRITICAL, "score": 9.3, "rating": "critical"},
+        "cvss_reason": sql["cvss_reason"],
+        "impact": sql["impact"],
+        "reproduction": sql["reproduction"],
+        "remediation": sql["remediation"],
+    }
+    assert second["level"] == "error"
+    assert second["properties"]["cvss_v3_1"] == {"vector": V3_LOW, "score": 3.1, "rating": "low"}
+    assert second["properties"]["cvss_v4_0"] == {
+        "vector": V4_HIGH,
+        "score": 7.1,
+        "rating": "high",
+    }
+    assert second["properties"]["impact"] == "An attacker signs any token."
+    assert second["properties"]["endpoint"] is None
+
+
+def test_export_gives_a_finding_without_a_report_a_warning_and_no_details(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_with_reports(
+        store,
+        flow,
+        model,
+        [finding(), CONFIG_FINDING],
+        [report(2, CONFIG_FINDING["title"], cvss_v3_1=V3_LOW, cvss_v4_0=V4_NONE)],
+    )
+
+    assert schema_errors(json.loads(result.stdout)) == []
+    without, with_report = exported_results(result)
+    assert without["level"] == "warning"
+    assert set(without["properties"]) == {"cwe", "endpoint"}
+    assert with_report["level"] == "note"
+    assert set(with_report["properties"]) >= DETAIL_KEYS
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"title": "A different title"},
+        {"finding": 2},
+        {"cvss_v3_1": "CVSS:3.1/AV:N"},
+        {"cvss_v4_0": V3_CRITICAL},
+    ],
+    ids=["wrong title", "wrong number", "invalid 3.1 vector", "invalid 4.0 vector"],
+)
+def test_export_ignores_a_report_that_does_not_fit_the_finding(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, bad: dict[str, Any]
+) -> None:
+    result = export_with_reports(
+        store, flow, model, [finding()], [report(1, finding()["title"]) | bad]
+    )
+
+    [only] = exported_results(result)
+    assert only["level"] == "warning"
+    assert set(only["properties"]) == {"cwe", "endpoint"}
+
+
+@pytest.mark.parametrize(
+    ("v3_1", "v4_0", "level"),
+    [
+        (V3_LOW, V4_MEDIUM, "warning"),
+        (V3_MEDIUM, V4_HIGH, "error"),
+        (V3_CRITICAL, V4_NONE, "error"),
+        (V3_MEDIUM, V4_NONE, "warning"),
+        (V3_LOW, V4_NONE, "note"),
+        (V3_NONE, V4_NONE, "note"),
+    ],
+)
+def test_export_sets_the_level_from_the_higher_cvss_rating(
+    store: LocalRunStore,
+    flow: Path,
+    model: ScriptedChatModel,
+    v3_1: str,
+    v4_0: str,
+    level: str,
+) -> None:
+    result = export_with_reports(
+        store,
+        flow,
+        model,
+        [finding()],
+        [report(1, finding()["title"], cvss_v3_1=v3_1, cvss_v4_0=v4_0)],
+    )
+
+    [only] = exported_results(result)
+    assert only["level"] == level
+
+
+def test_export_uses_the_first_usable_report_of_a_finding(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    title = finding()["title"]
+    reports = [
+        report(1, title, cvss_v3_1="not a vector", impact="unusable"),
+        report(1, title, cvss_v3_1=V3_MEDIUM, cvss_v4_0=V4_MEDIUM, impact="first usable"),
+        report(1, title, impact="second usable"),
+    ]
+
+    result = export_with_reports(store, flow, model, [finding()], reports)
+
+    [only] = exported_results(result)
+    assert only["properties"]["impact"] == "first usable"
+    assert only["level"] == "warning"
+
+
+def test_export_reads_the_last_finding_reports_result_of_the_run(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+    title = finding()["title"]
+    store.write_node_result(run_id, "list", {"schema": "findings/1", "findings": [finding()]})
+    store.write_node_result(
+        run_id, "auth", {"schema": "finding-reports/1", "reports": [report(1, title, impact="old")]}
+    )
+    store.write_node_result(
+        run_id, "report", {"schema": "finding-reports/1", "reports": [report(1, title)]}
+    )
+
+    result = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+    [only] = exported_results(result)
+    assert only["properties"]["impact"] == "An attacker reads every order."

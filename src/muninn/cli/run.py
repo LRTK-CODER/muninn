@@ -26,7 +26,7 @@ from muninn.core.errors import (
 from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
-from muninn.core.results import Findings
+from muninn.core.results import FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
@@ -153,10 +153,12 @@ def export(
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
-    found = _last_findings(store, run.id, store.list_node_runs(run.id))
+    nodes = store.list_node_runs(run.id)
+    found = _last_result(store, run.id, nodes, Findings)
     if found is None:
         fail(f"run {run.id} has no findings result to export")
-    text = json.dumps(sarif_log(found, version("muninn")), indent=2)
+    reports = _last_result(store, run.id, nodes, FindingReports)
+    text = json.dumps(sarif_log(found, reports, version("muninn")), indent=2)
     if output is None:
         typer.echo(text)
     else:
@@ -246,16 +248,18 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
         f"{sum(n.output_tokens for n in nodes)}. "
         f"Cost: {cost_text(total_cost(n.cost_usd for n in nodes), (n.billing for n in nodes))}."
     )
-    found = _last_findings(store, run.id, nodes)
+    found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
         _print_findings(found)
 
 
-def _last_findings(store: LocalRunStore, run_id: str, nodes: list[NodeRun]) -> Findings | None:
+def _last_result[T: NodeResult](
+    store: LocalRunStore, run_id: str, nodes: list[NodeRun], schema: type[T]
+) -> T | None:
     for node in reversed(nodes):
         saved = store.read_node_result(run_id, node.node_id)
-        if saved is not None and saved.get("schema") == Findings.schema_id():
-            return Findings.from_json(saved)
+        if saved is not None and saved.get("schema") == schema.schema_id():
+            return schema.from_json(saved)
     return None
 
 
