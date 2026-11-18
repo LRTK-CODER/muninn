@@ -16,3 +16,4 @@ nodes:
     prompt: ../scan/prompts/vulnerabilities.md
     tools: [list_files, read_file, grep]
     output: findings
+    repeat: 2
