@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from muninn.core.checks import Issue, check_result
 from muninn.core.results import (
+    CONTROL_CWES,
     CONTROL_NAMES,
     RESULT_SCHEMAS,
     AnswerControls,
@@ -606,3 +607,57 @@ def test_a_listed_method_or_path_with_stray_spaces_gives_a_clean_name_and_key() 
 
     assert wanted == ["GET /a", "POST /b"]
     assert table(stored("GET", "/a")).left_out([" GET /a", "POST  /b"]) == ["POST  /b"]
+
+
+def controls_table(*entries: dict[str, Any]) -> EndpointControls:
+    return EndpointControls.model_validate({"endpoints": list(entries)})
+
+
+def controlled_endpoint(path: str, kinds: list[str], **cells: dict[str, Any]) -> dict[str, Any]:
+    quiet = {"verdict": "not_applicable", "evidence": []}
+    return {
+        "method": "GET",
+        "path": path,
+        "kinds": kinds,
+        "controls": dict.fromkeys(CONTROL_NAMES, quiet) | cells,
+    }
+
+
+def test_a_result_is_shown_to_later_nodes_whole_by_default() -> None:
+    result = Endpoints.model_validate({"endpoints": [ENDPOINT]})
+
+    assert result.for_later_nodes() == result.to_json()
+
+
+def test_later_nodes_see_only_the_missing_cells_of_a_controls_table() -> None:
+    table = controls_table(
+        controlled_endpoint(
+            "/items/{id}",
+            ["read"],
+            login={"verdict": "present", "evidence": [PLACE]},
+            ownership={
+                "verdict": "missing",
+                "evidence": [{"file": "app.py", "line": 7}, {"file": "db.py", "line": 30}],
+            },
+            injection={"verdict": "missing", "evidence": [{"file": "db.py", "line": 31}]},
+        ),
+        controlled_endpoint("/health", ["other", "read"]),
+    )
+
+    assert table.for_later_nodes() == {
+        "schema": "endpoint-controls/1",
+        "endpoints": [
+            {
+                "method": "GET",
+                "path": "/items/{id}",
+                "kinds": ["read"],
+                "missing": {"ownership": ["app.py:7", "db.py:30"], "injection": ["db.py:31"]},
+            },
+            {"method": "GET", "path": "/health", "kinds": ["other", "read"], "missing": {}},
+        ],
+    }
+
+
+def test_the_cwes_of_the_controls_are_given_for_exactly_the_control_names() -> None:
+    assert set(CONTROL_CWES) == set(CONTROL_NAMES)
+    assert all(CONTROL_CWES[name] for name in CONTROL_NAMES)
