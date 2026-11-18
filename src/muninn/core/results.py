@@ -1,4 +1,6 @@
 import re
+from abc import abstractmethod
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Literal, Self, get_args
 
@@ -57,6 +59,41 @@ class NodeResult(BaseModel):
         if found != cls.schema_id():
             raise ValueError(f"expected schema {cls.schema_id()!r}, found {found!r}")
         return cls.model_validate(body)
+
+
+class ResultInParts(NodeResult):
+    """A result too long for one answer: the model gives it in parts and muninn merges them."""
+
+    part_size: ClassVar[int]
+    list_where: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def answer_schema(cls) -> type[BaseModel]:
+        """What the model fills in for one part."""
+
+    @classmethod
+    @abstractmethod
+    def empty(cls) -> Self:
+        """The result before any part is in."""
+
+    @classmethod
+    @abstractmethod
+    def wanted(cls, earlier: Mapping[str, JsonObject]) -> list[str]:
+        """The names of the entries the result must have, in order."""
+
+    @classmethod
+    @abstractmethod
+    def read_answer(cls, answer: BaseModel) -> tuple[Self, list[Issue]]:
+        """Turn one answer into entries. An entry that cannot be read is left out and reported."""
+
+    @abstractmethod
+    def merged_with(self, later: Self) -> Self:
+        """Entries of `later` replace the entries of the same name. New ones come last."""
+
+    @abstractmethod
+    def left_out(self, wanted: Sequence[str]) -> list[str]:
+        """The wanted names that have no entry yet."""
 
 
 class Evidence(BaseModel):
@@ -292,17 +329,47 @@ def _read_cell(text: str) -> ControlVerdict | None:
     return ControlVerdict.model_validate({"verdict": verdict, "evidence": evidence})
 
 
-class EndpointControls(NodeResult):
+def _named_key(name: str) -> tuple[str, str]:
+    method, _, path = name.partition(" ")
+    return endpoint_key(method, path)
+
+
+class EndpointControls(ResultInParts):
     """For every endpoint, what it does and whether each control is there."""
 
     name: ClassVar[str] = "endpoint-controls"
     version: ClassVar[int] = 1
+    part_size: ClassVar[int] = 25
+    list_where: ClassVar[str] = "endpoints"
 
     endpoints: list[ControlledEndpoint]
 
     @classmethod
-    def read_answer(cls, answer: EndpointControlsAnswer) -> tuple[Self, list[Issue]]:
+    def answer_schema(cls) -> type[BaseModel]:
+        return EndpointControlsAnswer
+
+    @classmethod
+    def empty(cls) -> Self:
+        return cls(endpoints=[])
+
+    @classmethod
+    def wanted(cls, earlier: Mapping[str, JsonObject]) -> list[str]:
+        """The endpoints of the earlier `endpoints` results as `METHOD path`, each once."""
+        names: dict[tuple[str, str], str] = {}
+        for saved in earlier.values():
+            if saved.get("schema") != Endpoints.schema_id():
+                continue
+            for listed in Endpoints.from_json(saved).endpoints:
+                names.setdefault(
+                    endpoint_key(listed.method, listed.path), f"{listed.method} {listed.path}"
+                )
+        return list(names.values())
+
+    @classmethod
+    def read_answer(cls, answer: BaseModel) -> tuple[Self, list[Issue]]:
         """Parse the cells of an answer. An entry with an unreadable cell is left out."""
+        if not isinstance(answer, EndpointControlsAnswer):
+            raise TypeError(f"expected an EndpointControlsAnswer, got {type(answer).__name__}")
         kept: list[ControlledEndpoint] = []
         issues: list[Issue] = []
         given: set[tuple[str, str]] = set()
@@ -342,6 +409,10 @@ class EndpointControls(NodeResult):
         entries = {endpoint_key(e.method, e.path): e for e in self.endpoints}
         entries.update({endpoint_key(e.method, e.path): e for e in later.endpoints})
         return type(self)(endpoints=list(entries.values()))
+
+    def left_out(self, wanted: Sequence[str]) -> list[str]:
+        have = {endpoint_key(e.method, e.path) for e in self.endpoints}
+        return [name for name in wanted if _named_key(name) not in have]
 
 
 class Report(NodeResult):

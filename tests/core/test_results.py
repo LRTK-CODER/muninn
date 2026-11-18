@@ -5,6 +5,7 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
+from muninn.core.checks import Issue, check_result
 from muninn.core.results import (
     CONTROL_NAMES,
     RESULT_SCHEMAS,
@@ -507,3 +508,60 @@ def test_the_endpoint_key_ignores_case_and_placeholder_names() -> None:
     assert endpoint_key(" post", "/a/{x}/b/") == endpoint_key("POST", "/a/{y}/b")
     assert endpoint_key("GET", "/files/{x}.json") == ("GET", "/files/{}.json")
     assert endpoint_key("GET", "/a") != endpoint_key("POST", "/a")
+
+
+def earlier_with(*routes: tuple[str, str]) -> dict[str, Any]:
+    listed = [{**ENDPOINT, "method": method, "path": path} for method, path in routes]
+    return {"endpoints": Endpoints.model_validate({"endpoints": listed}).to_json()}
+
+
+def test_the_wanted_entries_are_the_listed_endpoints_as_listed_each_once_in_order() -> None:
+    earlier = earlier_with(
+        ("GET", "/users/{id}"), ("POST", "/users"), ("GET", "/users/{user_id}"), ("GET", "/a")
+    )
+    earlier["other"] = {"schema": "report/1", "text": "GET /ignored"}
+    earlier["more"] = earlier_with(("DELETE", "/users/{id}"), ("POST", "/users/"))["endpoints"]
+
+    assert EndpointControls.wanted(earlier) == [
+        "GET /users/{id}",
+        "POST /users",
+        "GET /a",
+        "DELETE /users/{id}",
+    ]
+
+
+def test_nothing_is_wanted_when_no_earlier_result_lists_endpoints() -> None:
+    assert EndpointControls.wanted({}) == []
+    assert EndpointControls.wanted({"report": {"schema": "report/1", "text": "t"}}) == []
+    assert EndpointControls.wanted(earlier_with()) == []
+
+
+def test_left_out_names_the_wanted_endpoints_that_have_no_entry_in_wanted_order() -> None:
+    wanted = ["GET /users/{id}", "POST /users", "GET /a", "DELETE /users/{id}"]
+    result = table(stored("post", "/users/"), stored("GET", "/users/{user_id}"))
+
+    assert result.left_out(wanted) == ["GET /a", "DELETE /users/{id}"]
+    assert table().left_out(wanted) == wanted
+    assert result.left_out([]) == []
+
+
+def test_the_left_out_issue_of_the_check_is_reported_where_the_result_says_it_is() -> None:
+    earlier = earlier_with(("GET", "/a"), ("GET", "/b"))
+    wanted = EndpointControls.wanted(earlier)
+
+    partial = table(stored("GET", "/a"))
+    complete = table(stored("GET", "/a"), stored("GET", "/b"))
+
+    def at_list(result: EndpointControls) -> list[Issue]:
+        return [
+            issue
+            for issue in check_result(result, earlier, lambda path: 100)
+            if issue.where == EndpointControls.list_where
+        ]
+
+    left_out_issues = at_list(partial)
+    assert len(left_out_issues) == 1
+    assert partial.left_out(wanted) == ["GET /b"]
+    assert "GET /b" in left_out_issues[0].message
+    assert at_list(complete) == []
+    assert complete.left_out(wanted) == []
