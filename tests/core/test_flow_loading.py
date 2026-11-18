@@ -162,6 +162,20 @@ def test_the_bundled_detect_flow_has_the_detection_nodes_of_the_scan_flow() -> N
     assert detect.nodes == scan.nodes[: len(detect.nodes)]
 
 
+def test_only_the_detect_and_scan_flows_search_for_vulnerabilities_twice() -> None:
+    repeats = {
+        (name, node.id): node.repeat
+        for name in bundled_flow_names()
+        for node in load_flow(resolve_flow(name)).nodes
+    }
+
+    assert {key for key, repeat in repeats.items() if repeat != 1} == {
+        ("detect", "vulnerabilities"),
+        ("scan", "vulnerabilities"),
+    }
+    assert repeats["detect", "vulnerabilities"] == repeats["scan", "vulnerabilities"] == 2
+
+
 def test_every_bundled_flow_loads() -> None:
     for name in bundled_flow_names():
         load_flow(BUNDLED_FLOWS / name / "flow.yaml")
