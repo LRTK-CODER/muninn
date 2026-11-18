@@ -10,6 +10,7 @@ from muninn.core.results import RESULT_SCHEMAS, NodeResult
 
 PROVIDERS = ("anthropic", "openai", "codex")
 TOOL_NAMES = ("list_files", "read_file", "grep")
+MAX_REPEAT = 5
 
 BUNDLED_FLOWS = Path(__file__).resolve().parents[1] / "flows"
 
@@ -56,6 +57,9 @@ class AgentNode(BaseModel):
     tools: list[Literal["list_files", "read_file", "grep"]] = Field(default_factory=list)
     output: str
     model: Annotated[str, AfterValidator(_model_spec)] | None = None
+    repeat: int = Field(
+        default=1, strict=True, ge=1, le=MAX_REPEAT, exclude_if=lambda value: value == 1
+    )
 
 
 class Flow(BaseModel):
@@ -112,7 +116,19 @@ def load_flow(path: Path, schemas: dict[str, type[NodeResult]] | None = None) ->
                 f"{path}: nodes.{index}.output: unknown result schema {node.output!r}, "
                 f"known: {', '.join(sorted(known))}"
             )
+        problem = repeat_problem(index, node, known[node.output])
+        if problem:
+            raise FlowLoadError(f"{path}: {problem}")
     return flow
+
+
+def repeat_problem(index: int, node: AgentNode, schema: type[NodeResult]) -> str | None:
+    if node.repeat > 1 and not schema.merges_passes:
+        return (
+            f"nodes.{index}.repeat: node {node.id!r} has repeat {node.repeat}, but "
+            f"its output {node.output!r} cannot merge the results of several passes"
+        )
+    return None
 
 
 def _inline_prompts(raw: Any, base: Path) -> Any:

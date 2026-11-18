@@ -4,7 +4,7 @@ from typing import ClassVar
 import pytest
 
 from muninn.core.errors import FlowLoadError
-from muninn.core.flow import BUNDLED_FLOWS, bundled_flow_names, load_flow, resolve_flow
+from muninn.core.flow import BUNDLED_FLOWS, Flow, bundled_flow_names, load_flow, resolve_flow
 from muninn.core.results import RESULT_SCHEMAS, NodeResult
 
 
@@ -196,3 +196,57 @@ def test_the_bundled_detect_controls_flow_adds_the_controls_node_to_the_detect_f
     assert controls.nodes[:2] == detect.nodes[:2]
     assert controls.model == detect.model
     assert all(node.prompt.strip() for node in controls.nodes)
+
+
+@pytest.mark.parametrize("repeat", [0, 6, -1, "twice"])
+def test_a_repeat_outside_one_to_five_is_rejected(flow_file: Path, repeat: object) -> None:
+    rewrite(
+        flow_file, "    output: endpoint-auth\n", f"    output: findings\n    repeat: {repeat}\n"
+    )
+
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.repeat"):
+        load_flow(flow_file, SCHEMAS)
+
+
+def test_a_findings_node_can_repeat(flow_file: Path) -> None:
+    rewrite(flow_file, "    output: endpoint-auth\n", "    output: findings\n    repeat: 2\n")
+
+    flow = load_flow(flow_file, SCHEMAS)
+
+    assert [node.repeat for node in flow.nodes] == [2, 1]
+
+
+def test_a_node_whose_output_cannot_merge_passes_cannot_repeat(flow_file: Path) -> None:
+    rewrite(flow_file, "    output: summary\n", "    output: summary\n    repeat: 2\n")
+
+    with pytest.raises(FlowLoadError, match=r"nodes\.1\.repeat.*'report'.*'summary'"):
+        load_flow(flow_file, SCHEMAS)
+
+
+def test_a_flow_that_does_not_repeat_dumps_without_the_key_and_loads_back(
+    flow_file: Path,
+) -> None:
+    flow = load_flow(flow_file, SCHEMAS)
+
+    text = flow.model_dump_json(indent=2)
+
+    assert "repeat" not in text
+    assert Flow.model_validate_json(text) == flow
+
+
+def test_a_repeat_above_one_is_stored_with_the_flow(flow_file: Path) -> None:
+    rewrite(flow_file, "    output: endpoint-auth\n", "    output: findings\n    repeat: 3\n")
+
+    flow = load_flow(flow_file, SCHEMAS)
+
+    assert Flow.model_validate_json(flow.model_dump_json()).nodes[0].repeat == 3
+
+
+@pytest.mark.parametrize("repeat", ["true", "on", '"2"'])
+def test_a_repeat_that_is_not_an_integer_is_rejected(flow_file: Path, repeat: str) -> None:
+    rewrite(
+        flow_file, "    output: endpoint-auth\n", f"    output: findings\n    repeat: {repeat}\n"
+    )
+
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.repeat"):
+        load_flow(flow_file, SCHEMAS)

@@ -10,14 +10,14 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from muninn.core.checks import SourceLines
+from muninn.core.checks import SourceLines, check_result, is_in_source
 from muninn.core.errors import (
     FlowLoadError,
     ModelUnavailableError,
     RunNotResumableError,
     UsageLimitError,
 )
-from muninn.core.flow import AgentNode, Flow, ModelSpec
+from muninn.core.flow import AgentNode, Flow, ModelSpec, repeat_problem
 from muninn.core.models import (
     JsonObject,
     NodeRun,
@@ -29,8 +29,8 @@ from muninn.core.models import (
 )
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price
-from muninn.core.results import RESULT_SCHEMAS, NodeResult
-from muninn.flow.agent import AgentTask, run_agent
+from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult
+from muninn.flow.agent import AgentAnswer, AgentTask, run_agent
 from muninn.flow.ports import (
     ChatModel,
     ModelProvider,
@@ -248,6 +248,10 @@ class Engine:
         return finished
 
     def _steps(self, project: str, flow: Flow, resolve_from: int) -> list[Step]:
+        for index, node in enumerate(flow.nodes):
+            problem = repeat_problem(index, node, self._schema(node))
+            if problem:
+                raise FlowLoadError(problem)
         sandbox = SourceSandbox(self.store.source_dir(project))
         return [
             Step(
@@ -370,12 +374,11 @@ class Engine:
             record(NodeStatus.RUNNING)
             self.observer(NodeStarted(node.id, step.position, total))
             try:
-                answer = run_agent(
+                answer = _run_passes(
                     AgentTask(node, schema, state["_results"], state["_issues"], step.source_lines),
-                    chat.model,
+                    chat,
                     step.tools,
                     transcript,
-                    chat.structured_output,
                 )
                 issues = [issue.to_json() for issue in answer.issues]
                 if issues:
@@ -394,6 +397,25 @@ class Engine:
             return {"_results": {node.id: answer.result}, "_issues": {node.id: issues}}
 
         return RunnableLambda(run_node, name=node.id)
+
+
+def _run_passes(
+    task: AgentTask, chat: ChatModel, tools: Sequence[BaseTool], transcript: Transcript
+) -> AgentAnswer:
+    answer = run_agent(task, chat.model, tools, transcript, chat.structured_output)
+    repeat = task.node.repeat
+    if repeat == 1:
+        return answer
+    merged = task.schema.from_json(answer.result)
+
+    def in_source(cited: Evidence) -> bool:
+        return is_in_source(cited, task.source_lines)
+
+    for number in range(2, repeat + 1):
+        transcript.begin_pass(number, repeat)
+        later = run_agent(task, chat.model, tools, transcript, chat.structured_output)
+        merged = merged.with_later_pass(task.schema.from_json(later.result), in_source)
+    return AgentAnswer(merged.to_json(), check_result(merged, task.earlier, task.source_lines))
 
 
 def _config(run_id: str) -> RunnableConfig:
