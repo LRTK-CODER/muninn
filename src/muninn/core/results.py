@@ -1,7 +1,7 @@
 import posixpath
 import re
 from abc import abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Literal, Self, get_args
 
@@ -65,8 +65,13 @@ class NodeResult(BaseModel):
         """What a node that runs after this one sees of the result."""
         return self.to_json()
 
-    def second_look_question(self, earlier: Mapping[str, JsonObject]) -> str | None:
-        """A question to ask the node once after this result is in, or None."""
+    def second_look_question(
+        self, earlier: Mapping[str, JsonObject], read_files: Collection[str]
+    ) -> str | None:
+        """A question to ask the node once after this result is in, or None.
+
+        `read_files` are the normalized paths the node read in this run.
+        """
         return None
 
     def with_second_look(self, later: Self) -> Self:
@@ -236,11 +241,14 @@ class Findings(NodeResult):
 
     findings: list[Finding]
 
-    def second_look_question(self, earlier: Mapping[str, JsonObject]) -> str | None:
+    def second_look_question(
+        self, earlier: Mapping[str, JsonObject], read_files: Collection[str]
+    ) -> str | None:
         """Ask about the `missing` controls of the earlier controls tables that no finding covers.
 
-        A lead is one evidence line of one `missing` cell. A finding covers it when it is in the
-        same file, within `COVER_LINES` lines, and has a CWE of that control.
+        A lead is one evidence line of one `missing` cell, in a file the node read. A finding
+        covers it when it is in the same file, within `COVER_LINES` lines, and has a CWE of that
+        control.
         """
         tables = [
             table
@@ -254,7 +262,7 @@ class Findings(NodeResult):
             for control, cell in endpoint.controls.cells()
             if cell.verdict == "missing"
             for cited in cell.evidence
-            if not self._covers(control, cited)
+            if posixpath.normpath(cited.file) in read_files and not self._covers(control, cited)
         ]
         if not leads:
             return None

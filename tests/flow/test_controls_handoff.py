@@ -1,13 +1,16 @@
+import json
+import posixpath
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.tools import StructuredTool
 
 from demo import create_project
-from fakes import ScriptedChatModel, text
+from fakes import ScriptedChatModel, text, tool_call
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.flow import AgentNode
 from muninn.core.models import JsonObject, Run, RunStatus
@@ -22,6 +25,7 @@ NODE = AgentNode(id="vulnerabilities", kind="agent", prompt="VULNS", output="fin
 QUESTION_START = "The controls result marked these controls as missing"
 
 Answers = Callable[[int], dict[str, Any]]
+SOURCE_FILES = {"app.py", "other.py"}
 
 
 def lines_of_app(path: str) -> int | None:
@@ -90,19 +94,42 @@ def structured_output(request: pytest.FixtureRequest) -> StructuredOutput:
     return output
 
 
+def read_file(path: str) -> str:
+    if posixpath.normpath(path) not in SOURCE_FILES:
+        return f"error: {path!r} does not exist"
+    return f"{path} (100 lines)"
+
+
 class Session:
-    def __init__(self, store: LocalRunStore, structured_output: StructuredOutput) -> None:
+    def __init__(
+        self,
+        store: LocalRunStore,
+        structured_output: StructuredOutput,
+        reads: Sequence[str] = ("app.py",),
+    ) -> None:
         self.output = structured_output
+        self.reads = reads
         self.conversations: list[list[BaseMessage]] = []
         self.answers: Answers = lambda call: given()
         self.model = ScriptedChatModel(
-            respond=lambda _: text("The source is read."),
+            respond=self._respond,
             answer=self._answer,
             structured_output=structured_output,
         )
         self.transcript = Transcript(
             store, RUN_ID, "vulnerabilities", price=sample_price("gpt-5.6-sol")
         )
+
+    def _respond(self, messages: Sequence[BaseMessage]) -> AIMessage:
+        if self.reads and not any(isinstance(message, ToolMessage) for message in messages):
+            first, *rest = self.reads
+            reply = tool_call("read_file", {"path": first}, "r0")
+            reply.tool_calls.extend(
+                {"id": f"r{number}", "name": "read_file", "args": {"path": path}}
+                for number, path in enumerate(rest, start=1)
+            )
+            return reply
+        return text("The source is read.")
 
     def _answer(self, messages: Sequence[BaseMessage]) -> dict[str, Any]:
         self.conversations.append(list(messages))
@@ -116,7 +143,8 @@ class Session:
             earlier_issues={},
             source_lines=lines_of_app,
         )
-        return run_agent(task, self.model, [], self.transcript, self.output)
+        tools = [StructuredTool.from_function(func=read_file, name="read_file", description="read")]
+        return run_agent(task, self.model, tools, self.transcript, self.output)
 
     def question(self) -> str:
         return self.conversations[1][-1].text
@@ -324,3 +352,87 @@ def test_the_second_look_goes_back_on_the_last_answer_and_is_not_reviewed(
     assert run.conversations[1][-1].type == (
         "tool" if structured_output is StructuredOutput.STRICT_TOOL else "human"
     )
+
+
+def test_a_lead_in_a_file_the_node_never_read_is_not_asked_about_and_costs_no_model_call(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output, reads=("other.py",))
+    run.answers = lambda call: given(finding(50, 89))
+
+    answer = run.run({"controls": missing_login()})
+
+    assert len(run.conversations) == 1
+    assert found_at(answer) == [("app.py", 50, 89)]
+
+
+def test_only_the_leads_in_files_the_node_read_are_asked_about(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output, reads=("./app.py",))
+    run.answers = lambda call: given(finding(50, 89)) if call == 1 else given()
+    controls = table(
+        controlled(
+            "/items",
+            login=cell("missing", ("app.py", 10), ("other.py", 20)),
+            ownership=cell("missing", ("other.py", 30)),
+        )
+    )
+
+    run.run({"controls": controls})
+
+    listed = [line for line in run.question().splitlines() if line.startswith("- ")]
+    assert listed == ["- GET /items, login: app.py:10"]
+
+
+def test_a_read_that_returned_an_error_does_not_count_as_read(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output, reads=("missing.py", "app.py/../missing.py"))
+    run.answers = lambda call: given(finding(50, 89))
+
+    run.run({"controls": missing_login()})
+
+    assert len(run.conversations) == 1
+
+
+def test_a_node_with_no_tools_gets_no_second_look(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output, reads=())
+    run.answers = lambda call: given(finding(50, 89))
+
+    run.run({"controls": missing_login()})
+
+    assert len(run.conversations) == 1
+
+
+def test_when_the_review_keeps_an_earlier_answer_the_second_look_shows_the_kept_result(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output)
+    kept = given(finding(500, 89))
+    worse = given(finding(500, 89), finding(501, 89))
+    run.answers = lambda call: kept if call == 1 else worse if call <= 3 else given()
+
+    answer = run.run({"controls": missing_login()})
+
+    assert len(run.conversations) == 4
+    header = "muninn kept this earlier result of yours, not your last answer:"
+    shown = json.dumps(Findings.model_validate(kept).to_json())
+    assert run.conversations[3][-1].text.startswith(f"{header}\n{shown}\n\n{QUESTION_START}")
+    assert found_at(answer) == [("app.py", 500, 89)]
+
+
+def test_when_the_last_answer_is_kept_the_second_look_message_is_the_question_alone(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output)
+    run.answers = lambda call: given(finding(500, 89)) if call == 1 else given(finding(50, 89))
+
+    run.run({"controls": missing_login()})
+
+    assert len(run.conversations) == 3
+    message = run.conversations[2][-1].text
+    assert message.startswith(QUESTION_START)
+    assert "muninn kept this earlier result" not in message
