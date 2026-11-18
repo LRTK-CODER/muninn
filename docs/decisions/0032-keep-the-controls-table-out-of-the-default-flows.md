@@ -1,6 +1,6 @@
 # 0032. Keep the controls table out of the default flows
 
-- Status: accepted
+- Status: superseded by 0033
 - Date: 2026-11-19
 - Issue: #108, #103
 - Decided by: Claude, under the rule for unattended progress: a limit the user set is kept without asking. The user had not chosen among the three options of #108, and said on 2026-11-18 that the table alone looked better than the table with the second look. The user can overrule this.
