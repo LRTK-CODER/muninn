@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from muninn.core.checks import Issue, SourceLines, check_result
 from muninn.core.flow import AgentNode
 from muninn.core.models import JsonObject
-from muninn.core.results import NodeResult, ResultInParts
+from muninn.core.results import NodeResult, ResultInParts, parse_result
 from muninn.flow.ports import StructuredOutput
 from muninn.flow.transcript import Transcript
 
@@ -105,6 +105,7 @@ def _answer(
     ask = _asker(chat_model, schema, structured_output)
     best: tuple[NodeResult, list[Issue]] | None = None
     mismatch = ""
+    raw: AIMessage | None = None
     for round_number in range(MAX_REVIEW_ROUNDS + 1):
         answer = _invoke(ask, transcript)
         raw = answer["raw"]
@@ -121,9 +122,17 @@ def _answer(
             feedback = f"The {mismatch}\nGive the full corrected result."
         if round_number < MAX_REVIEW_ROUNDS:
             _send_back(transcript, raw, feedback)
-    if best is None:
+    if best is None or raw is None:
         raise AgentError(mismatch)
-    return AgentAnswer(best[0].to_json(), best[1])
+    result, issues = best
+    question = result.second_look_question(task.earlier)
+    if question is not None:
+        _send_back(transcript, raw, question)
+        later = _invoke(ask, transcript).get("parsed")
+        if isinstance(later, schema):
+            result = result.with_second_look(later)
+            issues = check_result(result, task.earlier, task.source_lines)
+    return AgentAnswer(result.to_json(), issues)
 
 
 def _answer_in_parts(
@@ -232,7 +241,13 @@ def _send_back(transcript: Transcript, raw: AIMessage, feedback: str) -> None:
 def _context(earlier: Mapping[str, JsonObject]) -> str:
     if not earlier:
         return "No earlier node has produced a result."
-    return "Results of earlier nodes:\n" + json.dumps(earlier, indent=2)
+    seen = {node_id: _seen_by_later_nodes(saved) for node_id, saved in earlier.items()}
+    return "Results of earlier nodes:\n" + json.dumps(seen, indent=2)
+
+
+def _seen_by_later_nodes(saved: JsonObject) -> JsonObject:
+    result = parse_result(saved)
+    return saved if result is None else result.for_later_nodes()
 
 
 def _earlier_issues(issues: Mapping[str, list[JsonObject]]) -> str:
