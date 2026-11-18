@@ -180,3 +180,19 @@ def test_a_file_path_wins_over_a_bundled_name(
 def test_an_unknown_flow_reference_lists_the_bundled_names(tmp_path: Path) -> None:
     with pytest.raises(FlowLoadError, match="not a flow file or a bundled flow; bundled: auth"):
         resolve_flow(str(tmp_path / "none.yaml"))
+
+
+def test_the_bundled_detect_controls_flow_adds_the_controls_node_to_the_detect_flow() -> None:
+    controls = load_flow(resolve_flow("detect-controls"))
+    detect = load_flow(resolve_flow("detect"))
+
+    assert controls.name == "detect-controls"
+    assert [(node.id, node.output) for node in controls.nodes] == [
+        ("endpoints", "endpoints"),
+        ("auth", "endpoint-auth"),
+        ("controls", "endpoint-controls"),
+        ("vulnerabilities", "findings"),
+    ]
+    assert controls.nodes[:2] == detect.nodes[:2]
+    assert controls.model == detect.model
+    assert all(node.prompt.strip() for node in controls.nodes)

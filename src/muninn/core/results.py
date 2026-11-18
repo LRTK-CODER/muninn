@@ -1,6 +1,7 @@
+import posixpath
 import re
 from abc import abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Literal, Self, get_args
 
@@ -59,6 +60,23 @@ class NodeResult(BaseModel):
         if found != cls.schema_id():
             raise ValueError(f"expected schema {cls.schema_id()!r}, found {found!r}")
         return cls.model_validate(body)
+
+    def for_later_nodes(self) -> JsonObject:
+        """What a node that runs after this one sees of the result."""
+        return self.to_json()
+
+    def second_look_question(
+        self, earlier: Mapping[str, JsonObject], read_files: Collection[str]
+    ) -> str | None:
+        """A question to ask the node once after this result is in, or None.
+
+        `read_files` are the normalized paths the node read in this run.
+        """
+        return None
+
+    def with_second_look(self, later: Self) -> Self:
+        """This result with the entries of the answer to the second look added."""
+        return self
 
 
 class ResultInParts(NodeResult):
@@ -223,6 +241,64 @@ class Findings(NodeResult):
 
     findings: list[Finding]
 
+    def second_look_question(
+        self, earlier: Mapping[str, JsonObject], read_files: Collection[str]
+    ) -> str | None:
+        """Ask about the `missing` controls of the earlier controls tables that no finding covers.
+
+        A lead is one evidence line of one `missing` cell, in a file the node read. A finding
+        covers it when it is in the same file, within `COVER_LINES` lines, and has a CWE of that
+        control.
+        """
+        tables = [
+            table
+            for saved in earlier.values()
+            if isinstance(table := parse_result(saved), EndpointControls)
+        ]
+        leads = [
+            f"- {endpoint.method} {endpoint.path}, {control}: {cited.file}:{cited.line}"
+            for table in tables
+            for endpoint in table.endpoints
+            for control, cell in endpoint.controls.cells()
+            if cell.verdict == "missing"
+            for cited in cell.evidence
+            if posixpath.normpath(cited.file) in read_files and not self._covers(control, cited)
+        ]
+        if not leads:
+            return None
+        return (
+            "The controls result marked these controls as missing, and your findings have "
+            "nothing for them at these lines:\n"
+            + "\n".join(dict.fromkeys(leads))
+            + "\n\nLook at each line again. Add a finding for each one that is a real flaw, "
+            "with the CWE of the checklist item that fits. Leave out the ones where the code "
+            "shows the flaw is not there. Give only the findings you add. muninn keeps the "
+            "findings you already gave."
+        )
+
+    def _covers(self, control: str, lead: Evidence) -> bool:
+        file = posixpath.normpath(lead.file)
+        return any(
+            posixpath.normpath(finding.location.file) == file
+            and abs(finding.location.line - lead.line) <= COVER_LINES
+            and finding.cwe in CONTROL_CWES[control]
+            for finding in self.findings
+        )
+
+    def with_second_look(self, later: Self) -> Self:
+        """The findings of `later` come last, except those the result already has."""
+        kept = list(self.findings)
+        seen = {_finding_key(finding) for finding in kept}
+        for finding in later.findings:
+            if _finding_key(finding) not in seen:
+                seen.add(_finding_key(finding))
+                kept.append(finding)
+        return type(self)(findings=kept)
+
+
+def _finding_key(finding: Finding) -> tuple[str, int, int]:
+    return posixpath.normpath(finding.location.file), finding.location.line, finding.cwe
+
 
 Verdict = Literal["present", "missing", "not_applicable"]
 EndpointKind = Literal[
@@ -256,6 +332,23 @@ CONTROL_NAMES = (
     "workflow",
     "csrf",
 )
+
+CONTROL_CWES: Mapping[str, frozenset[int]] = {
+    "login": frozenset({306}),
+    "ownership": frozenset({639}),
+    "role": frozenset({862, 863, 807}),
+    "injection": frozenset({89, 78, 94, 1336, 502, 611, 1236}),
+    "file": frozenset({22, 434}),
+    "fields": frozenset({915}),
+    "output": frozenset({79, 601, 918}),
+    "response": frozenset({200, 532}),
+    "attempts": frozenset({307}),
+    "enumeration": frozenset({204}),
+    "tokens": frozenset({330, 640, 613}),
+    "workflow": frozenset({840}),
+    "csrf": frozenset({352}),
+}
+COVER_LINES = 3
 
 
 class ControlVerdict(BaseModel):
@@ -444,6 +537,25 @@ class EndpointControls(ResultInParts):
         have = {endpoint_key(e.method, e.path) for e in self.endpoints}
         return [name for name in wanted if _named_key(name) not in have]
 
+    def for_later_nodes(self) -> JsonObject:
+        """Every endpoint with its kinds, and for each control that is `missing`, its evidence."""
+        return {
+            "schema": self.schema_id(),
+            "endpoints": [
+                {
+                    "method": endpoint.method,
+                    "path": endpoint.path,
+                    "kinds": list(endpoint.kinds),
+                    "missing": {
+                        control: [f"{cited.file}:{cited.line}" for cited in cell.evidence]
+                        for control, cell in endpoint.controls.cells()
+                        if cell.verdict == "missing"
+                    },
+                }
+                for endpoint in self.endpoints
+            ],
+        }
+
 
 class Report(NodeResult):
     """A short written summary of the earlier results, for a person to read."""
@@ -480,3 +592,17 @@ RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
     schema.name: schema
     for schema in (Endpoints, EndpointAuth, EndpointControls, Findings, Report, FindingReports)
 }
+
+
+def parse_result(saved: JsonObject) -> NodeResult | None:
+    """The result a saved JSON holds, or None when its schema is unknown or it does not validate."""
+    schema = saved.get("schema")
+    if not isinstance(schema, str):
+        return None
+    result_type = RESULT_SCHEMAS.get(schema.rpartition("/")[0])
+    if result_type is None:
+        return None
+    try:
+        return result_type.from_json(saved)
+    except ValueError:
+        return None

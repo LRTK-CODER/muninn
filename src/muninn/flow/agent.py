@@ -1,5 +1,6 @@
 import json
-from collections.abc import Mapping, Sequence
+import posixpath
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from muninn.core.checks import Issue, SourceLines, check_result
 from muninn.core.flow import AgentNode
 from muninn.core.models import JsonObject
-from muninn.core.results import NodeResult, ResultInParts
+from muninn.core.results import NodeResult, ResultInParts, parse_result
 from muninn.flow.ports import StructuredOutput
 from muninn.flow.transcript import Transcript
 
@@ -22,7 +23,7 @@ MAX_REVIEW_ROUNDS = 2
 FINAL_INSTRUCTION = (
     "You are done with tools. Give the final result of this node as the structured answer."
 )
-
+KEPT_EARLIER = "muninn kept this earlier result of yours, not your last answer:"
 
 STRUCTURED_OUTPUT: Mapping[StructuredOutput, dict[str, Any]] = {
     StructuredOutput.STRICT_TOOL: {"method": "function_calling", "strict": True},
@@ -64,16 +65,17 @@ def run_agent(
     transcript.add("muninn", HumanMessage(_context(task.earlier)))
     if any(task.earlier_issues.values()):
         transcript.add("muninn", HumanMessage(_earlier_issues(task.earlier_issues)))
-    _use_tools(chat_model, tools, transcript)
+    read_files = _use_tools(chat_model, tools, transcript)
     if parts is not None:
         return _answer_in_parts(task, wanted, chat_model, transcript, structured_output)
     transcript.add("muninn", HumanMessage(FINAL_INSTRUCTION))
-    return _answer(task, chat_model, transcript, structured_output)
+    return _answer(task, chat_model, transcript, structured_output, read_files)
 
 
 def _use_tools(
     chat_model: BaseChatModel, tools: Sequence[BaseTool], transcript: Transcript
-) -> None:
+) -> set[str]:
+    read_files: set[str] = set()
     by_name = {tool.name: tool for tool in tools}
     caller = chat_model.bind_tools(list(tools)) if tools else chat_model
     for _ in range(MAX_MODEL_CALLS):
@@ -82,15 +84,14 @@ def _use_tools(
             raise AgentError(f"model returned {type(reply).__name__}, expected an AI message")
         transcript.add("assistant", reply)
         if not reply.tool_calls:
-            return
+            return read_files
         for call in reply.tool_calls:
+            content = _call_tool(by_name.get(call["name"]), call["args"])
+            path = call["args"].get("path")
+            if call["name"] == "read_file" and isinstance(path, str) and not _failed(content):
+                read_files.add(posixpath.normpath(path))
             transcript.add(
-                "tool",
-                ToolMessage(
-                    content=_call_tool(by_name.get(call["name"]), call["args"]),
-                    tool_call_id=call["id"],
-                    name=call["name"],
-                ),
+                "tool", ToolMessage(content=content, tool_call_id=call["id"], name=call["name"])
             )
     raise AgentError(f"no final answer after {MAX_MODEL_CALLS} model calls")
 
@@ -100,16 +101,20 @@ def _answer(
     chat_model: BaseChatModel,
     transcript: Transcript,
     structured_output: StructuredOutput,
+    read_files: Collection[str],
 ) -> AgentAnswer:
     schema = task.schema
     ask = _asker(chat_model, schema, structured_output)
     best: tuple[NodeResult, list[Issue]] | None = None
+    last: NodeResult | None = None
     mismatch = ""
+    raw: AIMessage | None = None
     for round_number in range(MAX_REVIEW_ROUNDS + 1):
         answer = _invoke(ask, transcript)
         raw = answer["raw"]
         parsed = answer.get("parsed")
         if isinstance(parsed, schema):
+            last = parsed
             issues = check_result(parsed, task.earlier, task.source_lines)
             if best is None or len(issues) < len(best[1]):
                 best = parsed, issues
@@ -121,9 +126,19 @@ def _answer(
             feedback = f"The {mismatch}\nGive the full corrected result."
         if round_number < MAX_REVIEW_ROUNDS:
             _send_back(transcript, raw, feedback)
-    if best is None:
+    if best is None or raw is None:
         raise AgentError(mismatch)
-    return AgentAnswer(best[0].to_json(), best[1])
+    result, issues = best
+    question = result.second_look_question(task.earlier, read_files)
+    if question is not None:
+        if result is not last:
+            question = f"{KEPT_EARLIER}\n{json.dumps(result.to_json())}\n\n{question}"
+        _send_back(transcript, raw, question)
+        later = _invoke(ask, transcript).get("parsed")
+        if isinstance(later, schema):
+            result = result.with_second_look(later)
+            issues = check_result(result, task.earlier, task.source_lines)
+    return AgentAnswer(result.to_json(), issues)
 
 
 def _answer_in_parts(
@@ -232,7 +247,13 @@ def _send_back(transcript: Transcript, raw: AIMessage, feedback: str) -> None:
 def _context(earlier: Mapping[str, JsonObject]) -> str:
     if not earlier:
         return "No earlier node has produced a result."
-    return "Results of earlier nodes:\n" + json.dumps(earlier, indent=2)
+    seen = {node_id: _seen_by_later_nodes(saved) for node_id, saved in earlier.items()}
+    return "Results of earlier nodes:\n" + json.dumps(seen, indent=2)
+
+
+def _seen_by_later_nodes(saved: JsonObject) -> JsonObject:
+    result = parse_result(saved)
+    return saved if result is None else result.for_later_nodes()
 
 
 def _earlier_issues(issues: Mapping[str, list[JsonObject]]) -> str:
@@ -241,6 +262,10 @@ def _earlier_issues(issues: Mapping[str, list[JsonObject]]) -> str:
         "muninn's checks still found these issues in earlier results after review. "
         "Treat the affected entries with care:\n" + json.dumps(left, indent=2)
     )
+
+
+def _failed(content: str) -> bool:
+    return content.startswith("error:")
 
 
 def _call_tool(tool: BaseTool | None, args: dict[str, Any]) -> str:
