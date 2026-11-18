@@ -149,6 +149,14 @@ def _check_endpoint_controls(
                     f"{label} is not in the endpoints result; use a method and path from that list",
                 )
             )
+        if source is not None and (endpoint.method, endpoint.path) != (source.method, source.path):
+            issues.append(
+                Issue(
+                    at,
+                    f"{label!r} is written differently from the endpoints result; "
+                    f"write it as the listed {source.method} {source.path}",
+                )
+            )
         if not endpoint.kinds:
             issues.append(Issue(f"{at}.kinds", f"{label}: give at least one kind"))
         must = _must_judge(endpoint, source)

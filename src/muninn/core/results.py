@@ -271,18 +271,24 @@ _CELL_GRAMMAR = (
     "write the verdict (present, missing, or not_applicable) and then zero or more file:line "
     "items, all separated by spaces, as in 'missing auth.py:38'"
 )
+_EVIDENCE_ITEM = re.compile(r"\s+(?P<file>\S(?:.*?\S)?):(?P<line>[0-9]{1,9})(?=\s|\Z)")
 
 
 def _read_cell(text: str) -> ControlVerdict | None:
-    verdict, *items = text.split() or [""]
+    stripped = text.strip()
+    verdict = stripped.split(maxsplit=1)[0] if stripped else ""
     if verdict not in get_args(Verdict):
         return None
-    evidence: list[dict[str, str | int]] = []
-    for item in items:
-        file, _, line = item.rpartition(":")
-        if not file or not (line.isascii() and line.isdecimal()) or int(line) < 1:
-            return None
-        evidence.append({"file": file, "line": int(line)})
+    rest = stripped[len(verdict) :]
+    items = list(_EVIDENCE_ITEM.finditer(rest))
+    if "".join(item.group() for item in items) != rest:
+        return None
+    lines = [int(item["line"]) for item in items]
+    if min(lines, default=1) < 1:
+        return None
+    evidence = [
+        {"file": item["file"], "line": line} for item, line in zip(items, lines, strict=True)
+    ]
     return ControlVerdict.model_validate({"verdict": verdict, "evidence": evidence})
 
 
@@ -299,7 +305,19 @@ class EndpointControls(NodeResult):
         """Parse the cells of an answer. An entry with an unreadable cell is left out."""
         kept: list[ControlledEndpoint] = []
         issues: list[Issue] = []
+        given: set[tuple[str, str]] = set()
         for index, entry in enumerate(answer.endpoints):
+            key = endpoint_key(entry.method, entry.path)
+            if key in given:
+                issues.append(
+                    Issue(
+                        f"endpoints[{index}]",
+                        f"{entry.method} {entry.path} appears twice in this answer; "
+                        "give each endpoint once",
+                    )
+                )
+                continue
+            given.add(key)
             cells = {name: _read_cell(getattr(entry.controls, name)) for name in CONTROL_NAMES}
             unreadable = [name for name, cell in cells.items() if cell is None]
             issues += [

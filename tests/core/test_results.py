@@ -387,6 +387,10 @@ def test_the_strict_function_schema_of_the_answer_is_closed_and_all_strings() ->
         ("  missing   auth.py:38\n", "missing", [("auth.py", 38)]),
         ("missing C:/src/auth.py:7", "missing", [("C:/src/auth.py", 7)]),
         ("present", "present", []),
+        ("present routes/User Routes.php:42", "present", [("routes/User Routes.php", 42)]),
+        ("present a b.py:3 c.py:4", "present", [("a b.py", 3), ("c.py", 4)]),
+        ("present a.py:3\nc.py:4", "present", [("a.py", 3), ("c.py", 4)]),
+        ("missing a.py:123456789", "missing", [("a.py", 123456789)]),
     ],
 )
 def test_a_readable_cell_becomes_a_verdict_and_evidence(
@@ -411,7 +415,11 @@ UNREADABLE = [
     "missing auth.py:3x",
     "missing auth.py:\u00b2",
     "auth.py:38",
-    "missing auth.py:38, a.py:4",
+    "missing auth.py:38, a.py",
+    "present x.py:43abc",
+    "present some words",
+    "missing a.py:1234567890",
+    "missing a.py:" + "9" * 5000,
 ]
 
 
@@ -443,6 +451,24 @@ def test_each_unreadable_cell_of_one_entry_is_its_own_issue() -> None:
         "endpoints[0].controls.login",
         "endpoints[0].controls.csrf",
     ]
+
+
+def test_a_second_row_for_one_endpoint_in_one_answer_is_left_out_and_reported() -> None:
+    result, issues = EndpointControls.read_answer(
+        answer(
+            written("GET", "/me", login="present a.py:1"),
+            written("GET", "/ping"),
+            written("get", "/me", login="missing a.py:2"),
+        )
+    )
+
+    assert [e.path for e in result.endpoints] == ["/me", "/ping"]
+    assert result.endpoints[0].controls.login.verdict == "present"
+    [issue] = issues
+    assert issue.where == "endpoints[2]"
+    assert "get /me" in issue.message
+    assert "twice" in issue.message
+    assert "once" in issue.message
 
 
 def test_merging_replaces_the_same_endpoint_keeps_the_rest_and_appends_new_ones() -> None:

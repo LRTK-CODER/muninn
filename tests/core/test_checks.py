@@ -462,12 +462,12 @@ def test_controls_with_no_earlier_endpoints_result_skip_the_list_rules() -> None
 
 
 def test_a_repeated_controls_entry_is_an_issue_at_the_repeat() -> None:
-    result = table(controlled(), controlled(path="/users/{id}"), USERS)
+    result = table(controlled(), controlled(), USERS)
 
     issues = check_result(result, LISTED, lines)
 
     assert places(issues) == ["endpoints[1]"]
-    assert issues[0].message.startswith("GET /users/{id} repeats endpoints[0]")
+    assert issues[0].message.startswith("GET /users/{user_id} repeats endpoints[0]")
 
 
 def test_an_entry_not_in_the_endpoints_result_is_an_issue() -> None:
@@ -479,10 +479,23 @@ def test_an_entry_not_in_the_endpoints_result_is_an_issue() -> None:
     assert issues[0].message.startswith("DELETE /users is not in the endpoints result")
 
 
-def test_an_entry_with_another_placeholder_name_is_in_the_endpoints_result() -> None:
+def test_an_entry_with_another_placeholder_name_is_matched_but_must_be_written_as_listed() -> None:
     result = table(controlled(path="/users/{id}"), USERS)
 
-    assert check_result(result, LISTED, lines) == []
+    issues = check_result(result, LISTED, lines)
+
+    assert places(issues) == ["endpoints[0]"]
+    assert "GET /users/{user_id}" in issues[0].message
+
+
+def test_an_entry_written_differently_from_the_list_is_asked_to_use_the_listed_form() -> None:
+    result = table(controlled("get", "/users/{user_id}?full=1"), USERS)
+
+    issues = check_result(result, LISTED, lines)
+
+    assert places(issues) == ["endpoints[0]"]
+    assert "'get /users/{user_id}?full=1'" in issues[0].message
+    assert "GET /users/{user_id}" in issues[0].message
 
 
 def test_an_entry_with_no_kinds_is_an_issue() -> None:
