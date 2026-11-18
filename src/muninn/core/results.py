@@ -1,7 +1,7 @@
 import posixpath
 import re
 from abc import abstractmethod
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Literal, Self, get_args
 
@@ -12,6 +12,8 @@ from muninn.core.models import JsonObject
 _PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
 _SLASHES = re.compile(r"/{2,}")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.-]*)\}")
+
+type InSource = Callable[["Evidence"], bool]
 
 
 def normalize_path(path: str) -> str:
@@ -45,6 +47,7 @@ class NodeResult(BaseModel):
 
     name: ClassVar[str]
     version: ClassVar[int]
+    merges_passes: ClassVar[bool] = False
 
     @classmethod
     def schema_id(cls) -> str:
@@ -77,6 +80,13 @@ class NodeResult(BaseModel):
     def with_second_look(self, later: Self) -> Self:
         """This result with the entries of the answer to the second look added."""
         return self
+
+    def with_later_pass(self, later: Self, in_source: InSource) -> Self:
+        """This result, kept from earlier passes, with what a later pass of the node added.
+
+        `in_source` says whether a cited file and line exist in the project source.
+        """
+        raise NotImplementedError(f"{self.schema_id()} cannot merge the results of several passes")
 
 
 class ResultInParts(NodeResult):
@@ -238,6 +248,7 @@ class Findings(NodeResult):
 
     name: ClassVar[str] = "findings"
     version: ClassVar[int] = 1
+    merges_passes: ClassVar[bool] = True
 
     findings: list[Finding]
 
@@ -295,6 +306,37 @@ class Findings(NodeResult):
                 kept.append(finding)
         return type(self)(findings=kept)
 
+    def with_later_pass(self, later: Self, in_source: InSource) -> Self:
+        """The findings of `later` come last, except those that repeat a kept finding.
+
+        A finding repeats another when it has the same file and CWE and a line at most
+        `SAME_FINDING_LINES` away. Only a kept finding whose location is in the source
+        suppresses a repeat. Findings of `later` never drop each other.
+        """
+        added = [
+            finding
+            for finding in later.findings
+            if not any(
+                in_source(kept.location) and _same_finding(kept, finding) for kept in self.findings
+            )
+        ]
+        return type(self)(findings=[*self.findings, *added])
+
+
+def normalized_file(path: str) -> str:
+    path = path.replace("\\", "/")
+    while path.startswith(("./", "/")):
+        path = path.removeprefix("./").lstrip("/")
+    return path
+
+
+def _same_finding(kept: Finding, other: Finding) -> bool:
+    return (
+        kept.cwe == other.cwe
+        and normalized_file(kept.location.file) == normalized_file(other.location.file)
+        and abs(kept.location.line - other.location.line) <= SAME_FINDING_LINES
+    )
+
 
 def _finding_key(finding: Finding) -> tuple[str, int, int]:
     return posixpath.normpath(finding.location.file), finding.location.line, finding.cwe
@@ -349,6 +391,7 @@ CONTROL_CWES: Mapping[str, frozenset[int]] = {
     "csrf": frozenset({352}),
 }
 COVER_LINES = 3
+SAME_FINDING_LINES = 10
 
 
 class ControlVerdict(BaseModel):

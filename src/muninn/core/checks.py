@@ -374,6 +374,10 @@ def _path_parameter_issues(at: str, endpoint: ListedEndpoint) -> list[Issue]:
     return issues
 
 
+def is_in_source(cited: Evidence, lines: SourceLines) -> bool:
+    return not _line_issues("", cited, lines)
+
+
 def _evidence_issues(at: str, evidence: Sequence[Evidence], lines: SourceLines) -> list[Issue]:
     return [
         issue

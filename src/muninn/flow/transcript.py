@@ -68,6 +68,16 @@ class Transcript:
             )
         return message
 
+    def begin_pass(self, number: int, total: int) -> None:
+        """Start a new pass of the node: the model sees no messages, the counters keep adding."""
+        self.messages = []
+        line: JsonObject = {
+            "role": "muninn",
+            "content": f"pass {number} of {total}",
+            "at": datetime.now(UTC).isoformat(),
+        }
+        self._store.append_message(self._run_id, self._node_id, line)
+
     def _count(self, message: AIMessage) -> JsonObject:
         metadata = message.usage_metadata
         if metadata is None:

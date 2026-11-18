@@ -5,6 +5,7 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
+from benchmarks.scoring.vulnerabilities import normalize_file
 from muninn.core.checks import Issue, check_result
 from muninn.core.results import (
     CONTROL_CWES,
@@ -15,10 +16,14 @@ from muninn.core.results import (
     EndpointControls,
     EndpointControlsAnswer,
     Endpoints,
+    Evidence,
+    Finding,
     FindingReports,
     Findings,
+    InSource,
     earlier_listed,
     endpoint_key,
+    normalized_file,
 )
 
 PLACE = {"file": "app/users.py", "line": 12}
@@ -661,3 +666,150 @@ def test_later_nodes_see_only_the_missing_cells_of_a_controls_table() -> None:
 def test_the_cwes_of_the_controls_are_given_for_exactly_the_control_names() -> None:
     assert set(CONTROL_CWES) == set(CONTROL_NAMES)
     assert all(CONTROL_CWES[name] for name in CONTROL_NAMES)
+
+
+def found(file: str, line: int, cwe: int = 89, title: str = "t") -> Finding:
+    place = {"file": file, "line": line}
+    return Finding.model_validate(
+        {
+            "title": title,
+            "kind": "k",
+            "cwe": cwe,
+            "location": place,
+            "endpoint": None,
+            "reason": "r",
+            "evidence": [place],
+        }
+    )
+
+
+def as_findings(*findings: Finding) -> Findings:
+    return Findings(findings=list(findings))
+
+
+def anywhere(cited: Evidence) -> bool:
+    return True
+
+
+def merged(
+    kept: list[Finding], later: list[Finding], in_source: InSource = anywhere
+) -> list[tuple[str, int, int]]:
+    result = as_findings(*kept).with_later_pass(as_findings(*later), in_source)
+    return [(f.location.file, f.location.line, f.cwe) for f in result.findings]
+
+
+def test_only_findings_can_merge_passes() -> None:
+    assert [name for name, schema in RESULT_SCHEMAS.items() if schema.merges_passes] == ["findings"]
+
+
+@pytest.mark.parametrize(
+    ("line", "count"),
+    [(100, 1), (110, 1), (90, 1), (111, 2), (89, 2)],
+)
+def test_a_later_finding_within_ten_lines_of_a_kept_one_is_dropped(line: int, count: int) -> None:
+    result = merged([found("a.py", 100)], [found("a.py", line)])
+
+    assert len(result) == count
+
+
+def test_a_different_cwe_or_file_is_a_different_finding() -> None:
+    result = merged([found("a.py", 100)], [found("a.py", 100, cwe=79), found("b.py", 100)])
+
+    assert result == [("a.py", 100, 89), ("a.py", 100, 79), ("b.py", 100, 89)]
+
+
+@pytest.mark.parametrize("spelling", ["./a.py", "/a.py", "a.py", ".//./a.py"])
+def test_files_are_compared_by_their_normal_form(spelling: str) -> None:
+    assert merged([found("a.py", 5)], [found(spelling, 5)]) == [("a.py", 5, 89)]
+
+
+def test_a_path_that_only_normalizes_with_dot_dot_is_a_different_file() -> None:
+    assert len(merged([found("a.py", 5)], [found("b/../a.py", 5)])) == 2
+
+
+@pytest.mark.parametrize("spelling", ["a\\b.py", "./a/b.py", "/a/b.py"])
+def test_backslashes_and_leading_dots_and_slashes_do_not_make_a_new_file(spelling: str) -> None:
+    assert merged([found("a/b.py", 5)], [found(spelling, 5)]) == [("a/b.py", 5, 89)]
+
+
+def test_the_first_passs_finding_is_the_one_kept() -> None:
+    first, again = found("a.py", 5, title="first"), found("./a.py", 7, title="again")
+
+    result = as_findings(first).with_later_pass(as_findings(again), anywhere)
+
+    assert [f.title for f in result.findings] == ["first"]
+
+
+def test_findings_of_the_same_pass_keep_each_other() -> None:
+    result = merged([found("a.py", 5)], [found("b.py", 20), found("b.py", 22)])
+
+    assert result == [("a.py", 5, 89), ("b.py", 20, 89), ("b.py", 22, 89)]
+
+
+def test_three_passes_merge_from_left_to_right() -> None:
+    first = as_findings(found("a.py", 5))
+    second = as_findings(found("a.py", 16), found("a.py", 40))
+    third = as_findings(found("a.py", 3), found("a.py", 20), found("a.py", 45), found("a.py", 80))
+
+    result = first.with_later_pass(second, anywhere).with_later_pass(third, anywhere)
+
+    assert [f.location.line for f in result.findings] == [5, 16, 40, 80]
+
+
+def test_a_result_type_that_cannot_merge_passes_says_so() -> None:
+    with pytest.raises(NotImplementedError, match="endpoints/2"):
+        Endpoints(endpoints=[]).with_later_pass(Endpoints(endpoints=[]), anywhere)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "a.py",
+        "./a.py",
+        "/a.py",
+        ".//a.py",
+        "./././a.py",
+        "/./a.py",
+        "a\\b.py",
+        ".\\a.py",
+        "\\a.py",
+        "a/./b.py",
+        "../a.py",
+        "",
+        "./",
+        "/",
+        "//srv/a.py",
+    ],
+)
+def test_the_file_normal_form_matches_the_benchmark_scoring(path: str) -> None:
+    assert normalized_file(path) == normalize_file(path)
+
+
+def only_in(*files: str) -> InSource:
+    return lambda cited: cited.file in files
+
+
+def test_a_kept_finding_that_is_not_in_the_source_does_not_suppress_a_later_one() -> None:
+    result = merged(
+        [found("/pkg/api.py", 10)], [found("pkg/api.py", 10)], in_source=only_in("pkg/api.py")
+    )
+
+    assert result == [("/pkg/api.py", 10, 89), ("pkg/api.py", 10, 89)]
+
+
+def test_a_kept_finding_that_is_in_the_source_still_suppresses_a_later_one() -> None:
+    result = merged(
+        [found("pkg/api.py", 10)], [found("/pkg/api.py", 12)], in_source=only_in("pkg/api.py")
+    )
+
+    assert result == [("pkg/api.py", 10, 89)]
+
+
+def test_a_later_finding_that_is_not_in_the_source_is_dropped_when_a_kept_one_in_it_matches() -> (
+    None
+):
+    result = merged(
+        [found("pkg/api.py", 10)], [found("/pkg/api.py", 10)], in_source=only_in("pkg/api.py")
+    )
+
+    assert result == [("pkg/api.py", 10, 89)]
