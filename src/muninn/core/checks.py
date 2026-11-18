@@ -18,7 +18,9 @@ from muninn.core.results import (
     Findings,
     ListedEndpoint,
     NodeResult,
+    earlier_listed,
     endpoint_key,
+    listed_name,
 )
 from muninn.core.results import (
     Issue as Issue,
@@ -132,7 +134,7 @@ _KIND_RULES = (
 def _check_endpoint_controls(
     result: EndpointControls, earlier: Mapping[str, JsonObject], lines: SourceLines
 ) -> list[Issue]:
-    listed = _earlier_listed(earlier)
+    listed = earlier_listed(earlier)
     issues: list[Issue] = []
     seen: _Seen = {}
     for index, endpoint in enumerate(result.endpoints):
@@ -149,12 +151,12 @@ def _check_endpoint_controls(
                     f"{label} is not in the endpoints result; use a method and path from that list",
                 )
             )
-        if source is not None and (endpoint.method, endpoint.path) != (source.method, source.path):
+        if source is not None and label != listed_name(source):
             issues.append(
                 Issue(
                     at,
                     f"{label!r} is written differently from the endpoints result; "
-                    f"write it as the listed {source.method} {source.path}",
+                    f"write it as the listed {listed_name(source)}",
                 )
             )
         if not endpoint.kinds:
@@ -166,7 +168,7 @@ def _check_endpoint_controls(
             )
     if listed is not None:
         left_out = [
-            f"{listed_endpoint.method} {listed_endpoint.path}"
+            listed_name(listed_endpoint)
             for key, listed_endpoint in listed.items()
             if key not in seen
         ]
@@ -212,20 +214,6 @@ def _must_judge(endpoint: ControlledEndpoint, source: ListedEndpoint | None) -> 
         if rule.kinds & set(endpoint.kinds) and (has_body or not rule.needs_request_body)
         for control in rule.controls
     }
-
-
-def _earlier_listed(
-    earlier: Mapping[str, JsonObject],
-) -> dict[tuple[str, str], ListedEndpoint] | None:
-    """The endpoints of the earlier `endpoints` results by key, or None when there is none."""
-    results = [
-        Endpoints.from_json(saved)
-        for saved in earlier.values()
-        if saved.get("schema") == Endpoints.schema_id()
-    ]
-    if not results:
-        return None
-    return {endpoint_key(e.method, e.path): e for result in results for e in result.endpoints}
 
 
 def _check_findings(

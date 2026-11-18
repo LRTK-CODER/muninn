@@ -614,3 +614,26 @@ def test_endpoints_the_table_leaves_out_are_one_issue() -> None:
     assert places(issues) == ["endpoints"]
     assert "GET /a, GET /b" in issues[0].message
     assert "GET /users" not in issues[0].message
+
+
+def test_an_endpoint_listed_twice_is_written_as_its_first_spelling_everywhere() -> None:
+    earlier = {
+        "first": endpoints(listed("GET", "/users/{id}")).to_json(),
+        "second": endpoints(listed("GET", "/users/{user_id}"), listed("POST", "/users")).to_json(),
+    }
+    wanted = EndpointControls.wanted(earlier)
+    result = table(controlled(path="/users/{id}"), USERS)
+
+    assert wanted == ["GET /users/{id}", "POST /users"]
+    assert check_result(result, earlier, lines) == []
+
+
+def test_a_listed_method_with_stray_spaces_is_written_without_them() -> None:
+    earlier = {
+        "endpoints": endpoints(
+            listed(" GET", "/users/{user_id}"), listed("POST ", "/users")
+        ).to_json()
+    }
+    result = table(controlled(), USERS)
+
+    assert check_result(result, earlier, lines) == []

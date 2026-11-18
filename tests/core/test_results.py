@@ -5,6 +5,7 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
+from muninn.core.checks import Issue, check_result
 from muninn.core.results import (
     CONTROL_NAMES,
     RESULT_SCHEMAS,
@@ -15,6 +16,7 @@ from muninn.core.results import (
     Endpoints,
     FindingReports,
     Findings,
+    earlier_listed,
     endpoint_key,
 )
 
@@ -321,6 +323,10 @@ def answer(*entries: dict[str, Any]) -> EndpointControlsAnswer:
     return EndpointControlsAnswer.model_validate({"endpoints": list(entries)})
 
 
+def read(parsed: EndpointControlsAnswer) -> tuple[EndpointControls, list[Issue]]:
+    return EndpointControls.read_answer(parsed, [f"{e.method} {e.path}" for e in parsed.endpoints])
+
+
 def test_endpoint_controls_round_trip_and_are_registered() -> None:
     data: dict[str, Any] = {
         "schema": "endpoint-controls/1",
@@ -396,7 +402,7 @@ def test_the_strict_function_schema_of_the_answer_is_closed_and_all_strings() ->
 def test_a_readable_cell_becomes_a_verdict_and_evidence(
     text: str, verdict: str, places: list[tuple[str, int]]
 ) -> None:
-    result, issues = EndpointControls.read_answer(answer(written(workflow=text)))
+    result, issues = read(answer(written(workflow=text)))
 
     assert issues == []
     assert result.endpoints[0].controls.workflow.model_dump() == cell(verdict, *places)
@@ -427,7 +433,7 @@ UNREADABLE = [
 def test_an_unreadable_cell_drops_its_entry_and_is_reported_with_the_endpoint(text: str) -> None:
     kept = written("GET", "/me", workflow="missing a.py:1")
 
-    result, issues = EndpointControls.read_answer(
+    result, issues = read(
         answer(kept, written("POST", "/pay", workflow=text), written("GET", "/ping"))
     )
 
@@ -442,9 +448,7 @@ def test_an_unreadable_cell_drops_its_entry_and_is_reported_with_the_endpoint(te
 
 
 def test_each_unreadable_cell_of_one_entry_is_its_own_issue() -> None:
-    result, issues = EndpointControls.read_answer(
-        answer(written(login="nope", csrf="missing x"), written("GET", "/ping"))
-    )
+    result, issues = read(answer(written(login="nope", csrf="missing x"), written("GET", "/ping")))
 
     assert [e.path for e in result.endpoints] == ["/ping"]
     assert [i.where for i in issues] == [
@@ -454,7 +458,7 @@ def test_each_unreadable_cell_of_one_entry_is_its_own_issue() -> None:
 
 
 def test_a_second_row_for_one_endpoint_in_one_answer_is_left_out_and_reported() -> None:
-    result, issues = EndpointControls.read_answer(
+    result, issues = read(
         answer(
             written("GET", "/me", login="present a.py:1"),
             written("GET", "/ping"),
@@ -507,3 +511,98 @@ def test_the_endpoint_key_ignores_case_and_placeholder_names() -> None:
     assert endpoint_key(" post", "/a/{x}/b/") == endpoint_key("POST", "/a/{y}/b")
     assert endpoint_key("GET", "/files/{x}.json") == ("GET", "/files/{}.json")
     assert endpoint_key("GET", "/a") != endpoint_key("POST", "/a")
+
+
+def earlier_with(*routes: tuple[str, str]) -> dict[str, Any]:
+    listed = [{**ENDPOINT, "method": method, "path": path} for method, path in routes]
+    return {"endpoints": Endpoints.model_validate({"endpoints": listed}).to_json()}
+
+
+def test_the_wanted_entries_are_the_listed_endpoints_as_listed_each_once_in_order() -> None:
+    earlier = earlier_with(
+        ("GET", "/users/{id}"), ("POST", "/users"), ("GET", "/users/{user_id}"), ("GET", "/a")
+    )
+    earlier["other"] = {"schema": "report/1", "text": "GET /ignored"}
+    earlier["more"] = earlier_with(("DELETE", "/users/{id}"), ("POST", "/users/"))["endpoints"]
+
+    assert EndpointControls.wanted(earlier) == [
+        "GET /users/{id}",
+        "POST /users",
+        "GET /a",
+        "DELETE /users/{id}",
+    ]
+
+
+def test_nothing_is_wanted_when_no_earlier_result_lists_endpoints() -> None:
+    assert EndpointControls.wanted({}) == []
+    assert EndpointControls.wanted({"report": {"schema": "report/1", "text": "t"}}) == []
+    assert EndpointControls.wanted(earlier_with()) == []
+
+
+def test_left_out_names_the_wanted_endpoints_that_have_no_entry_in_wanted_order() -> None:
+    wanted = ["GET /users/{id}", "POST /users", "GET /a", "DELETE /users/{id}"]
+    result = table(stored("post", "/users/"), stored("GET", "/users/{user_id}"))
+
+    assert result.left_out(wanted) == ["GET /a", "DELETE /users/{id}"]
+    assert table().left_out(wanted) == wanted
+    assert result.left_out([]) == []
+
+
+def test_the_left_out_issue_of_the_check_is_reported_where_the_result_says_it_is() -> None:
+    earlier = earlier_with(("GET", "/a"), ("GET", "/b"))
+    wanted = EndpointControls.wanted(earlier)
+
+    partial = table(stored("GET", "/a"))
+    complete = table(stored("GET", "/a"), stored("GET", "/b"))
+
+    def at_list(result: EndpointControls) -> list[Issue]:
+        return [
+            issue
+            for issue in check_result(result, earlier, lambda path: 100)
+            if issue.where == EndpointControls.list_where
+        ]
+
+    left_out_issues = at_list(partial)
+    assert len(left_out_issues) == 1
+    assert partial.left_out(wanted) == ["GET /b"]
+    assert "GET /b" in left_out_issues[0].message
+    assert at_list(complete) == []
+    assert complete.left_out(wanted) == []
+
+
+def test_a_row_for_an_endpoint_that_was_not_asked_for_is_left_out_and_reported() -> None:
+    result, issues = EndpointControls.read_answer(
+        answer(written("GET", "/me"), written("GET", "/ghost"), written("POST", "/users/{id}")),
+        ["GET /me", "POST /users/{user_id}"],
+    )
+
+    assert [e.path for e in result.endpoints] == ["/me", "/users/{id}"]
+    [issue] = issues
+    assert issue.where == "endpoints[1]"
+    assert "GET /ghost" in issue.message
+    assert "only the endpoints muninn names" in issue.message
+
+
+def test_earlier_listed_endpoints_keep_the_first_spelling_of_each() -> None:
+    earlier = earlier_with(("GET", "/users/{id}"), ("POST", "/users"))
+    earlier["more"] = earlier_with(("GET", "/users/{user_id}"), ("GET", "/a"))["endpoints"]
+
+    listed = earlier_listed(earlier)
+
+    assert listed is not None
+    assert [(e.method, e.path) for e in listed.values()] == [
+        ("GET", "/users/{id}"),
+        ("POST", "/users"),
+        ("GET", "/a"),
+    ]
+    assert earlier_listed({}) is None
+    assert earlier_listed({"report": {"schema": "report/1", "text": "t"}}) is None
+
+
+def test_a_listed_method_or_path_with_stray_spaces_gives_a_clean_name_and_key() -> None:
+    earlier = earlier_with((" GET", "/a"), ("POST ", " /b "))
+
+    wanted = EndpointControls.wanted(earlier)
+
+    assert wanted == ["GET /a", "POST /b"]
+    assert table(stored("GET", "/a")).left_out([" GET /a", "POST  /b"]) == ["POST  /b"]
