@@ -84,8 +84,9 @@ class ResultInParts(NodeResult):
 
     @classmethod
     @abstractmethod
-    def read_answer(cls, answer: BaseModel) -> tuple[Self, list[Issue]]:
-        """Turn one answer into entries. An entry that cannot be read is left out and reported."""
+    def read_answer(cls, answer: BaseModel, wanted: Sequence[str]) -> tuple[Self, list[Issue]]:
+        """Turn one answer into entries. An entry that cannot be read, or that is not among the
+        wanted names, is left out and reported."""
 
     @abstractmethod
     def merged_with(self, later: Self) -> Self:
@@ -148,6 +149,31 @@ class Endpoints(NodeResult):
     version: ClassVar[int] = 2
 
     endpoints: list[ListedEndpoint]
+
+
+def listed_name(endpoint: ListedEndpoint) -> str:
+    return f"{endpoint.method.strip()} {endpoint.path.strip()}"
+
+
+def earlier_listed(
+    earlier: Mapping[str, JsonObject],
+) -> dict[tuple[str, str], ListedEndpoint] | None:
+    """The endpoints of the earlier `endpoints` results by key, the first spelling of each.
+
+    None when no earlier result is an `endpoints` result.
+    """
+    results = [
+        Endpoints.from_json(saved)
+        for saved in earlier.values()
+        if saved.get("schema") == Endpoints.schema_id()
+    ]
+    if not results:
+        return None
+    listed: dict[tuple[str, str], ListedEndpoint] = {}
+    for result in results:
+        for endpoint in result.endpoints:
+            listed.setdefault(endpoint_key(endpoint.method, endpoint.path), endpoint)
+    return listed
 
 
 class AuthenticatedEndpoint(BaseModel):
@@ -330,7 +356,7 @@ def _read_cell(text: str) -> ControlVerdict | None:
 
 
 def _named_key(name: str) -> tuple[str, str]:
-    method, _, path = name.partition(" ")
+    method, _, path = name.strip().partition(" ")
     return endpoint_key(method, path)
 
 
@@ -355,26 +381,30 @@ class EndpointControls(ResultInParts):
     @classmethod
     def wanted(cls, earlier: Mapping[str, JsonObject]) -> list[str]:
         """The endpoints of the earlier `endpoints` results as `METHOD path`, each once."""
-        names: dict[tuple[str, str], str] = {}
-        for saved in earlier.values():
-            if saved.get("schema") != Endpoints.schema_id():
-                continue
-            for listed in Endpoints.from_json(saved).endpoints:
-                names.setdefault(
-                    endpoint_key(listed.method, listed.path), f"{listed.method} {listed.path}"
-                )
-        return list(names.values())
+        listed = earlier_listed(earlier)
+        return [] if listed is None else [listed_name(endpoint) for endpoint in listed.values()]
 
     @classmethod
-    def read_answer(cls, answer: BaseModel) -> tuple[Self, list[Issue]]:
-        """Parse the cells of an answer. An entry with an unreadable cell is left out."""
+    def read_answer(cls, answer: BaseModel, wanted: Sequence[str]) -> tuple[Self, list[Issue]]:
+        """Parse the cells of an answer. An entry with an unreadable cell, or for an endpoint
+        that is not wanted, is left out."""
         if not isinstance(answer, EndpointControlsAnswer):
             raise TypeError(f"expected an EndpointControlsAnswer, got {type(answer).__name__}")
         kept: list[ControlledEndpoint] = []
         issues: list[Issue] = []
         given: set[tuple[str, str]] = set()
+        asked = {_named_key(name) for name in wanted}
         for index, entry in enumerate(answer.endpoints):
             key = endpoint_key(entry.method, entry.path)
+            if key not in asked:
+                issues.append(
+                    Issue(
+                        f"endpoints[{index}]",
+                        f"{entry.method} {entry.path} is not an endpoint muninn asked for; "
+                        "give only the endpoints muninn names",
+                    )
+                )
+                continue
             if key in given:
                 issues.append(
                     Issue(

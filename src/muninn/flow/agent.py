@@ -56,13 +56,17 @@ def run_agent(
     transcript: Transcript,
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL,
 ) -> AgentAnswer:
+    parts = task.schema if issubclass(task.schema, ResultInParts) else None
+    wanted = [] if parts is None else parts.wanted(task.earlier)
+    if parts is not None and not wanted:
+        return AgentAnswer(parts.empty().to_json(), [])
     transcript.add("system", SystemMessage(task.node.prompt))
     transcript.add("muninn", HumanMessage(_context(task.earlier)))
     if any(task.earlier_issues.values()):
         transcript.add("muninn", HumanMessage(_earlier_issues(task.earlier_issues)))
     _use_tools(chat_model, tools, transcript)
-    if issubclass(task.schema, ResultInParts):
-        return _answer_in_parts(task, task.schema, chat_model, transcript, structured_output)
+    if parts is not None:
+        return _answer_in_parts(task, wanted, chat_model, transcript, structured_output)
     transcript.add("muninn", HumanMessage(FINAL_INSTRUCTION))
     return _answer(task, chat_model, transcript, structured_output)
 
@@ -124,20 +128,19 @@ def _answer(
 
 def _answer_in_parts(
     task: AgentTask,
-    schema: type[ResultInParts],
+    wanted: Sequence[str],
     chat_model: BaseChatModel,
     transcript: Transcript,
     structured_output: StructuredOutput,
 ) -> AgentAnswer:
-    wanted = schema.wanted(task.earlier)
-    if not wanted:
-        return AgentAnswer(schema.empty().to_json(), [])
+    schema = cast("type[ResultInParts]", task.schema)
     answer_schema = schema.answer_schema()
     ask = _asker(chat_model, answer_schema, structured_output)
     rounds = -(-len(wanted) // schema.part_size) + MAX_REVIEW_ROUNDS + 1
     result = schema.empty()
-    asked = wanted[: schema.part_size]
-    transcript.add("muninn", HumanMessage(_first_part(len(wanted), asked)))
+    request = _first_part(len(wanted), wanted[: schema.part_size])
+    transcript.add("muninn", HumanMessage(request))
+    reading: list[Issue] = []
     parsed_once = False
     mismatch = ""
     for round_number in range(rounds):
@@ -146,26 +149,28 @@ def _answer_in_parts(
         parsed = answer.get("parsed")
         if isinstance(parsed, answer_schema):
             parsed_once = True
-            read, unreadable = schema.read_answer(parsed)
+            read, reading = schema.read_answer(parsed, wanted)
             result = result.merged_with(read)
             left_out = result.left_out(wanted)
-            open_issues = unreadable + [
+            open_issues = reading + [
                 issue
                 for issue in check_result(result, task.earlier, task.source_lines)
                 if issue.where != schema.list_where
             ]
             if not left_out and not open_issues:
                 break
-            asked = left_out[: schema.part_size]
-            feedback = _next_part(len(wanted), len(left_out), open_issues, asked)
+            shown = open_issues[: schema.part_size]
+            names = left_out[: schema.part_size - len(shown)]
+            request = feedback = _next_part(len(wanted), len(left_out), shown, names)
         else:
             mismatch = f"result does not match {schema.schema_id()}: {answer.get('parsing_error')}"
-            feedback = f"The {mismatch}\n{_again(asked)}"
+            feedback = f"The {mismatch}\n{request}"
         if round_number < rounds - 1:
             _send_back(transcript, raw, feedback)
     if not parsed_once:
         raise AgentError(mismatch)
-    return AgentAnswer(result.to_json(), check_result(result, task.earlier, task.source_lines))
+    final = check_result(result, task.earlier, task.source_lines)
+    return AgentAnswer(result.to_json(), list(dict.fromkeys([*reading, *final])))
 
 
 def _first_part(total: int, names: Sequence[str]) -> str:
@@ -184,15 +189,6 @@ def _next_part(total: int, left_out: int, issues: Sequence[Issue], names: Sequen
         lines.append(f"Next, give these {len(names)} entries:\n{_listed(names)}")
     lines.append("Give only these entries. muninn keeps every other entry as it is.")
     return "\n".join(lines)
-
-
-def _again(names: Sequence[str]) -> str:
-    if not names:
-        return "Give the entries you were asked for again. muninn keeps every other entry as it is."
-    return (
-        f"Give these entries again:\n{_listed(names)}\n"
-        "Give only these entries. muninn keeps every other entry as it is."
-    )
 
 
 def _listed(names: Sequence[str]) -> str:

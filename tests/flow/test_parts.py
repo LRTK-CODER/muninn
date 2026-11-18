@@ -321,6 +321,8 @@ def test_an_earlier_result_with_no_endpoints_needs_no_model_call(
     with_no_results = unlisted.run(listed=False)
 
     assert run.sent == []
+    assert run.model.calls == []
+    assert unlisted.model.calls == []
     assert answer.result == {"schema": "endpoint-controls/1", "endpoints": []}
     assert answer.issues == []
     assert with_no_results.result == answer.result
@@ -345,3 +347,113 @@ def test_other_results_are_not_written_in_parts(
     assert answer.result == {"schema": "endpoints/2", "endpoints": []}
     assert len(run.sent) == 1
     assert "in parts" not in run.said(1)
+
+
+def bullets(message: str) -> list[str]:
+    return [line for line in message.splitlines() if line.startswith("- ")]
+
+
+def test_an_entry_muninn_did_not_ask_for_is_left_out_and_does_not_stay_in_the_table(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = session(store, structured_output, 3)
+
+    def give(names: list[str], call: int) -> dict[str, Any]:
+        return given(*(entry(n) for n in [*names, *(["GET /ghost"] if call == 1 else [])]))
+
+    run.script = give
+
+    answer = run.run()
+
+    assert names_of(answer) == [name(n) for n in range(1, 4)]
+    assert answer.issues == []
+    assert len(run.sent) == 2
+    assert "GET /ghost" in run.said(2)
+    assert "only the endpoints muninn names" in run.said(2)
+
+
+def test_a_request_names_at_most_a_part_of_things_and_issues_come_first(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = session(store, structured_output, 30)
+
+    def give(names: list[str], call: int) -> dict[str, Any]:
+        if call == 1:
+            return given(*(entry(n, role="not_applicable app.py:4") for n in names))
+        wanted = re.findall(r"^- (GET /items/\d+)", run.said(call), re.MULTILINE)
+        return given(*(entry(n) for n in wanted))
+
+    run.script = give
+
+    answer = run.run()
+
+    assert len(bullets(run.said(2))) == 25
+    assert asked_names(run.said(2)) == []
+    assert len(bullets(run.said(3))) == 5
+    assert asked_names(run.said(3)) == [name(n) for n in range(26, 31)]
+    assert answer.issues == []
+    assert len(names_of(answer)) == 30
+
+
+def test_a_request_fills_what_the_issues_leave_of_the_part_with_left_out_names(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = session(store, structured_output, 60)
+
+    def give(names: list[str], call: int) -> dict[str, Any]:
+        if call == 1:
+            return given(*(entry(n, role="not_applicable app.py:4") for n in names[:10]))
+        wanted = re.findall(r"^- (GET /items/\d+)", run.said(call), re.MULTILINE)
+        return given(*(entry(n) for n in wanted))
+
+    run.script = give
+
+    run.run()
+
+    assert len(bullets(run.said(2))) == 25
+    assert len(asked_names(run.said(2))) == 15
+    assert asked_names(run.said(2)) == [name(n) for n in range(11, 26)]
+
+
+def test_a_retry_after_an_answer_that_does_not_parse_keeps_the_corrections(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = session(store, structured_output, 5)
+    correction = "GET /items/2, role: not_applicable takes no evidence"
+
+    def give(names: list[str], call: int) -> dict[str, Any]:
+        if call == 1:
+            return given(
+                *(
+                    entry(n, role="not_applicable app.py:4" if n == name(2) else "present app.py:3")
+                    for n in names
+                )
+            )
+        if call == 2:
+            return {"endpoints": "not a list"}
+        return given(*(entry(n) for n in [name(2)]))
+
+    run.script = give
+
+    answer = run.run()
+
+    assert len(run.sent) == 3
+    assert run.said(2).count(correction) == 1
+    assert run.said(3).count(correction) == 1
+    assert run.said(3).index("result does not match") < run.said(3).index(correction)
+    assert answer.issues == []
+
+
+def test_reading_issues_of_the_last_answer_are_kept_when_the_rounds_run_out(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = session(store, structured_output, 2)
+    run.script = lambda names, call: given(entry(name(1)), entry(name(1)), entry(name(2)))
+
+    answer = run.run()
+
+    assert len(run.sent) == 4
+    assert names_of(answer) == [name(1), name(2)]
+    [issue] = answer.issues
+    assert issue.where == "endpoints[1]"
+    assert "twice" in issue.message
