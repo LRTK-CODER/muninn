@@ -1,5 +1,6 @@
 import re
-from typing import ClassVar, Literal, Self
+from dataclasses import dataclass
+from typing import ClassVar, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,6 +8,7 @@ from muninn.core.models import JsonObject
 
 _PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
 _SLASHES = re.compile(r"/{2,}")
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.-]*)\}")
 
 
 def normalize_path(path: str) -> str:
@@ -17,6 +19,22 @@ def normalize_path(path: str) -> str:
     ]
     joined = "/".join(segments)
     return joined.rstrip("/") or "/"
+
+
+def endpoint_key(method: str, path: str) -> tuple[str, str]:
+    """What makes two endpoints the same: the method, and the path with placeholder names erased."""
+    return method.strip().upper(), PLACEHOLDER.sub("{}", normalize_path(path))
+
+
+@dataclass(frozen=True, slots=True)
+class Issue:
+    """A rule the result breaks. `where` points into the result, as `endpoints[1].path`."""
+
+    where: str
+    message: str
+
+    def to_json(self) -> JsonObject:
+        return {"where": self.where, "message": self.message}
 
 
 class NodeResult(BaseModel):
@@ -143,6 +161,171 @@ class Findings(NodeResult):
     findings: list[Finding]
 
 
+Verdict = Literal["present", "missing", "not_applicable"]
+EndpointKind = Literal[
+    "login",
+    "registration",
+    "credential_reset",
+    "read",
+    "list",
+    "create",
+    "update",
+    "delete",
+    "upload",
+    "download",
+    "payment",
+    "state_change",
+    "admin",
+    "other",
+]
+CONTROL_NAMES = (
+    "login",
+    "ownership",
+    "role",
+    "injection",
+    "file",
+    "fields",
+    "output",
+    "response",
+    "attempts",
+    "enumeration",
+    "tokens",
+    "workflow",
+    "csrf",
+)
+
+
+class ControlVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: Verdict
+    evidence: list[Evidence]
+
+
+class Controls(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login: ControlVerdict
+    ownership: ControlVerdict
+    role: ControlVerdict
+    injection: ControlVerdict
+    file: ControlVerdict
+    fields: ControlVerdict
+    output: ControlVerdict
+    response: ControlVerdict
+    attempts: ControlVerdict
+    enumeration: ControlVerdict
+    tokens: ControlVerdict
+    workflow: ControlVerdict
+    csrf: ControlVerdict
+
+    def cells(self) -> list[tuple[str, ControlVerdict]]:
+        return [(name, getattr(self, name)) for name in CONTROL_NAMES]
+
+
+class ControlledEndpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str
+    path: str
+    kinds: list[EndpointKind]
+    controls: Controls
+
+
+class AnswerControls(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login: str
+    ownership: str
+    role: str
+    injection: str
+    file: str
+    fields: str
+    output: str
+    response: str
+    attempts: str
+    enumeration: str
+    tokens: str
+    workflow: str
+    csrf: str
+
+
+class AnswerEndpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str
+    path: str
+    kinds: list[EndpointKind]
+    controls: AnswerControls
+
+
+class EndpointControlsAnswer(BaseModel):
+    """What the model writes: each control as the verdict, then `file:line` items, as one string."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoints: list[AnswerEndpoint]
+
+
+_CELL_GRAMMAR = (
+    "write the verdict (present, missing, or not_applicable) and then zero or more file:line "
+    "items, all separated by spaces, as in 'missing auth.py:38'"
+)
+
+
+def _read_cell(text: str) -> ControlVerdict | None:
+    verdict, *items = text.split() or [""]
+    if verdict not in get_args(Verdict):
+        return None
+    evidence: list[dict[str, str | int]] = []
+    for item in items:
+        file, _, line = item.rpartition(":")
+        if not file or not (line.isascii() and line.isdecimal()) or int(line) < 1:
+            return None
+        evidence.append({"file": file, "line": int(line)})
+    return ControlVerdict.model_validate({"verdict": verdict, "evidence": evidence})
+
+
+class EndpointControls(NodeResult):
+    """For every endpoint, what it does and whether each control is there."""
+
+    name: ClassVar[str] = "endpoint-controls"
+    version: ClassVar[int] = 1
+
+    endpoints: list[ControlledEndpoint]
+
+    @classmethod
+    def read_answer(cls, answer: EndpointControlsAnswer) -> tuple[Self, list[Issue]]:
+        """Parse the cells of an answer. An entry with an unreadable cell is left out."""
+        kept: list[ControlledEndpoint] = []
+        issues: list[Issue] = []
+        for index, entry in enumerate(answer.endpoints):
+            cells = {name: _read_cell(getattr(entry.controls, name)) for name in CONTROL_NAMES}
+            unreadable = [name for name, cell in cells.items() if cell is None]
+            issues += [
+                Issue(
+                    f"endpoints[{index}].controls.{name}",
+                    f"{entry.method} {entry.path}, {name}: {getattr(entry.controls, name)!r} "
+                    f"cannot be read; {_CELL_GRAMMAR}; give this endpoint again",
+                )
+                for name in unreadable
+            ]
+            if not unreadable:
+                controls = Controls.model_validate(cells)
+                kept.append(
+                    ControlledEndpoint(
+                        method=entry.method, path=entry.path, kinds=entry.kinds, controls=controls
+                    )
+                )
+        return cls(endpoints=kept), issues
+
+    def merged_with(self, later: Self) -> Self:
+        """Entries of `later` replace entries of the same endpoint. New ones come last."""
+        entries = {endpoint_key(e.method, e.path): e for e in self.endpoints}
+        entries.update({endpoint_key(e.method, e.path): e for e in later.endpoints})
+        return type(self)(endpoints=list(entries.values()))
+
+
 class Report(NodeResult):
     """A short written summary of the earlier results, for a person to read."""
 
@@ -175,5 +358,6 @@ class FindingReports(NodeResult):
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
-    schema.name: schema for schema in (Endpoints, EndpointAuth, Findings, Report, FindingReports)
+    schema.name: schema
+    for schema in (Endpoints, EndpointAuth, EndpointControls, Findings, Report, FindingReports)
 }

@@ -2,20 +2,26 @@ import functools
 import posixpath
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from muninn.core.cvss import CvssVectorError, CvssVersion, base_score
 from muninn.core.models import JsonObject
 from muninn.core.results import (
+    PLACEHOLDER,
+    ControlledEndpoint,
+    ControlVerdict,
     EndpointAuth,
+    EndpointControls,
     Endpoints,
     Evidence,
     FindingReports,
     Findings,
     ListedEndpoint,
     NodeResult,
-    normalize_path,
+    endpoint_key,
+)
+from muninn.core.results import (
+    Issue as Issue,
 )
 
 type SourceLines = Callable[[str], int | None]
@@ -26,23 +32,11 @@ HTTP_METHODS = frozenset(
     {"GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"}
 )
 
-_PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.-]*)\}")
 _LITERAL = re.compile(r"/[^{}<>?#\s]*")
 _EXPRESS_PARAMETER = re.compile(r"(?:^|/):[A-Za-z_]")
 
 _VECTORS = (("cvss_v3_1", CvssVersion.V3_1), ("cvss_v4_0", CvssVersion.V4_0))
 _REPORT_TEXTS = ("cvss_reason", "impact", "reproduction", "remediation")
-
-
-@dataclass(frozen=True, slots=True)
-class Issue:
-    """A rule the result breaks. `where` points into the result, as `endpoints[1].path`."""
-
-    where: str
-    message: str
-
-    def to_json(self) -> JsonObject:
-        return {"where": self.where, "message": self.message}
 
 
 def check_result(
@@ -106,7 +100,7 @@ def _check_endpoint_auth(
         left_out = [
             f"{listed.method} {listed.path}"
             for listed in Endpoints.from_json(saved).endpoints
-            if _key(listed.method, listed.path) not in seen
+            if endpoint_key(listed.method, listed.path) not in seen
         ]
         if left_out:
             issues.append(
@@ -117,6 +111,113 @@ def _check_endpoint_auth(
                 )
             )
     return issues
+
+
+class _KindRule(NamedTuple):
+    kinds: frozenset[str]
+    controls: tuple[str, ...]
+    needs_request_body: bool = False
+
+
+_KIND_RULES = (
+    _KindRule(
+        frozenset({"login", "registration", "credential_reset"}), ("attempts", "enumeration")
+    ),
+    _KindRule(frozenset({"upload"}), ("file",)),
+    _KindRule(frozenset({"payment", "state_change"}), ("workflow",)),
+    _KindRule(frozenset({"create", "update"}), ("fields",), needs_request_body=True),
+)
+
+
+def _check_endpoint_controls(
+    result: EndpointControls, earlier: Mapping[str, JsonObject], lines: SourceLines
+) -> list[Issue]:
+    listed = _earlier_listed(earlier)
+    issues: list[Issue] = []
+    seen: _Seen = {}
+    for index, endpoint in enumerate(result.endpoints):
+        at = f"endpoints[{index}]"
+        label = f"{endpoint.method} {endpoint.path}"
+        issues += _repeated(at, endpoint.method, endpoint.path, seen)
+        source = (
+            None if listed is None else listed.get(endpoint_key(endpoint.method, endpoint.path))
+        )
+        if listed is not None and source is None:
+            issues.append(
+                Issue(
+                    at,
+                    f"{label} is not in the endpoints result; use a method and path from that list",
+                )
+            )
+        if not endpoint.kinds:
+            issues.append(Issue(f"{at}.kinds", f"{label}: give at least one kind"))
+        must = _must_judge(endpoint, source)
+        for name, cell in endpoint.controls.cells():
+            issues += _cell_issues(
+                f"{at}.controls.{name}", f"{label}, {name}", cell, lines, must_judge=name in must
+            )
+    if listed is not None:
+        left_out = [
+            f"{listed_endpoint.method} {listed_endpoint.path}"
+            for key, listed_endpoint in listed.items()
+            if key not in seen
+        ]
+        if left_out:
+            issues.append(
+                Issue(
+                    "endpoints",
+                    f"the endpoints result lists {', '.join(left_out)}, which this result "
+                    "leaves out; give an entry for every listed endpoint",
+                )
+            )
+    return issues
+
+
+def _cell_issues(
+    where: str, prefix: str, cell: ControlVerdict, lines: SourceLines, *, must_judge: bool
+) -> list[Issue]:
+    issues: list[Issue] = []
+    if cell.verdict == "not_applicable":
+        if cell.evidence:
+            issues.append(Issue(where, f"{prefix}: not_applicable takes no evidence"))
+        if must_judge:
+            issues.append(
+                Issue(
+                    where,
+                    f"{prefix}: this kind of endpoint must be judged for this control; "
+                    "give present or missing",
+                )
+            )
+    elif not cell.evidence:
+        issues.append(Issue(where, f"{prefix}: {cell.verdict} needs an evidence line"))
+    return issues + [
+        Issue(issue.where, f"{prefix}: {issue.message}")
+        for issue in _evidence_issues(where, cell.evidence, lines)
+    ]
+
+
+def _must_judge(endpoint: ControlledEndpoint, source: ListedEndpoint | None) -> set[str]:
+    has_body = source is not None and source.request_body is not None
+    return {
+        control
+        for rule in _KIND_RULES
+        if rule.kinds & set(endpoint.kinds) and (has_body or not rule.needs_request_body)
+        for control in rule.controls
+    }
+
+
+def _earlier_listed(
+    earlier: Mapping[str, JsonObject],
+) -> dict[tuple[str, str], ListedEndpoint] | None:
+    """The endpoints of the earlier `endpoints` results by key, or None when there is none."""
+    results = [
+        Endpoints.from_json(saved)
+        for saved in earlier.values()
+        if saved.get("schema") == Endpoints.schema_id()
+    ]
+    if not results:
+        return None
+    return {endpoint_key(e.method, e.path): e for result in results for e in result.endpoints}
 
 
 def _check_findings(
@@ -133,7 +234,7 @@ def _check_findings(
         if (
             endpoint is not None
             and listed is not None
-            and _key(endpoint.method, endpoint.path) not in listed
+            and endpoint_key(endpoint.method, endpoint.path) not in listed
         ):
             issues.append(
                 Issue(
@@ -229,15 +330,11 @@ def _listed_endpoints(earlier: Mapping[str, JsonObject]) -> set[tuple[str, str]]
     ]
     if not lists:
         return None
-    return {_key(method, path) for listed in lists for method, path in listed}
-
-
-def _key(method: str, path: str) -> tuple[str, str]:
-    return method.strip().upper(), _PLACEHOLDER.sub("{}", normalize_path(path))
+    return {endpoint_key(method, path) for listed in lists for method, path in listed}
 
 
 def _repeated(at: str, method: str, path: str, seen: _Seen) -> list[Issue]:
-    key = _key(method, path)
+    key = endpoint_key(method, path)
     if key in seen:
         return [Issue(at, f"{method} {path} repeats {seen[key]}; list each method and path once")]
     seen[key] = at
@@ -248,12 +345,12 @@ def _is_openapi_path(path: str) -> bool:
     return (
         path.startswith("/")
         and _EXPRESS_PARAMETER.search(path) is None
-        and _LITERAL.fullmatch(_PLACEHOLDER.sub("", path)) is not None
+        and _LITERAL.fullmatch(PLACEHOLDER.sub("", path)) is not None
     )
 
 
 def _path_parameter_issues(at: str, endpoint: ListedEndpoint) -> list[Issue]:
-    placeholders = _PLACEHOLDER.findall(endpoint.path)
+    placeholders = PLACEHOLDER.findall(endpoint.path)
     in_path = {
         parameter.name: number
         for number, parameter in enumerate(endpoint.parameters)
@@ -306,6 +403,7 @@ def _line_issues(where: str, cited: Evidence, lines: SourceLines) -> list[Issue]
 RESULT_CHECKS: Mapping[str, Check] = {
     Endpoints.schema_id(): _check_endpoints,
     EndpointAuth.schema_id(): _check_endpoint_auth,
+    EndpointControls.schema_id(): _check_endpoint_controls,
     Findings.schema_id(): _check_findings,
     FindingReports.schema_id(): _check_finding_reports,
 }

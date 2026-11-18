@@ -5,7 +5,15 @@ import pytest
 
 from muninn.core.checks import Issue, check_result
 from muninn.core.models import JsonObject
-from muninn.core.results import EndpointAuth, Endpoints, FindingReports, Findings, Report
+from muninn.core.results import (
+    CONTROL_NAMES,
+    EndpointAuth,
+    EndpointControls,
+    Endpoints,
+    FindingReports,
+    Findings,
+    Report,
+)
 
 SOURCE = {"app.py": 20, "spec/openapi.yaml": 300}
 
@@ -416,3 +424,180 @@ def test_findings_with_no_report_are_named_in_one_issue() -> None:
 
     assert places(issues) == ["reports"]
     assert "findings 1, 3, 4 have no report" in issues[0].message
+
+
+def judgment(verdict: str = "not_applicable", line: int | None = None) -> JsonObject:
+    evidence = [] if line is None else [{"file": "app.py", "line": line}]
+    return {"verdict": verdict, "evidence": evidence}
+
+
+def controlled(
+    method: str = "GET",
+    path: str = "/users/{user_id}",
+    kinds: tuple[str, ...] = ("read",),
+    **cells: JsonObject,
+) -> JsonObject:
+    controls = {name: judgment() for name in CONTROL_NAMES} | cells
+    return {"method": method, "path": path, "kinds": list(kinds), "controls": controls}
+
+
+def table(*entries: JsonObject) -> EndpointControls:
+    return EndpointControls.model_validate({"endpoints": list(entries)})
+
+
+LISTED = {"endpoints": endpoints(listed(), listed("POST", "/users", parameters=[])).to_json()}
+USERS = controlled("POST", "/users", kinds=("create",), fields=judgment("present", 4))
+
+
+def test_a_clean_controls_table_has_no_issues() -> None:
+    result = table(controlled(login=judgment("missing", 3)), USERS)
+
+    assert check_result(result, LISTED, lines) == []
+
+
+def test_controls_with_no_earlier_endpoints_result_skip_the_list_rules() -> None:
+    result = table(controlled("GET", "/anything", kinds=("create",)))
+
+    assert check_result(result, {}, lines) == []
+
+
+def test_a_repeated_controls_entry_is_an_issue_at_the_repeat() -> None:
+    result = table(controlled(), controlled(path="/users/{id}"), USERS)
+
+    issues = check_result(result, LISTED, lines)
+
+    assert places(issues) == ["endpoints[1]"]
+    assert issues[0].message.startswith("GET /users/{id} repeats endpoints[0]")
+
+
+def test_an_entry_not_in_the_endpoints_result_is_an_issue() -> None:
+    result = table(controlled(), USERS, controlled("DELETE", "/users"))
+
+    issues = check_result(result, LISTED, lines)
+
+    assert places(issues) == ["endpoints[2]"]
+    assert issues[0].message.startswith("DELETE /users is not in the endpoints result")
+
+
+def test_an_entry_with_another_placeholder_name_is_in_the_endpoints_result() -> None:
+    result = table(controlled(path="/users/{id}"), USERS)
+
+    assert check_result(result, LISTED, lines) == []
+
+
+def test_an_entry_with_no_kinds_is_an_issue() -> None:
+    issues = check_result(table(controlled(kinds=()), USERS), LISTED, lines)
+
+    assert places(issues) == ["endpoints[0].kinds"]
+    assert issues[0].message.startswith("GET /users/{user_id}: ")
+
+
+def test_not_applicable_with_evidence_is_an_issue() -> None:
+    result = table(
+        controlled(csrf={"verdict": "not_applicable", "evidence": [{"file": "app.py", "line": 3}]}),
+        USERS,
+    )
+
+    issues = check_result(result, LISTED, lines)
+
+    assert places(issues) == ["endpoints[0].controls.csrf"]
+    assert issues[0].message.startswith("GET /users/{user_id}, csrf: not_applicable takes no")
+
+
+@pytest.mark.parametrize("verdict", ["present", "missing"])
+def test_present_and_missing_need_an_evidence_line(verdict: str) -> None:
+    issues = check_result(table(controlled(role=judgment(verdict)), USERS), LISTED, lines)
+
+    assert places(issues) == ["endpoints[0].controls.role"]
+    assert issues[0].message.startswith(f"GET /users/{{user_id}}, role: {verdict} needs")
+
+
+@pytest.mark.parametrize(
+    ("file", "line", "text"),
+    [("gone.py", 1, "'gone.py' is not a text file"), ("app.py", 21, "line 21 is past the end")],
+)
+def test_every_evidence_line_must_exist_and_the_issue_names_the_endpoint(
+    file: str, line: int, text: str
+) -> None:
+    cited = {"verdict": "missing", "evidence": [{"file": file, "line": line}]}
+
+    issues = check_result(table(controlled(output=cited), USERS), LISTED, lines)
+
+    assert places(issues) == ["endpoints[0].controls.output.evidence[0]"]
+    assert issues[0].message.startswith("GET /users/{user_id}, output: ")
+    assert text in issues[0].message
+
+
+MUST_JUDGE_CONTROLS = ("attempts", "enumeration", "file", "workflow", "fields")
+
+
+@pytest.mark.parametrize(
+    ("kinds", "control"),
+    [
+        (("login",), "attempts"),
+        (("login",), "enumeration"),
+        (("registration",), "attempts"),
+        (("registration",), "enumeration"),
+        (("credential_reset",), "attempts"),
+        (("credential_reset",), "enumeration"),
+        (("read", "upload"), "file"),
+        (("payment",), "workflow"),
+        (("state_change",), "workflow"),
+        (("create",), "fields"),
+        (("update",), "fields"),
+    ],
+)
+def test_a_kind_must_judge_its_controls(kinds: tuple[str, ...], control: str) -> None:
+    judged_all = {name: judgment("present", 3) for name in MUST_JUDGE_CONTROLS}
+    entry = controlled("POST", "/users", kinds, **(judged_all | {control: judgment()}))
+
+    issues = check_result(table(controlled(), entry), LISTED, lines)
+
+    assert places(issues) == [f"endpoints[1].controls.{control}"]
+    assert issues[0].message.startswith(f"POST /users, {control}: ")
+
+
+def test_a_kind_that_judges_its_controls_has_no_issue() -> None:
+    entry = controlled(
+        "POST",
+        "/users",
+        kinds=("login", "upload", "payment"),
+        attempts=judgment("missing", 3),
+        enumeration=judgment("present", 3),
+        file=judgment("present", 3),
+        workflow=judgment("missing", 3),
+    )
+
+    assert check_result(table(controlled(), entry), LISTED, lines) == []
+
+
+def test_create_without_a_request_body_need_not_judge_fields() -> None:
+    bodiless = {
+        "endpoints": endpoints(listed(), listed("POST", "/users", request_body=None)).to_json()
+    }
+    entry = controlled("POST", "/users", kinds=("create",))
+
+    assert check_result(table(controlled(), entry), bodiless, lines) == []
+
+
+def test_the_fields_rule_needs_the_endpoints_result_to_know_about_a_body() -> None:
+    entry = controlled("POST", "/users", kinds=("create", "update"))
+
+    assert check_result(table(entry), {}, lines) == []
+
+
+def test_endpoints_the_table_leaves_out_are_one_issue() -> None:
+    earlier = {
+        "endpoints": endpoints(
+            listed(),
+            listed("POST", "/users"),
+            listed("GET", "/a", parameters=[]),
+            listed("GET", "/b", parameters=[]),
+        ).to_json()
+    }
+
+    issues = check_result(table(controlled(), USERS), earlier, lines)
+
+    assert places(issues) == ["endpoints"]
+    assert "GET /a, GET /b" in issues[0].message
+    assert "GET /users" not in issues[0].message

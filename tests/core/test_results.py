@@ -5,7 +5,18 @@ import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
-from muninn.core.results import RESULT_SCHEMAS, Endpoints, FindingReports, Findings
+from muninn.core.results import (
+    CONTROL_NAMES,
+    RESULT_SCHEMAS,
+    AnswerControls,
+    Controls,
+    EndpointControls,
+    EndpointControlsAnswer,
+    Endpoints,
+    FindingReports,
+    Findings,
+    endpoint_key,
+)
 
 PLACE = {"file": "app/users.py", "line": 12}
 
@@ -286,3 +297,187 @@ def test_the_strict_function_schema_of_finding_reports_is_inlined_and_closed() -
         assert obj["additionalProperties"] is False
         assert set(obj["required"]) == set(obj["properties"])
     assert set(parameters["properties"]["reports"]["items"]["properties"]) == set(REPORT)
+
+
+def cell(verdict: str = "not_applicable", *places: tuple[str, int]) -> dict[str, Any]:
+    return {"verdict": verdict, "evidence": [{"file": f, "line": n} for f, n in places]}
+
+
+def stored(method: str = "POST", path: str = "/login", **cells: dict[str, Any]) -> dict[str, Any]:
+    controls = {name: cell() for name in CONTROL_NAMES} | cells
+    return {"method": method, "path": path, "kinds": ["login"], "controls": controls}
+
+
+def table(*entries: dict[str, Any]) -> EndpointControls:
+    return EndpointControls.model_validate({"endpoints": list(entries)})
+
+
+def written(method: str = "POST", path: str = "/login", **cells: str) -> dict[str, Any]:
+    controls = dict.fromkeys(CONTROL_NAMES, "not_applicable") | cells
+    return {"method": method, "path": path, "kinds": ["login"], "controls": controls}
+
+
+def answer(*entries: dict[str, Any]) -> EndpointControlsAnswer:
+    return EndpointControlsAnswer.model_validate({"endpoints": list(entries)})
+
+
+def test_endpoint_controls_round_trip_and_are_registered() -> None:
+    data: dict[str, Any] = {
+        "schema": "endpoint-controls/1",
+        "endpoints": [stored(attempts=cell("missing", ("auth.py", 38)))],
+    }
+
+    result = EndpointControls.from_json(data)
+
+    assert result.to_json() == data
+    assert result.endpoints[0].controls.attempts.verdict == "missing"
+    assert RESULT_SCHEMAS["endpoint-controls"] is EndpointControls
+
+
+def test_the_thirteen_controls_are_in_the_stored_and_written_forms_alike() -> None:
+    assert len(CONTROL_NAMES) == 13
+    assert tuple(Controls.model_fields) == CONTROL_NAMES
+    assert tuple(AnswerControls.model_fields) == CONTROL_NAMES
+
+
+def test_a_stored_entry_without_one_control_is_rejected() -> None:
+    entry = stored()
+    del entry["controls"]["csrf"]
+
+    with pytest.raises(ValidationError):
+        table(entry)
+
+
+def test_a_stored_entry_with_an_unknown_control_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        table(stored(speed=cell()))
+
+
+@pytest.mark.parametrize("verdict", ["yes", "Present", ""])
+def test_a_stored_verdict_is_one_of_three(verdict: str) -> None:
+    with pytest.raises(ValidationError):
+        table(stored(login=cell(verdict)))
+
+
+def test_the_strict_function_schema_of_the_answer_is_closed_and_all_strings() -> None:
+    parameters = convert_to_openai_tool(EndpointControlsAnswer, strict=True)["function"][
+        "parameters"
+    ]
+
+    assert '"$ref"' not in json.dumps(parameters)
+    objects = walk(parameters, {})
+    assert len(objects) == 3
+    for obj in objects:
+        assert obj["additionalProperties"] is False
+        assert set(obj["required"]) == set(obj["properties"])
+    entry = parameters["properties"]["endpoints"]["items"]["properties"]
+    assert set(entry) == {"method", "path", "kinds", "controls"}
+    controls = entry["controls"]["properties"]
+    assert tuple(controls) == CONTROL_NAMES
+    assert {c["type"] for c in controls.values()} == {"string"}
+    assert "default" not in json.dumps(parameters)
+
+
+@pytest.mark.parametrize(
+    ("text", "verdict", "places"),
+    [
+        ("not_applicable", "not_applicable", []),
+        ("present a/b.py:41 a/b.py:52", "present", [("a/b.py", 41), ("a/b.py", 52)]),
+        ("missing auth.py:38", "missing", [("auth.py", 38)]),
+        ("  missing   auth.py:38\n", "missing", [("auth.py", 38)]),
+        ("missing C:/src/auth.py:7", "missing", [("C:/src/auth.py", 7)]),
+        ("present", "present", []),
+    ],
+)
+def test_a_readable_cell_becomes_a_verdict_and_evidence(
+    text: str, verdict: str, places: list[tuple[str, int]]
+) -> None:
+    result, issues = EndpointControls.read_answer(answer(written(workflow=text)))
+
+    assert issues == []
+    assert result.endpoints[0].controls.workflow.model_dump() == cell(verdict, *places)
+
+
+UNREADABLE = [
+    "",
+    "   ",
+    "maybe",
+    "Present auth.py:3",
+    "missing auth.py",
+    "missing :3",
+    "missing auth.py:0",
+    "missing auth.py:-1",
+    "missing auth.py:x",
+    "missing auth.py:3x",
+    "missing auth.py:\u00b2",
+    "auth.py:38",
+    "missing auth.py:38, a.py:4",
+]
+
+
+@pytest.mark.parametrize("text", UNREADABLE)
+def test_an_unreadable_cell_drops_its_entry_and_is_reported_with_the_endpoint(text: str) -> None:
+    kept = written("GET", "/me", workflow="missing a.py:1")
+
+    result, issues = EndpointControls.read_answer(
+        answer(kept, written("POST", "/pay", workflow=text), written("GET", "/ping"))
+    )
+
+    assert [e.path for e in result.endpoints] == ["/me", "/ping"]
+    [issue] = issues
+    assert issue.where == "endpoints[1].controls.workflow"
+    assert issue.message.startswith("POST /pay, workflow: ")
+    assert repr(text) in issue.message
+    assert "file:line" in issue.message
+    assert "not_applicable" in issue.message
+    assert "again" in issue.message
+
+
+def test_each_unreadable_cell_of_one_entry_is_its_own_issue() -> None:
+    result, issues = EndpointControls.read_answer(
+        answer(written(login="nope", csrf="missing x"), written("GET", "/ping"))
+    )
+
+    assert [e.path for e in result.endpoints] == ["/ping"]
+    assert [i.where for i in issues] == [
+        "endpoints[0].controls.login",
+        "endpoints[0].controls.csrf",
+    ]
+
+
+def test_merging_replaces_the_same_endpoint_keeps_the_rest_and_appends_new_ones() -> None:
+    first = table(
+        stored("GET", "/a", login=cell("present", ("a.py", 1))),
+        stored("GET", "/b"),
+        stored("GET", "/c"),
+    )
+    later = table(stored("GET", "/d"), stored("GET", "/b", login=cell("missing", ("b.py", 2))))
+
+    merged = first.merged_with(later)
+
+    assert [(e.method, e.path) for e in merged.endpoints] == [
+        ("GET", "/a"),
+        ("GET", "/b"),
+        ("GET", "/c"),
+        ("GET", "/d"),
+    ]
+    assert merged.endpoints[0].controls.login.verdict == "present"
+    assert merged.endpoints[1].controls.login.verdict == "missing"
+    assert first.endpoints[1].controls.login.verdict == "not_applicable"
+
+
+def test_merging_treats_another_placeholder_name_as_the_same_endpoint() -> None:
+    first = table(stored("get", "/users/{id}"))
+    later = table(stored("GET", "/users/{user_id}", login=cell("missing", ("u.py", 3))))
+
+    merged = first.merged_with(later)
+
+    assert len(merged.endpoints) == 1
+    assert merged.endpoints[0].path == "/users/{user_id}"
+    assert merged.endpoints[0].controls.login.verdict == "missing"
+
+
+def test_the_endpoint_key_ignores_case_and_placeholder_names() -> None:
+    assert endpoint_key(" post", "/a/{x}/b/") == endpoint_key("POST", "/a/{y}/b")
+    assert endpoint_key("GET", "/files/{x}.json") == ("GET", "/files/{}.json")
+    assert endpoint_key("GET", "/a") != endpoint_key("POST", "/a")
