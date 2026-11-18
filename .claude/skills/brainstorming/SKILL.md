@@ -14,6 +14,14 @@ People often haven't finished working out what they want. Good questions
 help them think it through. When you understand the why, you make the
 hundred decisions they never mention the way they would have made them.
 
+## In muninn: unattended progress is the default
+
+`.claude/rules/pstack-workflow.md` (section "자동 진행") says your human partner has
+opted out of the questions for this project. Skip the questions and the approval
+step. Write the short or full design doc with every choice marked as your call,
+record the decision file, and go on to implementation. Ask only in the cases that
+rule lists, or when they say to ask first for this task.
+
 ## First: What Do You Actually Know?
 
 Before you reply, ask yourself: what do I know about what they want, and
