@@ -75,7 +75,8 @@ A run counts only if no conversation in it has a line with role `user`.
 
 Endpoints match on the upper-cased method and the normalized path. Normalization keeps a single
 leading slash, drops the query string, a trailing slash, and repeated slashes, and writes every
-path parameter (`{id}`, `:id`, `<id>`, `<int:id>`) as `{}`.
+path parameter (`{id}`, `:id`, `<id>`, `<int:id>`) as `{}`, also a `{name}` parameter inside a
+segment (`/reports/{year}.json` is `/reports/{}.json`). The key is `muninn.core.results.endpoint_key`.
 
 For each answer endpoint that is not `undecided`, one outcome applies.
 
@@ -154,8 +155,7 @@ listed. Endpoints match on `muninn.core.results.endpoint_key`, the same key the 
 endpoints of its results. That is the upper-cased method and the path with the query string, a
 trailing slash, and repeated slashes removed, and every path parameter written `{}` whatever its
 name or spelling (`{id}`, `:id`, `<int:id>`), also a parameter inside a segment: `/reports/{year}.json`
-and `/reports/{name}.json` are one endpoint. The authentication answers keep the name of a
-parameter inside a segment.
+and `/reports/{name}.json` are one endpoint. The authentication scorer keys endpoints the same way.
 
 For each answer endpoint, one outcome applies.
 
