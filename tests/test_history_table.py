@@ -77,3 +77,39 @@ def test_a_column_too_wide_to_fit_alone_gets_its_own_part() -> None:
     parts = split_columns(HEADERS, rows, [2], 50)
 
     assert parts == [[2], [0, 1], [3]]
+
+
+SCORE_HEADERS = ["Run", "Case", "Findings", "Recall", "Precision", "F3", "Note"]
+SCORE_ROW = [
+    "20261119-003148-6c9e",
+    "vc-codex-high-seeded-v2-healthcare-clinic-django",
+    "20",
+    "17/25 (68%)",
+    "17/20 (85%)",
+    "0.69",
+    "",
+]
+SCORE_KEYS = ["Case", "Recall", "Precision", "F3"]
+
+
+def test_a_console_too_narrow_for_the_key_columns_folds_them_and_cuts_no_score() -> None:
+    console = recording(40)
+
+    print_history(console, "Vulnerabilities", SCORE_HEADERS, [SCORE_ROW], SCORE_KEYS)
+
+    text = console.export_text()
+    first_part = text.split("Vulnerabilities (continued)", maxsplit=1)[0]
+    assert "0.69" in first_part
+    cells = [line.split("│")[2].strip() for line in first_part.splitlines() if "│" in line]
+    assert "".join(cells) == SCORE_ROW[1]
+
+
+def test_a_heading_is_not_wrapped_when_its_part_is_narrower_than_the_heading() -> None:
+    console = recording(40)
+    headers = ["Case", "Recall", "Precision", "F3", "N"]
+    row = [SCORE_ROW[1], "17/25 (68%)", "17/20 (85%)", "0.69", "1"]
+
+    print_history(console, "Vulnerabilities", headers, [row], SCORE_KEYS)
+
+    lines = [line.strip() for line in console.export_text().splitlines()]
+    assert lines.count("Vulnerabilities (continued)") == 1
