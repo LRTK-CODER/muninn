@@ -16,7 +16,6 @@ nodes:
     prompt: prompts/vulnerabilities.md
     tools: [list_files, read_file, grep]
     output: findings
-    repeat: 2
   - id: report
     kind: agent
     prompt: prompts/report.md

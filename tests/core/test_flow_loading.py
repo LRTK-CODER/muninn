@@ -162,18 +162,23 @@ def test_the_bundled_detect_flow_has_the_detection_nodes_of_the_scan_flow() -> N
     assert detect.nodes == scan.nodes[: len(detect.nodes)]
 
 
-def test_only_the_detect_and_scan_flows_search_for_vulnerabilities_twice() -> None:
+def test_every_node_of_every_bundled_flow_runs_one_pass() -> None:
     repeats = {
         (name, node.id): node.repeat
         for name in bundled_flow_names()
         for node in load_flow(resolve_flow(name)).nodes
     }
 
-    assert {key for key, repeat in repeats.items() if repeat != 1} == {
-        ("detect", "vulnerabilities"),
-        ("scan", "vulnerabilities"),
-    }
-    assert repeats["detect", "vulnerabilities"] == repeats["scan", "vulnerabilities"] == 2
+    assert {key for key, repeat in repeats.items() if repeat != 1} == set()
+
+
+def test_repeat_gives_the_detect_and_scan_flows_more_passes_of_the_vulnerabilities_node() -> None:
+    for name in ("detect", "scan"):
+        flow = load_flow(resolve_flow(name), repeat=2)
+
+        assert {node.id: node.repeat for node in flow.nodes if node.repeat != 1} == {
+            "vulnerabilities": 2
+        }
 
 
 def test_every_bundled_flow_loads() -> None:
@@ -304,4 +309,4 @@ def test_without_a_repeat_option_the_loaded_flow_is_the_flow_file() -> None:
         path = resolve_flow(name)
         assert load_flow(path, repeat=None) == load_flow(path)
     detect = load_flow(resolve_flow("detect"))
-    assert [node.repeat for node in detect.nodes if node.id == "vulnerabilities"] == [2]
+    assert [node.repeat for node in detect.nodes if node.id == "vulnerabilities"] == [1]
