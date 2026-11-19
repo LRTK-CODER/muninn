@@ -45,6 +45,12 @@ class AgentTask:
 
 
 @dataclass(frozen=True, slots=True)
+class _Candidate:
+    result: NodeResult
+    issues: list[Issue]
+
+
+@dataclass(frozen=True, slots=True)
 class AgentAnswer:
     result: JsonObject
     issues: list[Issue]
@@ -105,7 +111,7 @@ def _answer(
 ) -> AgentAnswer:
     schema = task.schema
     ask = _asker(chat_model, schema, structured_output)
-    best: tuple[NodeResult, list[Issue]] | None = None
+    best: _Candidate | None = None
     last: NodeResult | None = None
     mismatch = ""
     raw: AIMessage | None = None
@@ -115,12 +121,10 @@ def _answer(
         parsed = answer.get("parsed")
         if isinstance(parsed, schema):
             last = parsed
-            issues = check_result(parsed, task.earlier, task.source_lines)
-            if best is None or len(issues) < len(best[1]):
-                best = parsed, issues
-            if not issues:
+            candidate = _Candidate(parsed, check_result(parsed, task.earlier, task.source_lines))
+            best, feedback = _weigh(best, candidate)
+            if not best.issues:
                 break
-            feedback = _review(issues)
         else:
             mismatch = f"result does not match {schema.schema_id()}: {answer.get('parsing_error')}"
             feedback = f"The {mismatch}\nGive the full corrected result."
@@ -128,7 +132,7 @@ def _answer(
             _send_back(transcript, raw, feedback)
     if best is None or raw is None:
         raise AgentError(mismatch)
-    result, issues = best
+    result, issues = best.result, best.issues
     question = result.second_look_question(task.earlier, read_files)
     if question is not None:
         if result is not last:
@@ -222,6 +226,31 @@ def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
     answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
     transcript.add("assistant", answer["raw"])
     return answer
+
+
+def _weigh(kept: _Candidate | None, later: _Candidate) -> tuple[_Candidate, str]:
+    """The answer to keep after `later`, and what to send back about it."""
+    if kept is None or _replaces(kept, later):
+        return later, _review(later.issues)
+    if len(later.issues) < len(kept.issues):
+        return kept, _shrunk(kept, later)
+    return kept, _review(later.issues)
+
+
+def _replaces(kept: _Candidate, later: _Candidate) -> bool:
+    """A later answer replaces the kept one when it has fewer issues and has not lost more
+    entries than the kept one had issues."""
+    lost = kept.result.entry_count() - later.result.entry_count()
+    return len(later.issues) < len(kept.issues) and lost <= len(kept.issues)
+
+
+def _shrunk(kept: _Candidate, later: _Candidate) -> str:
+    return (
+        f"Your last answer has {later.result.entry_count()} of the "
+        f"{kept.result.entry_count()} entries your earlier answer had. "
+        "muninn kept the earlier answer. Give the full result again, with every entry.\n"
+        + _review(kept.issues)
+    )
 
 
 def _review(issues: Sequence[Issue]) -> str:

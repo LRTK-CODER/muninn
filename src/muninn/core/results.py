@@ -64,6 +64,10 @@ class NodeResult(BaseModel):
             raise ValueError(f"expected schema {cls.schema_id()!r}, found {found!r}")
         return cls.model_validate(body)
 
+    def entry_count(self) -> int:
+        """The entries the result holds: the total length of its list fields."""
+        return sum(len(value) for value in vars(self).values() if isinstance(value, list))
+
     def for_later_nodes(self) -> JsonObject:
         """What a node that runs after this one sees of the result."""
         return self.to_json()
