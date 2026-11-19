@@ -187,7 +187,7 @@ def load_flow(
 
 
 def with_repeat(flow: Flow, repeat: int, known: dict[str, type[NodeResult]]) -> Flow:
-    if not 1 <= repeat <= MAX_REPEAT:
+    if type(repeat) is not int or not 1 <= repeat <= MAX_REPEAT:
         raise FlowLoadError(f"--repeat must be from 1 to {MAX_REPEAT}, not {repeat}")
     mergeable = {node.id for node in flow.nodes if known[node.output].merges_passes}
     if not mergeable:
