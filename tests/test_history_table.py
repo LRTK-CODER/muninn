@@ -2,7 +2,7 @@ from io import StringIO
 
 from rich.console import Console
 
-from muninn.cli.history_table import column_groups, print_history
+from muninn.cli.history_table import column_groups, print_history, split_columns
 
 HEADERS = ["Run", "Flow", "Recall", "Note"]
 ROWS = [
@@ -63,3 +63,46 @@ def test_the_continuing_parts_say_which_table_they_continue() -> None:
 
     titles = [line.strip() for line in console.export_text().splitlines() if "History" in line]
     assert titles == ["History", "History (continued)"]
+
+
+WIDE_HEADERS = [f"Column {number}" for number in range(12)]
+WIDE_ROWS = [[f"value {number}" for number in range(12)]]
+
+
+def test_a_table_that_fits_is_not_split() -> None:
+    assert split_columns(HEADERS, ROWS, [1], 200) is None
+
+
+def test_a_split_puts_the_key_columns_first_and_keeps_the_others_in_order() -> None:
+    parts = split_columns(WIDE_HEADERS, WIDE_ROWS, [7, 3], 50)
+
+    assert parts is not None
+    assert len(parts) > 2
+    assert parts[0] == [7, 3]
+    assert [column for part in parts[1:] for column in part] == [
+        column for column in range(12) if column not in (7, 3)
+    ]
+
+
+def test_a_split_has_no_column_twice_and_none_missing() -> None:
+    parts = split_columns(WIDE_HEADERS, WIDE_ROWS, [0, 5], 50)
+
+    assert parts is not None
+    assert sorted(column for part in parts for column in part) == list(range(12))
+
+
+def test_a_wider_console_needs_fewer_parts() -> None:
+    narrow = split_columns(WIDE_HEADERS, WIDE_ROWS, [0], 40)
+    wide = split_columns(WIDE_HEADERS, WIDE_ROWS, [0], 90)
+
+    assert narrow is not None
+    assert wide is not None
+    assert len(wide) < len(narrow)
+
+
+def test_a_column_too_wide_to_fit_alone_gets_its_own_part() -> None:
+    rows = [["20261114-153000-aaaa", "scan", "1/2 (50%)", "a note " * 20]]
+
+    parts = split_columns(HEADERS, rows, [2], 50)
+
+    assert parts == [[2], [0, 1], [3]]
