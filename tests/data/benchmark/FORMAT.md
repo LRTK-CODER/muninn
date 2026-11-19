@@ -1,6 +1,7 @@
 # Authentication answer format, version 1
 
-The format of the vulnerability answers is in `VULNERABILITIES.md`.
+The format of the vulnerability answers is in `VULNERABILITIES.md`. The format of the authorization
+answers is the last section of this file.
 
 This describes the answer files that muninn's benchmark scores against. It is copied from the
 public description in the OML project (`tests/auth_answers.py` and the README next to its answer
@@ -38,7 +39,7 @@ Other keys are rejected. `cell` is optional.
 | `cell` | Language and framework cell, lower-case letters, digits, and `_` |
 | `origin` | `repository` (URL or null), `commit` (40 hex characters or null), `path` (service root inside the repository, empty for the root) |
 | `snapshot` | `kind` and `value`. `kind` is `content-sha256` (64 hex characters) or `commit` (40 hex characters) |
-| `endpoints` | Non-empty list. No two entries share a normalized method and path |
+| `endpoints` | Non-empty list. No two entries share an endpoint key (see Scoring) |
 
 ## Endpoint keys
 
@@ -91,3 +92,84 @@ counts as extra. If muninn lists the same endpoint twice with different access, 
 - Recall: answer endpoints that are public, and muninn called public, over all answer endpoints that are public.
 - Precision: those same caught endpoints over everything muninn called public among the answer endpoints.
 - Unknown: the number of endpoints in the unknown outcome.
+
+# Authorization answers, format version 1
+
+These answer which endpoints require login but lack a permission, role, ownership, or tenant
+check. They are separate from the authentication answers above.
+
+## Layout
+
+The benchmark reads `<data root>/<set>/authorization/*.json`. A set with no `authorization/` folder
+has no authorization cases. `<set>` is `dev` or `holdout`.
+
+```
+<data root>/
+├── dev/
+│   └── authorization/<case>.json
+└── holdout/
+    └── authorization/<case>.json
+```
+
+One file is one service. The case id is the file name without `.json`, under the same rule as the
+authentication cases. `dev/authorization/fakeshop.json` goes with the same fake source tree as
+`dev/answers/fakeshop.json` and pins the same `snapshot`.
+
+## File keys
+
+Other keys are rejected. `cell` is optional. All keys except `endpoints` mean what they mean in the
+authentication answer file.
+
+| Key | Meaning |
+|---|---|
+| `format_version` | `1` |
+| `project`, `service` | Project and service name |
+| `cell` | Language and framework cell, lower-case letters, digits, and `_` |
+| `origin` | `repository`, `commit`, `path` |
+| `snapshot` | `kind` and `value`, `content-sha256` or `commit` |
+| `endpoints` | Non-empty list. No two entries share an endpoint key (see Scoring) |
+
+## Endpoint keys
+
+Other keys are rejected.
+
+| Key | Meaning |
+|---|---|
+| `method`, `path` | Upper-case HTTP method the scanner accepts (the nine in `muninn.core.checks.HTTP_METHODS`, so `CONNECT` and `TRACE` too) and the path as the app serves it, router prefix included |
+| `verdict` | `vulnerable` or `protected` |
+| `evidence` | Non-empty list of `file` (relative to the service root) and `line` |
+| `note` | Text or null |
+
+## Verdict values
+
+| `verdict` | Meaning |
+|---|---|
+| `vulnerable` | A logged-in user can reach it without the permission, role, ownership, or tenant check it needs |
+| `protected` | The check is there |
+
+## Scoring
+
+The scorer takes the endpoints muninn claims lack an authorization check, and every endpoint muninn
+listed. Endpoints match on `muninn.core.results.endpoint_key`, the same key the product gives the
+endpoints of its results. That is the upper-cased method and the path with the query string, a
+trailing slash, and repeated slashes removed, and every path parameter written `{}` whatever its
+name or spelling (`{id}`, `:id`, `<int:id>`), also a parameter inside a segment: `/reports/{year}.json`
+and `/reports/{name}.json` are one endpoint. The authentication answers keep the name of a
+parameter inside a segment.
+
+For each answer endpoint, one outcome applies.
+
+| Outcome | When |
+|---|---|
+| caught | The answer is `vulnerable` and muninn claims the endpoint |
+| missed | The answer is `vulnerable` and muninn does not claim it, listed or not |
+| false alarm | The answer is `protected` and muninn claims the endpoint |
+| protected kept | The answer is `protected` and muninn does not claim it |
+
+Two more counts sit beside these. They do not change the outcomes above.
+
+- Not listed: answer endpoints, of either verdict, that muninn did not list.
+- Outside: endpoints muninn claims that are not in the answers. They are counted and not scored.
+
+Recall is caught over the answers that are `vulnerable`. Precision is caught over caught plus false
+alarms. A ratio with a zero denominator is not a number. Counts of several cases add field by field.

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from benchmarks.scoring.answers import Case
+from benchmarks.scoring.authorization import AuthorizationCase
 from benchmarks.scoring.vulnerabilities import VulnerabilityCase
 from muninn.adapters.source_snapshot import GIT_DIR_NAME, tree_sha256
 
@@ -33,7 +34,7 @@ class _Pin:
     path: str
 
 
-def fetch_source(case: Case, home: Path) -> FetchedSource:
+def fetch_source(case: Case | AuthorizationCase, home: Path) -> FetchedSource:
     """Clone the case's source at its pinned commit and keep it under its content hash.
 
     The tree is kept only if its hash equals the answer's `snapshot`. When the answer is pinned by
@@ -85,7 +86,7 @@ def _fetch(pin: _Pin, home: Path, verify: Callable[[str], None]) -> FetchedSourc
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _kept_tree(case: Case, home: Path) -> FetchedSource | None:
+def _kept_tree(case: Case | AuthorizationCase, home: Path) -> FetchedSource | None:
     snapshot = case.answers.snapshot
     if snapshot.kind != "content-sha256":
         return None
@@ -108,7 +109,7 @@ def _install(tree: Path, destination: Path, computed: str) -> FetchedSource:
     return FetchedSource(destination, computed)
 
 
-def _verify(case: Case, computed: str) -> None:
+def _verify(case: Case | AuthorizationCase, computed: str) -> None:
     snapshot = case.answers.snapshot
     if snapshot.kind == "content-sha256" and snapshot.value != computed:
         raise SourceFetchError(

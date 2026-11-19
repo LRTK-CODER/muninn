@@ -1,0 +1,45 @@
+{
+  "format_version": 1,
+  "project": "fakeshop",
+  "service": "shop",
+  "cell": "express",
+  "origin": {
+    "repository": "https://example.invalid/fakeshop.git",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "path": "services/shop"
+  },
+  "snapshot": {
+    "kind": "content-sha256",
+    "value": "0a509f08e6b0812a83b50a1c52bd8491d6de3892c0452520eb9ddbca4b352c8a"
+  },
+  "endpoints": [
+    {
+      "method": "DELETE",
+      "path": "/products/{product_id}",
+      "verdict": "vulnerable",
+      "evidence": [{"file": "shop/routes.js", "line": 11}],
+      "note": "Any logged-in user can delete any product."
+    },
+    {
+      "method": "POST",
+      "path": "/products",
+      "verdict": "vulnerable",
+      "evidence": [{"file": "shop/routes.js", "line": 9}],
+      "note": "Any logged-in user can add to the catalog. No role check."
+    },
+    {
+      "method": "GET",
+      "path": "/products/{product_id}",
+      "verdict": "protected",
+      "evidence": [{"file": "shop/routes.js", "line": 7}],
+      "note": "Stands in for a read that checks ownership. The fake source has no such check."
+    },
+    {
+      "method": "GET",
+      "path": "/admin/stats",
+      "verdict": "protected",
+      "evidence": [{"file": "shop/routes.js", "line": 13}, {"file": "shop/auth.js", "line": 1}],
+      "note": null
+    }
+  ]
+}
