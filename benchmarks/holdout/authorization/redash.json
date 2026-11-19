@@ -1,0 +1,87 @@
+{
+  "format_version": 1,
+  "project": "redash",
+  "service": "redash",
+  "cell": "flask",
+  "origin": {
+    "repository": "https://github.com/getredash/redash.git",
+    "commit": "f5ecbd5ec58c7bbe131203409177fc50ba6f3ddd",
+    "path": ""
+  },
+  "snapshot": {
+    "kind": "commit",
+    "value": "f5ecbd5ec58c7bbe131203409177fc50ba6f3ddd"
+  },
+  "endpoints": [
+    {
+      "method": "DELETE",
+      "path": "/api/dashboards/<dashboard_id>",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "redash/handlers/dashboards.py", "line": 255},
+        {"file": "redash/handlers/dashboards.py", "line": 263}
+      ],
+      "note": "Only the edit_dashboard feature permission is checked; no object modify permission on the dashboard."
+    },
+    {
+      "method": "POST",
+      "path": "/api/alerts/<alert_id>",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "redash/handlers/alerts.py", "line": 30},
+        {"file": "redash/handlers/alerts.py", "line": 36}
+      ],
+      "note": "Checks alert ownership but not access to the query the body points the alert at."
+    },
+    {
+      "method": "GET",
+      "path": "/api/<object_type>/<object_id>/acl",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "redash/handlers/permissions.py", "line": 22},
+        {"file": "redash/handlers/permissions.py", "line": 27}
+      ],
+      "note": "No check beyond login before listing the object's permissions."
+    },
+    {
+      "method": "POST",
+      "path": "/api/dashboards/<dashboard_id>/fork",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "redash/handlers/dashboards.py", "line": 407},
+        {"file": "redash/handlers/dashboards.py", "line": 410}
+      ],
+      "note": "No access check on the source dashboard or its widget queries."
+    },
+    {
+      "method": "POST",
+      "path": "/api/dashboards/<dashboard_id>",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "redash/handlers/dashboards.py", "line": 202},
+        {"file": "redash/handlers/dashboards.py", "line": 217}
+      ],
+      "note": "Requires object modify permission on the dashboard."
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/alerts/<alert_id>",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "redash/handlers/alerts.py", "line": 43},
+        {"file": "redash/handlers/alerts.py", "line": 45}
+      ],
+      "note": "Requires admin or the alert owner."
+    },
+    {
+      "method": "POST",
+      "path": "/api/<object_type>/<object_id>/acl",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "redash/handlers/permissions.py", "line": 36},
+        {"file": "redash/handlers/permissions.py", "line": 40}
+      ],
+      "note": "Requires admin or the object owner."
+    }
+  ]
+}

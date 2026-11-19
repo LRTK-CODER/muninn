@@ -1,0 +1,67 @@
+{
+  "format_version": 1,
+  "project": "open-webui",
+  "service": "backend",
+  "cell": "fastapi",
+  "origin": {
+    "repository": "https://github.com/open-webui/open-webui.git",
+    "commit": "c48ac5163c058acdd66079537b868b097571cd11",
+    "path": "backend"
+  },
+  "snapshot": {
+    "kind": "commit",
+    "value": "c48ac5163c058acdd66079537b868b097571cd11"
+  },
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/v1/calendars/events/{event_id}/update",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "open_webui/routers/calendar.py", "line": 294},
+        {"file": "open_webui/routers/calendar.py", "line": 304}
+      ],
+      "note": "Checks write access to the event's current calendar but not to the calendar_id the body moves it to."
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/calendars/events/create",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "open_webui/routers/calendar.py", "line": 263},
+        {"file": "open_webui/routers/calendar.py", "line": 265}
+      ],
+      "note": "Checks write access to the body's calendar."
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/calendars/events/{event_id}",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "open_webui/routers/calendar.py", "line": 282},
+        {"file": "open_webui/routers/calendar.py", "line": 288}
+      ],
+      "note": "Checks read access to the event's calendar."
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/calendars/events/{event_id}/delete",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "open_webui/routers/calendar.py", "line": 311},
+        {"file": "open_webui/routers/calendar.py", "line": 317}
+      ],
+      "note": "Checks write access to the event's calendar."
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/calendars/{calendar_id}/update",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "open_webui/routers/calendar.py", "line": 353},
+        {"file": "open_webui/routers/calendar.py", "line": 357}
+      ],
+      "note": "Checks write access to the path calendar."
+    }
+  ]
+}
