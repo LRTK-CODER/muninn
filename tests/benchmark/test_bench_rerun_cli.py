@@ -447,3 +447,21 @@ def test_a_second_rerun_does_nothing_even_when_an_earlier_node_differs_from_the_
     assert len(model.calls) == calls
     assert len(store.list_runs()) == 4
     assert len(re.findall(r"already scanned\s+│ skipped", second.output)) == 2
+
+
+def test_a_rerun_with_a_repeat_the_flow_cannot_use_fails_before_any_run(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    model.calls.clear()
+
+    result = rerun(data_root, flow, model, "--repeat", "2")
+
+    assert result.exit_code == 1
+    assert "error: --repeat needs a node whose results can be merged" in result.output
+    assert model.calls == []
+    assert len(store.list_runs()) == 1

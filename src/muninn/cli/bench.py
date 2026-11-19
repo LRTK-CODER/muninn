@@ -85,7 +85,14 @@ from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     ratio_text,
     seconds_text,
 )
-from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost  # noqa: E402
+from muninn.cli.common import (  # noqa: E402
+    RepeatOption,
+    cost_text,
+    fail,
+    local_time,
+    model_provider,
+    total_cost,
+)
 from muninn.cli.flow_changes import echo_flow_changes  # noqa: E402
 from muninn.cli.history_table import print_history  # noqa: E402
 from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
@@ -339,6 +346,7 @@ def scan(  # noqa: PLR0913
         int | None,
         typer.Option(min=1, help="Succeeded runs wanted per case. Needs --label."),
     ] = None,
+    repeat: RepeatOption = None,
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
     _require_text("--label", label)
@@ -348,7 +356,7 @@ def scan(  # noqa: PLR0913
         fail("--again and --runs cannot be used together; --runs already says how many runs")
     chosen = _chosen_cases(data_root, answer_set, cases)
     try:
-        loaded = load_flow(resolve_flow(flow))
+        loaded = load_flow(resolve_flow(flow), repeat=repeat)
     except FlowLoadError as error:
         fail(str(error))
     setup = ScanSetup(
@@ -392,6 +400,7 @@ def rerun(  # noqa: PLR0913
     flow: Annotated[
         str, typer.Option(help="Flow file, or the name of a bundled flow, with the changes.")
     ] = DEFAULT_SCAN_FLOW,
+    repeat: RepeatOption = None,
     data_root: DataRootOption = DEFAULT_DATA_ROOT,
 ) -> None:
     _require_text("--label", label)
@@ -399,7 +408,7 @@ def rerun(  # noqa: PLR0913
     if new_label == label:
         fail("--as must differ from --label, so that the new runs can be told from the old ones")
     chosen = _chosen_cases(data_root, answer_set, cases)
-    loaded = _flow_with_node(flow, from_node)
+    loaded = _flow_with_node(flow, from_node, repeat)
     setup = ScanSetup(
         store=LocalRunStore(muninn_home()),
         provider=model_provider(ctx),
@@ -435,9 +444,9 @@ def rerun(  # noqa: PLR0913
         raise typer.Exit(1)
 
 
-def _flow_with_node(flow: str, node: str) -> Flow:
+def _flow_with_node(flow: str, node: str, repeat: int | None) -> Flow:
     try:
-        loaded = load_flow(resolve_flow(flow))
+        loaded = load_flow(resolve_flow(flow), repeat=repeat)
     except FlowLoadError as error:
         fail(str(error))
     ids = [each.id for each in loaded.nodes]

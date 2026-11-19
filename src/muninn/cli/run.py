@@ -14,7 +14,14 @@ from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
-from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost
+from muninn.cli.common import (
+    RepeatOption,
+    cost_text,
+    fail,
+    local_time,
+    model_provider,
+    total_cost,
+)
 from muninn.cli.flow_changes import echo_flow_changes
 from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
@@ -47,6 +54,7 @@ def start(
     ctx: typer.Context,
     project: Annotated[str, typer.Argument(help="Project name.")],
     flow: Annotated[str, typer.Option(help="Flow file, or the name of a bundled flow.")],
+    repeat: RepeatOption = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -54,7 +62,7 @@ def start(
     except ProjectNotFoundError as error:
         fail(str(error))
     try:
-        loaded = load_flow(resolve_flow(flow))
+        loaded = load_flow(resolve_flow(flow), repeat=repeat)
     except FlowLoadError as error:
         fail(str(error))
     with open_engine(store, model_provider(ctx)) as engine:
@@ -77,7 +85,7 @@ def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RU
 
 
 @run_app.command("rerun")
-def rerun(
+def rerun(  # noqa: PLR0913
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(metavar="RUN")],
     from_node: Annotated[
@@ -93,11 +101,12 @@ def rerun(
     label: Annotated[
         str | None, typer.Option(help="Note for the new run, instead of the default one.")
     ] = None,
+    repeat: RepeatOption = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
         source = store.get_run(run_id)
-        loaded = load_flow(resolve_flow(flow or source.flow_name))
+        loaded = load_flow(resolve_flow(flow or source.flow_name), repeat=repeat)
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
