@@ -317,7 +317,7 @@ class Findings(NodeResult):
             finding
             for finding in later.findings
             if not any(
-                in_source(kept.location) and _same_finding(kept, finding) for kept in self.findings
+                _same_finding(kept, finding) and in_source(kept.location) for kept in self.findings
             )
         ]
         return type(self)(findings=[*self.findings, *added])
