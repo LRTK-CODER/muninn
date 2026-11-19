@@ -751,7 +751,7 @@ def _print_history(records: list[ScoreRecord]) -> None:
                 facts.note or "",
             ]
         )
-    print_history(Console(), "Authentication", headers, rows, 1)
+    print_history(Console(), "Authentication", headers, rows, ("Case", "Recall", "Precision"))
 
 
 def _recall(counts: Counts) -> str:

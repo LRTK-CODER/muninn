@@ -142,4 +142,4 @@ def print_authorization_history(records: list[AuthorizationRecord]) -> None:
                 facts.note or "",
             ]
         )
-    print_history(Console(), "Authorization", headers, rows, 1)
+    print_history(Console(), "Authorization", headers, rows, ("Case", "Recall", "Precision"))

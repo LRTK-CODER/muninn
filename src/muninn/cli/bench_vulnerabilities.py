@@ -270,4 +270,6 @@ def print_vulnerability_history(records: list[VulnerabilityRecord]) -> None:
                 facts.note or "",
             ]
         )
-    print_history(Console(), "Vulnerabilities", headers, rows, 1)
+    print_history(
+        Console(), "Vulnerabilities", headers, rows, ("Case", "Recall", "Precision", "F3")
+    )

@@ -90,9 +90,8 @@ def test_every_saved_recall_and_precision_is_readable_in_a_narrow_terminal(
     run_ids, values = SAVED[title]
     lines = tables(result.output)[title]
     text = "\n".join(lines)
-    parts = sum(line.startswith(title) for line in lines)
     for run_id in run_ids:
-        assert text.count(run_id) == parts
+        assert text.count(run_id) == 1
     for value, count in Counter(values).items():
         assert text.count(value) == count, (value, text)
 
@@ -183,7 +182,8 @@ def test_the_parts_after_the_first_do_not_repeat_the_run_column(title: str) -> N
     result = report(80)
 
     parts = parts_of(result.output, title)
-    assert sum("Run" in part for part in parts) == 1
+    headers = [part.splitlines()[2].split("\u2503")[1:-1] for part in parts]
+    assert [header.strip() for part in headers for header in part].count("Run") == 1
 
 
 LONG_CASE = "fakeshop-with-a-case-name-over-forty-characters-long"
@@ -230,4 +230,4 @@ def test_a_long_case_name_is_folded_and_its_scores_are_still_printed(title: str)
     lines = [cells_of(line) for line in first.splitlines() if "\u2502" in line]
     assert lines[0][:1] == ["1"]
     assert "".join(cells[1] for cells in lines) == LONG_CASE
-    assert lines[0][2:4] == ROWS[title][0][1:]
+    assert lines[0][2:4] == list(ROWS[title][0][1:])
