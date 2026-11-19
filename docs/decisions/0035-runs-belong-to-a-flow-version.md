@@ -17,4 +17,4 @@ A run belongs to the version of the flow named by its stored `flow_sha256`. Comm
 
 - The hash covers prompt text, models, tools and `repeat`, so it changes often. A scan started by a changed hash would spend the owner's model budget without being asked.
 - A label that holds two versions gives an average of two things. A rerun exists to apply a changed flow, so it reports the change and does not refuse.
-- Before this, the commands found runs by flow name, so the second pass of `detect` and `scan` (decision 0031) was counted as part of one-pass runs.
+- Before this, the commands found runs by flow name. One-pass and two-pass runs of `detect` and `scan` (decision 0031) counted as the same.
