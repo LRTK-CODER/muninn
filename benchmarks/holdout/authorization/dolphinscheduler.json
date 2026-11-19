@@ -1,0 +1,57 @@
+{
+  "format_version": 1,
+  "project": "dolphinscheduler",
+  "service": "api",
+  "cell": "spring",
+  "origin": {
+    "repository": "https://github.com/apache/dolphinscheduler.git",
+    "commit": "91b75ee3792753bf35a69b44a2cd6f4c703aeb7a",
+    "path": ""
+  },
+  "snapshot": {
+    "kind": "commit",
+    "value": "91b75ee3792753bf35a69b44a2cd6f4c703aeb7a"
+  },
+  "endpoints": [
+    {
+      "method": "DELETE",
+      "path": "/dolphinscheduler/projects/{projectCode}/task-definition/{code}/versions/{version}",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/controller/TaskDefinitionController.java", "line": 170},
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/service/impl/TaskDefinitionServiceImpl.java", "line": 629}
+      ],
+      "note": "Checks write permission on the path project but not that the task definition belongs to that project."
+    },
+    {
+      "method": "GET",
+      "path": "/dolphinscheduler/projects/{projectCode}/task-definition/{code}",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/controller/TaskDefinitionController.java", "line": 194},
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/service/impl/TaskDefinitionServiceImpl.java", "line": 655}
+      ],
+      "note": "Rejects a task definition whose project differs from the path project."
+    },
+    {
+      "method": "GET",
+      "path": "/dolphinscheduler/projects/{projectCode}/task-definition/{code}/versions/{version}",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/controller/TaskDefinitionController.java", "line": 144},
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/service/impl/TaskDefinitionServiceImpl.java", "line": 542}
+      ],
+      "note": "Rejects a task definition whose project differs from the path project."
+    },
+    {
+      "method": "GET",
+      "path": "/dolphinscheduler/projects/{projectCode}/task-definition/{code}/versions",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/controller/TaskDefinitionController.java", "line": 117},
+        {"file": "dolphinscheduler-api/src/main/java/org/apache/dolphinscheduler/api/service/impl/TaskDefinitionServiceImpl.java", "line": 597}
+      ],
+      "note": "The query is narrowed to the path project."
+    }
+  ]
+}

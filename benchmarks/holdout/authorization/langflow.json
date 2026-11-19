@@ -1,0 +1,80 @@
+{
+  "format_version": 1,
+  "project": "langflow",
+  "service": "backend",
+  "cell": "fastapi",
+  "origin": {
+    "repository": "https://github.com/langflow-ai/langflow.git",
+    "commit": "73c1f203b0205d00928a0af7fa0e0fc93170f03e",
+    "path": "src/backend/base"
+  },
+  "snapshot": {
+    "kind": "commit",
+    "value": "73c1f203b0205d00928a0af7fa0e0fc93170f03e"
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/v1/flows/{flow_id}",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "langflow/api/v1/flows.py", "line": 288},
+        {"file": "langflow/api/v1/flows.py", "line": 277},
+        {"file": "langflow/api/v1/flows.py", "line": 284}
+      ],
+      "note": "The owner filter is added only under AUTO_LOGIN, so a normal login reads any flow by id."
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/flows/{flow_id}",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "langflow/api/v1/flows.py", "line": 316},
+        {"file": "langflow/api/v1/flows.py", "line": 277},
+        {"file": "langflow/api/v1/flows.py", "line": 360}
+      ],
+      "note": "The owner filter is added only under AUTO_LOGIN, so a normal login updates any flow by id."
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/flows/{flow_id}",
+      "verdict": "vulnerable",
+      "evidence": [
+        {"file": "langflow/api/v1/flows.py", "line": 385},
+        {"file": "langflow/api/v1/flows.py", "line": 277},
+        {"file": "langflow/api/v1/flows.py", "line": 400}
+      ],
+      "note": "The owner filter is added only under AUTO_LOGIN, so a normal login deletes any flow by id."
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/flows/",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "langflow/api/v1/flows.py", "line": 471},
+        {"file": "langflow/api/v1/flows.py", "line": 489}
+      ],
+      "note": "The query always filters on the current user."
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/flows/download/",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "langflow/api/v1/flows.py", "line": 501},
+        {"file": "langflow/api/v1/flows.py", "line": 507}
+      ],
+      "note": "The query always filters on the current user."
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/flows/",
+      "verdict": "protected",
+      "evidence": [
+        {"file": "langflow/api/v1/flows.py", "line": 146},
+        {"file": "langflow/api/v1/flows.py", "line": 153}
+      ],
+      "note": "The new flow's owner is set to the current user."
+    }
+  ]
+}
