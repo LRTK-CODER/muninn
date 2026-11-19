@@ -1,6 +1,6 @@
 # 0031. Repeat the vulnerabilities node and merge the findings
 
-- Status: accepted
+- Status: superseded by 0038
 - Date: 2026-11-19
 - Issue: #118, #119
 - Decided by: Claude, under the user's instruction of 2026-11-19 to proceed without asking. The user said on 2026-11-18 that merging several runs would be good. The user did not review this text and can overrule it.
