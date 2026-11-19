@@ -10,6 +10,7 @@ from muninn.core.checks import Issue, check_result
 from muninn.core.results import (
     CONTROL_CWES,
     CONTROL_NAMES,
+    HARDENING_CWES,
     RESULT_SCHEMAS,
     AnswerControls,
     Controls,
@@ -240,6 +241,66 @@ def test_findings_round_trip_and_are_registered() -> None:
     assert Findings.from_json(data).to_json() == data
     assert RESULT_SCHEMAS["findings"] is Findings
     assert Findings.schema_id() == "findings/1"
+
+
+def test_the_hardening_list_of_a_finding_is_computed_and_never_stored() -> None:
+    plain: dict[str, Any] = {
+        "schema": "findings/1",
+        "findings": [
+            {
+                "title": "Hard-coded key",
+                "kind": "hardcoded_secret",
+                "cwe": 798,
+                "location": PLACE,
+                "endpoint": None,
+                "reason": "The key is in the source.",
+                "evidence": [],
+            }
+        ],
+    }
+
+    loaded = Findings.from_json(plain)
+
+    assert loaded.findings[0].is_hardening
+    assert loaded.to_json() == plain
+    assert "is_hardening" not in loaded.findings[0].model_dump()
+    properties = convert_to_openai_tool(Findings, strict=True)["function"]["parameters"]
+    assert set(properties["properties"]["findings"]["items"]["properties"]) == {
+        "title",
+        "kind",
+        "cwe",
+        "location",
+        "endpoint",
+        "reason",
+        "evidence",
+    }
+
+
+def test_the_hardening_table_holds_the_cwes_the_owner_chose() -> None:
+    assert sorted(HARDENING_CWES) == [
+        204, 209, 215, 307, 312, 321, 328, 330, 400, 532, 613, 614, 770, 798, 916, 942, 1004, 1021
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("cwe", "hardening"),
+    [(321, True), (327, False), (798, True), (259, False), (1021, True), (1022, False)],
+)
+def test_a_finding_is_a_hardening_entry_when_its_cwe_is_in_the_table(
+    cwe: int, *, hardening: bool
+) -> None:
+    entry = Finding(
+        title="t",
+        kind="k",
+        cwe=cwe,
+        location=Evidence(file="a.py", line=1),
+        endpoint=None,
+        reason="r",
+        evidence=[],
+    )
+
+    assert entry.is_hardening is hardening
+    assert (cwe in HARDENING_CWES) is hardening
 
 
 @pytest.mark.parametrize(
