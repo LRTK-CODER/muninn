@@ -1,8 +1,11 @@
 import re
 import shutil
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import AIMessage, BaseMessage
 from typer.testing import CliRunner, Result
 
 from benchmarks.scoring.sources import FetchedSource, SourceFetchError
@@ -11,7 +14,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.cli import bench_scan
 from muninn.cli.app import app
 from muninn.cli.run import open_engine
-from muninn.core.models import RunStatus
+from muninn.core.models import Run, RunStatus
 
 runner = CliRunner()
 
@@ -448,3 +451,91 @@ def test_a_label_that_holds_a_run_of_another_flow_version_fails_before_any_run_s
     assert "--flow" in result.output
     assert len(model.calls) == calls
     assert len(store.list_runs()) == 1
+
+
+def add_run_of_another_version(store: LocalRunStore, project: str, label: str | None) -> None:
+    store.save_run(
+        Run(
+            id="20200101-000000-aaaa",
+            project=project,
+            flow_name="demo",
+            flow_sha256="0" * 64,
+            source_snapshot="snapshot",
+            note=label,
+            status=RunStatus.SUCCEEDED,
+            started_at=datetime(2020, 1, 1, tzinfo=UTC),
+        )
+    )
+
+
+def before_first_call(model: ScriptedChatModel, effect: Callable[[], None]) -> ScriptedChatModel:
+    pending = [effect]
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        while pending:
+            pending.pop()()
+        return model.respond(messages)
+
+    return ScriptedChatModel(respond=respond, answer=model.answer)
+
+
+def test_a_label_that_holds_a_run_of_another_version_in_a_case_not_chosen_stops_the_command(
+    store: LocalRunStore,
+    two_cases: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(two_cases, flow, model, "fakeshop", "--label", "v1")
+    change_report_prompt(flow)
+    calls = len(model.calls)
+
+    result = scan(two_cases, flow, model, "other", "--label", "v1")
+
+    assert result.exit_code == 1
+    assert "label 'v1' holds runs of another version of flow 'demo': fakeshop" in result.output
+    assert len(model.calls) == calls
+    assert len(store.list_runs()) == 1
+
+
+def test_a_label_that_gains_a_run_of_another_version_stops_the_command_before_its_next_start(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    racing = before_first_call(model, lambda: add_run_of_another_version(store, "fakeshop", "v1"))
+
+    result = scan(data_root, flow, racing, "--label", "v1", "--runs", "2")
+
+    assert result.exit_code == 1
+    assert "label 'v1' holds runs of another version of flow 'demo': fakeshop" in result.output
+    assert len(store.list_runs()) == 2
+
+
+@pytest.mark.parametrize("stop", ["failing", "limited"])
+def test_a_scan_without_a_label_does_not_resume_a_run_of_another_flow_version(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+    stop: str,
+) -> None:
+    getattr(model, stop).add("AUTH")
+    scan(data_root, flow, model)
+    getattr(model, stop).clear()
+    change_report_prompt(flow)
+    calls = len(model.calls)
+    [unfinished] = store.list_runs()
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert len(model.calls) == calls
+    assert store.list_runs() == [unfinished]
+    assert unfinished.status is not RunStatus.SUCCEEDED
+    assert re.search(r"only runs of another flow version\s+│ skipped", result.output)
+    assert "1 case has only runs of another flow version and was skipped" in result.output

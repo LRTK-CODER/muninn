@@ -11,6 +11,7 @@ from fakes import ScriptedChatModel, provider_for
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli import bench_scan
 from muninn.cli.app import app
+from muninn.core.flow import Flow, flow_digest, load_flow
 from muninn.core.models import Run, RunStatus
 from muninn.flow.runner import Engine
 
@@ -368,3 +369,59 @@ def test_a_rerun_label_that_holds_a_run_of_another_flow_version_fails_before_any
     assert "label 'new' holds runs of another version of flow 'demo': fakeshop" in result.output
     assert model.calls == []
     assert len(store.list_runs()) == 2
+
+
+def add_tool_to_list_node(flow: Path) -> None:
+    flow.write_text(
+        flow.read_text(encoding="utf-8").replace(
+            "tools: [list_files, read_file]", "tools: [list_files, read_file, grep]"
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_a_rerun_records_the_flow_that_produced_it_and_lists_the_changes_it_did_not_apply(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    change_report_prompt(flow)
+    add_tool_to_list_node(flow)
+
+    result = rerun(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    [new] = [run for run in store.list_runs() if run.note == "new"]
+    stored = Flow.model_validate_json(store.read_flow(new.id))
+    assert stored.nodes[0].tools == ["list_files", "read_file"]
+    assert stored.nodes[2].prompt == "REPORT2"
+    assert new.flow_sha256 != flow_digest(load_flow(flow))
+    applied = result.output.index("report: prompt changed")
+    refused = result.output.index("not applied")
+    assert applied < refused < result.output.index("list: tools list_files, read_file ->")
+
+
+def test_a_scan_without_a_label_does_not_call_a_case_whose_runs_came_from_a_rerun_of_another_flow(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    change_report_prompt(flow)
+    add_tool_to_list_node(flow)
+    rerun(data_root, flow, model)
+    calls = len(model.calls)
+
+    result = bench(
+        model, "scan", "--flow", str(flow), "--data-root", str(data_root), "--set", "dev"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(model.calls) == calls
+    assert len(store.list_runs()) == 2
+    assert re.search(r"only runs of another flow version\s+│ skipped", result.output)
