@@ -34,7 +34,7 @@ from muninn.core.errors import (
 from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
-from muninn.core.results import FindingReports, Findings, NodeResult
+from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
@@ -275,8 +275,14 @@ def _last_result[T: NodeResult](
 
 
 def _print_findings(found: Findings) -> None:
-    typer.echo(f"\nFindings: {len(found.findings)}")
-    for number, finding in enumerate(found.findings, 1):
+    numbered = list(enumerate(found.findings, 1))
+    _print_numbered("Findings", [(n, f) for n, f in numbered if not f.is_hardening])
+    _print_numbered("Hardening", [(n, f) for n, f in numbered if f.is_hardening])
+
+
+def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
+    typer.echo(f"\n{heading}: {len(entries)}")
+    for number, finding in entries:
         typer.echo(f"{number}. {finding.title} (CWE-{finding.cwe}, {finding.kind})")
         where = f"{finding.location.file}:{finding.location.line}"
         if finding.endpoint is not None:

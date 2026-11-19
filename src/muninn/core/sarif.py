@@ -51,6 +51,7 @@ def sarif_log(findings: Findings, reports: FindingReports | None, tool_version: 
 def _result(finding: Finding, rule_index: int, scored: _ScoredReport | None) -> JsonObject:
     properties: JsonObject = {
         "cwe": finding.cwe,
+        "list": "hardening" if finding.is_hardening else "findings",
         "endpoint": None
         if finding.endpoint is None
         else {"method": finding.endpoint.method, "path": finding.endpoint.path},

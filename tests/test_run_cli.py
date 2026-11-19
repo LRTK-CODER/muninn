@@ -545,10 +545,12 @@ def test_run_show_lists_the_findings_of_a_run(
     )
 
     assert output.rstrip().endswith(
-        "\n\nFindings: 2\n"
+        "\n\nFindings: 1\n"
         "1. SQL injection in order search (CWE-89, sql_injection)\n"
         "   shop/orders.py:41  GET /orders/search\n"
         "   The q query parameter is joined into the SQL string and run without escaping.\n"
+        "\n"
+        "Hardening: 1\n"
         "2. Hard-coded signing key (CWE-798, hardcoded_secret)\n"
         "   config.py:3\n"
         "   The JWT secret is a string literal."
@@ -560,7 +562,53 @@ def test_run_show_says_when_a_run_found_nothing(
 ) -> None:
     output = show_with_findings(store, flow, model, [])
 
-    assert output.rstrip().endswith("\n\nFindings: 0")
+    assert output.rstrip().endswith("\n\nFindings: 0\n\nHardening: 0")
+
+
+def test_run_show_keeps_the_stored_number_of_each_finding_in_its_own_part(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    secret = finding(title="Hard-coded key", kind="hardcoded_secret", cwe=798, endpoint=None)
+    output = show_with_findings(
+        store,
+        flow,
+        model,
+        [
+            finding(title="First"),
+            secret | {"title": "Second"},
+            finding(title="Third", cwe=78, kind="command_injection"),
+            secret | {"title": "Fourth"},
+        ],
+    )
+
+    findings_part, hardening_part = output.split("Hardening: ")
+    assert "Findings: 2" in findings_part
+    assert re.findall(r"^(\d+)\. (.+?) \(", findings_part, re.M) == [
+        ("1", "First"),
+        ("3", "Third"),
+    ]
+    assert hardening_part.startswith("2\n")
+    assert re.findall(r"^(\d+)\. (.+?) \(", hardening_part, re.M) == [
+        ("2", "Second"),
+        ("4", "Fourth"),
+    ]
+
+
+def test_run_show_of_only_hardening_entries_prints_findings_as_zero(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    output = show_with_findings(store, flow, model, [finding(cwe=798, endpoint=None)])
+
+    assert "\n\nFindings: 0\n\nHardening: 1\n1. SQL injection in order search (CWE-798" in output
+
+
+def test_run_show_of_only_findings_prints_hardening_as_zero(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    output = show_with_findings(store, flow, model, [finding()])
+
+    assert output.rstrip().endswith("\n\nHardening: 0")
+    assert "\n\nFindings: 1\n1. SQL injection in order search" in output
 
 
 def test_run_show_without_a_findings_result_prints_no_findings_block(
@@ -568,7 +616,9 @@ def test_run_show_without_a_findings_result_prints_no_findings_block(
 ) -> None:
     run_id = run_id_in(start(flow, model))
 
-    assert "Findings" not in runner.invoke(app, ["run", "show", run_id]).output
+    output = runner.invoke(app, ["run", "show", run_id]).output
+    assert "Findings" not in output
+    assert "Hardening" not in output
 
 
 def test_node_show_prints_the_result_and_the_conversation(
@@ -815,6 +865,20 @@ def test_export_writes_a_schema_valid_sarif_log_with_one_result_per_finding(
     assert {r["level"] for r in results} == {"warning"}
 
 
+def test_export_says_in_which_list_each_result_is(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(
+        store, flow, model, [finding(), finding(cwe=798, kind="hardcoded_secret"), finding(cwe=259)]
+    )
+
+    assert schema_errors(json.loads(result.stdout)) == []
+    results = exported_results(result)
+    assert [r["properties"]["cwe"] for r in results] == [89, 798, 259]
+    assert [r["properties"]["list"] for r in results] == ["findings", "hardening", "findings"]
+    assert {r["level"] for r in results} == {"warning"}
+
+
 def test_export_of_a_run_with_no_findings_is_a_valid_log_without_results(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
@@ -1029,6 +1093,7 @@ def test_export_puts_the_report_of_every_finding_into_its_result(
     assert first["level"] == "error"
     assert first["properties"] == {
         "cwe": 89,
+        "list": "findings",
         "endpoint": {"method": "GET", "path": "/orders/search"},
         "cvss_v3_1": {"vector": V3_CRITICAL, "score": 9.8, "rating": "critical"},
         "cvss_v4_0": {"vector": V4_CRITICAL, "score": 9.3, "rating": "critical"},
@@ -1048,6 +1113,23 @@ def test_export_puts_the_report_of_every_finding_into_its_result(
     assert second["properties"]["endpoint"] is None
 
 
+def test_export_keeps_the_level_of_a_hardening_result_with_and_without_a_report(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    other = CONFIG_FINDING | {"title": "Other key", "location": {"file": "k.py", "line": 9}}
+    result = export_with_reports(
+        store,
+        flow,
+        model,
+        [CONFIG_FINDING, other],
+        [report(1, CONFIG_FINDING["title"], cvss_v3_1=V3_LOW, cvss_v4_0=V4_NONE)],
+    )
+
+    reported, unreported = exported_results(result)
+    assert [reported["properties"]["list"], unreported["properties"]["list"]] == ["hardening"] * 2
+    assert (reported["level"], unreported["level"]) == ("note", "warning")
+
+
 def test_export_gives_a_finding_without_a_report_a_warning_and_no_details(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
@@ -1062,7 +1144,7 @@ def test_export_gives_a_finding_without_a_report_a_warning_and_no_details(
     assert schema_errors(json.loads(result.stdout)) == []
     without, with_report = exported_results(result)
     assert without["level"] == "warning"
-    assert set(without["properties"]) == {"cwe", "endpoint"}
+    assert set(without["properties"]) == {"cwe", "list", "endpoint"}
     assert with_report["level"] == "note"
     assert set(with_report["properties"]) >= DETAIL_KEYS
 
@@ -1086,7 +1168,7 @@ def test_export_ignores_a_report_that_does_not_fit_the_finding(
 
     [only] = exported_results(result)
     assert only["level"] == "warning"
-    assert set(only["properties"]) == {"cwe", "endpoint"}
+    assert set(only["properties"]) == {"cwe", "list", "endpoint"}
 
 
 @pytest.mark.parametrize(

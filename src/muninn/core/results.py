@@ -285,6 +285,11 @@ class EndpointRef(BaseModel):
     path: str
 
 
+HARDENING_CWES: frozenset[int] = frozenset(
+    {204, 209, 215, 307, 312, 321, 328, 330, 400, 532, 613, 614, 770, 798, 916, 942, 1004, 1021}
+)
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -295,6 +300,10 @@ class Finding(BaseModel):
     endpoint: EndpointRef | None
     reason: str
     evidence: list[Evidence]
+
+    @property
+    def is_hardening(self) -> bool:
+        return self.cwe in HARDENING_CWES
 
 
 class Findings(NodeResult):
