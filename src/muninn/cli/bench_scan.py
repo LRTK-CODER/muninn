@@ -8,9 +8,10 @@ from rich.console import Console
 from rich.table import Table
 
 from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.flow_changes import stored_flow
 from muninn.cli.run import open_engine
 from muninn.core.errors import RunNotFoundError, RunNotResumableError
-from muninn.core.flow import Flow
+from muninn.core.flow import Flow, flow_digest, rerun_flow
 from muninn.core.models import Project, Run, RunStatus
 from muninn.flow.ports import ModelProvider
 
@@ -24,6 +25,7 @@ class ScanAction(StrEnum):
     RERUN = "rerun"
     RESUME = "resumed"
     DONE = "already scanned"
+    OTHER_VERSION = "only runs of another flow version"
     HELD = "running elsewhere"
 
 
@@ -56,6 +58,17 @@ class ScanSetup:
     base: str | None = None
     rerun_from: str | None = None
 
+    def versions(self, name: str) -> frozenset[str]:
+        if self.rerun_from is None:
+            return frozenset({flow_digest(self.flow)})
+        index = [node.id for node in self.flow.nodes].index(self.rerun_from)
+        saved = (stored_flow(self.store, run) for run in base_runs(self, name))
+        return frozenset(flow_digest(rerun_flow(was, self.flow, index)) for was in saved if was)
+
+
+class LabelClashError(Exception):
+    pass
+
 
 @dataclass(frozen=True, slots=True)
 class CaseScan:
@@ -85,10 +98,13 @@ def _succeeded(runs: list[Run]) -> int:
 
 
 def project_runs(setup: ScanSetup, name: str) -> list[Run]:
+    versions = setup.versions(name)
     return [
         run
         for run in setup.store.list_runs(name)
-        if run.flow_name == setup.flow.name and (setup.label is None or run.note == setup.label)
+        if run.flow_name == setup.flow.name
+        and (setup.label is None or run.note == setup.label)
+        and run.flow_sha256 in versions
     ]
 
 
@@ -117,8 +133,14 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
         if action is ScanAction.DONE and setup.label is not None:
             shown = [run for run in runs if run.status is RunStatus.SUCCEEDED][target - 1]
         return CaseScan(name, SKIPS[action], shown.id if shown else None, action)
+    if action is ScanAction.START and not runs and setup.label is None and not again:
+        others = [run for run in store.list_runs(name) if run.flow_name == flow.name]
+        if others:
+            return CaseScan(name, ScanResult.SKIPPED, others[-1].id, ScanAction.OTHER_VERSION)
     if action is ScanAction.START and setup.rerun_from is not None:
         action = ScanAction.RERUN
+    if action in (ScanAction.START, ScanAction.RERUN):
+        check_label(setup)
     previous = newest.id if newest else None
 
     def begin() -> Run:
@@ -175,6 +197,31 @@ def base_runs(setup: ScanSetup, name: str) -> list[Run]:
     ]
 
 
+def pending_sources(setup: ScanSetup, name: str) -> list[Run]:
+    return base_runs(setup, name)[_succeeded(project_runs(setup, name)) :]
+
+
+def check_label(setup: ScanSetup) -> None:
+    if setup.label is None:
+        return
+    versions: dict[str, frozenset[str]] = {}
+    clashing = sorted(
+        {
+            run.project
+            for run in setup.store.list_runs()
+            if run.flow_name == setup.flow.name
+            and run.note == setup.label
+            and run.flow_sha256 not in versions.setdefault(run.project, setup.versions(run.project))
+        }
+    )
+    if clashing:
+        raise LabelClashError(
+            f"label {setup.label!r} holds runs of another version of flow {setup.flow.name!r}: "
+            f"{', '.join(clashing)}. Use another label, or pass the flow those runs used with "
+            "--flow."
+        )
+
+
 def _rerun(setup: ScanSetup, name: str, runs: list[Run], node: str) -> Run:
     source = base_runs(setup, name)[_succeeded(runs)]
     with open_engine(setup.store, setup.provider) as engine:
@@ -215,3 +262,12 @@ def print_scans(
             wanted = target if isinstance(target, int) else target[case_id]
             totals.add_row(case_id, f"{count}/{wanted}")
         console.print(totals)
+    other = sum(scan.action is ScanAction.OTHER_VERSION for scan in scans)
+    if other:
+        one = other == 1
+        typer.echo(
+            f"{other} {'case has' if one else 'cases have'} only runs of another flow version "
+            f"and {'was' if one else 'were'} skipped. --again scans {'it' if one else 'them'} "
+            "with the current flow.",
+            err=True,
+        )

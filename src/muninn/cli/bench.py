@@ -65,9 +65,12 @@ from muninn.cli.bench_scan import (  # noqa: E402
     HALTS,
     PASSES,
     CaseScan,
+    LabelClashError,
     ScanResult,
     ScanSetup,
     base_runs,
+    check_label,
+    pending_sources,
     print_scans,
     scan_project,
     succeeded_runs,
@@ -83,6 +86,7 @@ from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     seconds_text,
 )
 from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost  # noqa: E402
+from muninn.cli.flow_changes import echo_flow_changes  # noqa: E402
 from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
 from muninn.cli.run import INTERRUPTED_EXIT_CODE  # noqa: E402
 from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotFoundError  # noqa: E402
@@ -355,10 +359,11 @@ def scan(  # noqa: PLR0913
     )
     target = runs or 1
     try:
+        check_label(setup)
         scans = _scan_passes(
             chosen, target, lambda case, number: _scan_case(setup, case, answer_set, number)
         )
-    except ModelUnavailableError as error:
+    except (LabelClashError, ModelUnavailableError) as error:
         fail(str(error))
     done = succeeded_runs(setup, [case.id for case in chosen]) if label is not None else None
     print_scans(scans, done, target)
@@ -403,8 +408,15 @@ def rerun(  # noqa: PLR0913
         base=label,
         rerun_from=from_node,
     )
+    try:
+        check_label(setup)
+    except LabelClashError as error:
+        fail(str(error))
     skipped, runnable = _rerunnable(setup, chosen)
     wanted = {case.id: len(base_runs(setup, case.id)) for case in runnable}
+    sources = [run for case in runnable for run in pending_sources(setup, case.id)]
+    if sources:
+        echo_flow_changes(setup.store, sources, loaded, from_node)
 
     def rerun_case(case: AnyCase, number: int) -> list[CaseScan]:
         if number > wanted[case.id]:
@@ -413,7 +425,7 @@ def rerun(  # noqa: PLR0913
 
     try:
         scans = _scan_passes(runnable, max(wanted.values(), default=0), rerun_case)
-    except ModelUnavailableError as error:
+    except (LabelClashError, ModelUnavailableError) as error:
         fail(str(error))
     print_scans([*skipped, *scans], succeeded_runs(setup, list(wanted)), wanted)
     if any(entry.result is ScanResult.INTERRUPTED for entry in scans):
