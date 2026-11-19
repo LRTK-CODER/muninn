@@ -1,4 +1,4 @@
-from collections.abc import Container, Sequence
+from collections.abc import Sequence
 
 from rich.console import Console
 from rich.table import Table
@@ -12,13 +12,12 @@ def _table(
     columns: Sequence[int],
     *,
     numbered: bool = False,
-    unbreakable: Container[int] = (),
 ) -> Table:
     table = Table(title_justify="left")
     if numbered:
         table.add_column("#", justify="right", no_wrap=True)
     for column in columns:
-        table.add_column(headers[column], overflow="fold", no_wrap=column in unbreakable)
+        table.add_column(headers[column], overflow="fold")
     for number, row in enumerate(rows, 1):
         cells = [row[i] for i in columns]
         table.add_row(*([str(number), *cells] if numbered else cells))
@@ -65,12 +64,5 @@ def print_history(
         console.print(table)
         return
     for number, columns in enumerate(parts):
-        table = _table(
-            headers,
-            rows,
-            columns,
-            numbered=True,
-            unbreakable=key_columns[1:] if number == 0 else (),
-        )
-        table.title = title if number == 0 else f"{title} (continued)"
-        console.print(table)
+        console.print(title if number == 0 else f"{title} (continued)", style="table.title")
+        console.print(_table(headers, rows, columns, numbered=True))
