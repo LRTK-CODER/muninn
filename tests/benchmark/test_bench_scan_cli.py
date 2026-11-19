@@ -14,6 +14,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.cli import bench_scan
 from muninn.cli.app import app
 from muninn.cli.run import open_engine
+from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
 
 runner = CliRunner()
@@ -539,3 +540,64 @@ def test_a_scan_without_a_label_does_not_resume_a_run_of_another_flow_version(
     assert unfinished.status is not RunStatus.SUCCEEDED
     assert re.search(r"only runs of another flow version\s+│ skipped", result.output)
     assert "1 case has only runs of another flow version and was skipped" in result.output
+
+
+def findings_flow(directory: Path, repeat: int) -> Path:
+    (directory / "prompts").mkdir(parents=True)
+    (directory / "prompts" / "vulnerabilities.md").write_text("VULNERABILITIES", encoding="utf-8")
+    path = directory / "flow.yaml"
+    path.write_text(
+        "name: repeating\nmodel: codex:scripted\nnodes:\n"
+        "  - id: vulnerabilities\n    kind: agent\n    prompt: prompts/vulnerabilities.md\n"
+        f"    output: findings\n    repeat: {repeat}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def findings_model() -> ScriptedChatModel:
+    return ScriptedChatModel(
+        respond=lambda messages: AIMessage(content="Looked."),
+        answer=lambda messages: {"findings": []},
+    )
+
+
+def test_a_scan_with_repeat_is_another_flow_version_than_the_flow_file(
+    store: LocalRunStore, data_root: Path, tmp_path: Path, fetches: list[str]
+) -> None:
+    flow = findings_flow(tmp_path / "repeating", 2)
+    model = findings_model()
+    scan(data_root, flow, model)
+    calls = len(model.calls)
+
+    other = scan(data_root, flow, model, "--repeat", "1")
+    same = scan(data_root, flow, model, "--repeat", "2")
+
+    assert re.search(r"only runs of another flow version\s+│ skipped", other.output)
+    assert re.search(r"already scanned\s+│ skipped", same.output)
+    assert len(model.calls) == calls
+    assert len(store.list_runs()) == 1
+
+
+def test_a_scan_with_repeat_runs_and_stores_that_many_passes(
+    store: LocalRunStore, data_root: Path, tmp_path: Path, fetches: list[str]
+) -> None:
+    model = findings_model()
+
+    result = scan(data_root, findings_flow(tmp_path / "repeating", 1), model, "--repeat", "3")
+
+    assert result.exit_code == 0, result.output
+    assert model.calls.count("VULNERABILITIES") == 6
+    [run] = store.list_runs()
+    assert Flow.model_validate_json(store.read_flow(run.id)).nodes[0].repeat == 3
+
+
+def test_a_scan_with_a_repeat_the_flow_cannot_use_fails_before_any_run(
+    store: LocalRunStore, data_root: Path, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = scan(data_root, flow, model, "--repeat", "2")
+
+    assert result.exit_code == 1
+    assert "error: --repeat needs a node whose results can be merged" in result.output
+    assert model.calls == []
+    assert store.list_runs() == []

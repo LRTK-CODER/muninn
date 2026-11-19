@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
-from typing import NoReturn
+from typing import Annotated, NoReturn
 
 import typer
 
@@ -9,6 +9,16 @@ from muninn.adapters.providers import default_providers
 from muninn.core.models import Billing
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ModelProvider
+
+RepeatOption = Annotated[
+    int | None,
+    typer.Option(
+        "--repeat",
+        metavar="N",
+        help="Passes (1 to 5) of every node whose results can be merged. "
+        "Default: the flow file's value.",
+    ),
+]
 
 BILLING_TEXT = {Billing.SUBSCRIPTION: "subscription, API list price", Billing.API: "api"}
 

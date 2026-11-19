@@ -16,7 +16,7 @@ from fakes import FakeProvider, ScriptedChatModel, provider_for, text
 from muninn.adapters import prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
-from muninn.core.flow import Flow
+from muninn.core.flow import Flow, flow_digest, load_flow
 from muninn.core.models import Billing, NodeStatus, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 from muninn.flow.ports import ChatModel
@@ -264,6 +264,109 @@ def test_rerun_says_which_node_fields_differ_from_the_flow_of_the_run(
     assert result.exit_code == 0, result.output
     assert "vulnerabilities: repeat 1 -> 2" in result.output
     assert "VULNERABILITIES" not in result.output
+
+
+def start_repeating(flow: Path, model: ScriptedChatModel, *args: str) -> Result:
+    return runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(flow), *args],
+        obj={"model_provider": provider_for(model)},
+    )
+
+
+def passes(model: ScriptedChatModel) -> int:
+    return model.calls.count("VULNERABILITIES") // 2
+
+
+def stored_repeats(store: LocalRunStore, result: Result) -> list[int]:
+    return [
+        node.repeat for node in Flow.model_validate_json(store.read_flow(run_id_in(result))).nodes
+    ]
+
+
+def test_start_with_repeat_runs_and_stores_the_findings_node_that_many_times(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    model = findings_model()
+
+    result = start_repeating(findings_flow(tmp_path / "f", 1), model, "--repeat", "3")
+
+    assert result.exit_code == 0, result.output
+    assert passes(model) == 3
+    assert stored_repeats(store, result) == [3]
+
+
+def test_start_with_repeat_one_runs_a_single_pass_of_a_two_pass_flow(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    model = findings_model()
+
+    result = start_repeating(findings_flow(tmp_path / "f", 2), model, "--repeat", "1")
+
+    assert result.exit_code == 0, result.output
+    assert passes(model) == 1
+    assert stored_repeats(store, result) == [1]
+
+
+def test_start_without_repeat_keeps_the_flow_file_and_its_hash(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    flow = findings_flow(tmp_path / "f", 2)
+    loaded = load_flow(flow)
+
+    result = start_repeating(flow, findings_model())
+
+    assert store.get_run(run_id_in(result)).flow_sha256 == flow_digest(loaded)
+    assert stored_repeats(store, result) == [2]
+
+
+def test_the_hash_of_a_run_follows_the_chosen_repeat(store: LocalRunStore, tmp_path: Path) -> None:
+    flow = findings_flow(tmp_path / "f", 2)
+    default = start_repeating(flow, findings_model())
+    chosen = start_repeating(flow, findings_model(), "--repeat", "3")
+
+    digest = store.get_run(run_id_in(chosen)).flow_sha256
+
+    assert digest == flow_digest(load_flow(flow, repeat=3))
+    assert digest != store.get_run(run_id_in(default)).flow_sha256
+
+
+@pytest.mark.parametrize("value", ["0", "6", "-1"])
+def test_start_rejects_a_repeat_outside_one_to_five(
+    store: LocalRunStore, tmp_path: Path, value: str
+) -> None:
+    model = findings_model()
+
+    result = start_repeating(findings_flow(tmp_path / "f", 1), model, "--repeat", value)
+
+    assert result.exit_code == 1
+    assert f"error: --repeat must be from 1 to 5, not {value}" in result.output
+    assert model.calls == []
+
+
+def test_start_rejects_a_repeat_for_a_flow_without_a_mergeable_node(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = start_repeating(flow, model, "--repeat", "2")
+
+    assert result.exit_code == 1
+    assert "error: --repeat needs a node whose results can be merged across passes" in result.output
+    assert model.calls == []
+
+
+def test_rerun_with_repeat_records_the_chosen_value_for_the_rerun_node(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    model = findings_model()
+    flow = findings_flow(tmp_path / "f", 1)
+    source = run_id_in(start(flow, model))
+    model.calls.clear()
+
+    result = rerun(source, model, "--from", "vulnerabilities", "--flow", str(flow), "--repeat", "2")
+
+    assert result.exit_code == 0, result.output
+    assert passes(model) == 2
+    assert stored_repeats(store, result) == [2]
 
 
 def test_rerun_keeps_the_earlier_nodes_of_the_run_and_resumes_with_them(

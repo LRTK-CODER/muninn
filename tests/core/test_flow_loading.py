@@ -279,3 +279,29 @@ def test_a_repeat_that_is_not_an_integer_is_rejected(flow_file: Path, repeat: st
 
     with pytest.raises(FlowLoadError, match=r"nodes\.0\.repeat"):
         load_flow(flow_file, SCHEMAS)
+
+
+def test_with_repeat_changes_only_the_nodes_whose_results_can_merge(flow_file: Path) -> None:
+    rewrite(flow_file, "    output: endpoint-auth\n", "    output: findings\n    repeat: 2\n")
+
+    flow = load_flow(flow_file, SCHEMAS, repeat=4)
+
+    assert [node.repeat for node in flow.nodes] == [4, 1]
+
+
+@pytest.mark.parametrize("repeat", [True, 2.5, 0, 6])
+def test_a_repeat_override_that_is_not_an_integer_from_1_to_5_is_rejected(
+    flow_file: Path, repeat: object
+) -> None:
+    rewrite(flow_file, "    output: endpoint-auth\n", "    output: findings\n")
+
+    with pytest.raises(FlowLoadError, match="--repeat must be from 1 to 5"):
+        load_flow(flow_file, SCHEMAS, repeat=repeat)  # type: ignore[arg-type]
+
+
+def test_without_a_repeat_option_the_loaded_flow_is_the_flow_file() -> None:
+    for name in bundled_flow_names():
+        path = resolve_flow(name)
+        assert load_flow(path, repeat=None) == load_flow(path)
+    detect = load_flow(resolve_flow("detect"))
+    assert [node.repeat for node in detect.nodes if node.id == "vulnerabilities"] == [2]

@@ -161,7 +161,9 @@ def resolve_flow(reference: str) -> Path:
     raise FlowLoadError(f"{reference!r} is not a flow file or a bundled flow; bundled: {names}")
 
 
-def load_flow(path: Path, schemas: dict[str, type[NodeResult]] | None = None) -> Flow:
+def load_flow(
+    path: Path, schemas: dict[str, type[NodeResult]] | None = None, repeat: int | None = None
+) -> Flow:
     known = RESULT_SCHEMAS if schemas is None else schemas
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -181,7 +183,23 @@ def load_flow(path: Path, schemas: dict[str, type[NodeResult]] | None = None) ->
         problem = repeat_problem(index, node, known[node.output])
         if problem:
             raise FlowLoadError(f"{path}: {problem}")
-    return flow
+    return flow if repeat is None else with_repeat(flow, repeat, known)
+
+
+def with_repeat(flow: Flow, repeat: int, known: dict[str, type[NodeResult]]) -> Flow:
+    if type(repeat) is not int or not 1 <= repeat <= MAX_REPEAT:
+        raise FlowLoadError(f"--repeat must be from 1 to {MAX_REPEAT}, not {repeat}")
+    mergeable = {node.id for node in flow.nodes if known[node.output].merges_passes}
+    if not mergeable:
+        raise FlowLoadError(
+            f"--repeat needs a node whose results can be merged across passes, "
+            f"and flow {flow.name!r} has none"
+        )
+    nodes = [
+        node.model_copy(update={"repeat": repeat}) if node.id in mergeable else node
+        for node in flow.nodes
+    ]
+    return flow.model_copy(update={"nodes": nodes})
 
 
 def repeat_problem(index: int, node: AgentNode, schema: type[NodeResult]) -> str | None:
