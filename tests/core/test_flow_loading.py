@@ -212,6 +212,21 @@ def test_the_bundled_detect_controls_flow_adds_the_controls_node_to_the_detect_f
     assert all(node.prompt.strip() for node in controls.nodes)
 
 
+def test_the_bundled_authorize_flow_stops_at_the_controls_node() -> None:
+    authorize = load_flow(resolve_flow("authorize"))
+    controls = load_flow(resolve_flow("detect-controls"))
+
+    assert authorize.name == "authorize"
+    assert [(node.id, node.output) for node in authorize.nodes] == [
+        ("endpoints", "endpoints"),
+        ("auth", "endpoint-auth"),
+        ("controls", "endpoint-controls"),
+    ]
+    assert authorize.nodes == controls.nodes[:3]
+    assert authorize.model == controls.model
+    assert all(node.prompt.strip() for node in authorize.nodes)
+
+
 @pytest.mark.parametrize("repeat", [0, 6, -1, "twice"])
 def test_a_repeat_outside_one_to_five_is_rejected(flow_file: Path, repeat: object) -> None:
     rewrite(

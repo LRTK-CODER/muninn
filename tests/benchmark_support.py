@@ -10,11 +10,20 @@ from benchmarks.scoring.answers import AnswerFile, Case
 from benchmarks.scoring.vulnerabilities import VulnerabilityCase, parse_vulnerability_answers
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus
-from muninn.core.results import AuthenticatedEndpoint, EndpointAuth, Finding, Findings
+from muninn.core.results import (
+    CONTROL_NAMES,
+    AuthenticatedEndpoint,
+    ControlledEndpoint,
+    EndpointAuth,
+    EndpointControls,
+    Finding,
+    Findings,
+)
 
 BENCHMARK_DATA = Path(__file__).resolve().parent / "data" / "benchmark"
 FAKESHOP_ANSWERS = BENCHMARK_DATA / "dev" / "answers" / "fakeshop.json"
 FAKESHOP_SOURCE = BENCHMARK_DATA / "sources" / "fakeshop"
+FAKESHOP_AUTHORIZATION = BENCHMARK_DATA / "dev" / "authorization" / "fakeshop.json"
 FAKESHOP_VULNERABILITIES = BENCHMARK_DATA / "dev" / "vulnerabilities" / "fakeshop.json"
 PINNED_HASH = "0a509f08e6b0812a83b50a1c52bd8491d6de3892c0452520eb9ddbca4b352c8a"
 FAKESHOP_SNAPSHOT = f"content-sha256:{PINNED_HASH}"
@@ -177,6 +186,74 @@ def record_findings_run(
     if with_result:
         store.write_node_result(
             run_id, "vulnerabilities", Findings(findings=list(findings)).to_json()
+        )
+    return run_id
+
+
+def controlled(
+    method: str,
+    path: str,
+    *,
+    login: str = "present",
+    ownership: str = "not_applicable",
+    role: str = "not_applicable",
+) -> ControlledEndpoint:
+    verdicts = dict.fromkeys(CONTROL_NAMES, "not_applicable") | {
+        "login": login,
+        "ownership": ownership,
+        "role": role,
+    }
+    return ControlledEndpoint.model_validate(
+        {
+            "method": method,
+            "path": path,
+            "kinds": ["read"],
+            "controls": {name: {"verdict": v, "evidence": []} for name, v in verdicts.items()},
+        }
+    )
+
+
+def record_controls_run(
+    store: LocalRunStore,
+    *,
+    run_id: str,
+    endpoints: tuple[ControlledEndpoint, ...] = (),
+    project: str = "fakeshop",
+    flow_name: str = "authorize",
+    minute: int = 0,
+    human_message: bool = False,
+    note: str | None = None,
+    with_result: bool = True,
+    source_snapshot: str = FAKESHOP_SNAPSHOT,
+) -> str:
+    record_run(
+        store,
+        run_id=run_id,
+        project=project,
+        minute=minute,
+        with_result=False,
+        human_message=human_message,
+        note=note,
+        flow_name=flow_name,
+        source_snapshot=source_snapshot,
+    )
+    store.save_node_run(
+        NodeRun(
+            run_id=run_id,
+            node_id="controls",
+            position=3,
+            kind="agent",
+            status=NodeStatus.SUCCEEDED,
+            input_tokens=1000,
+            output_tokens=100,
+            billing=Billing.SUBSCRIPTION,
+            cost_usd=0.25,
+        )
+    )
+    store.append_message(run_id, "controls", {"role": "assistant", "content": "done"})
+    if with_result:
+        store.write_node_result(
+            run_id, "controls", EndpointControls(endpoints=list(endpoints)).to_json()
         )
     return run_id
 
