@@ -805,6 +805,23 @@ def test_a_kept_finding_that_is_in_the_source_still_suppresses_a_later_one() -> 
     assert result == [("pkg/api.py", 10, 89)]
 
 
+def test_the_source_is_consulted_only_for_a_kept_finding_that_matches_a_later_one() -> None:
+    asked: list[Evidence] = []
+
+    def counting(cited: Evidence) -> bool:
+        asked.append(cited)
+        return True
+
+    result = merged(
+        [found("b.py", 10), found("c.py", 10), found("a.py", 10)],
+        [found("a.py", 12)],
+        in_source=counting,
+    )
+
+    assert result == [("b.py", 10, 89), ("c.py", 10, 89), ("a.py", 10, 89)]
+    assert [cited.file for cited in asked] == ["a.py"]
+
+
 def test_a_later_finding_that_is_not_in_the_source_is_dropped_when_a_kept_one_in_it_matches() -> (
     None
 ):

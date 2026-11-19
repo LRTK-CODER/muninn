@@ -3,15 +3,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage
 
 from demo import create_project
 from fakes import ScriptedChatModel, provider_for, text
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.errors import FlowLoadError
+from muninn.core.errors import FlowLoadError, UsageLimitError
 from muninn.core.flow import AgentNode, Flow, load_flow
-from muninn.core.models import NodeStatus, Project, RunStatus
+from muninn.core.models import NodeStatus, Project, Run, RunStatus
 from muninn.flow.runner import Engine
 from sample_prices import sample_prices
 
@@ -22,11 +22,18 @@ FLOW = """\
 name: repeated
 model: codex:scripted
 nodes:
-  - id: vulnerabilities
+EARLIER  - id: vulnerabilities
     kind: agent
     prompt: prompts/vulnerabilities.md
     output: findings
 REPEAT"""
+
+LISTING_NODE = """\
+  - id: listing
+    kind: agent
+    prompt: prompts/listing.md
+    output: endpoints
+"""
 
 
 def finding(title: str, cwe: int, place: dict[str, Any]) -> dict[str, Any]:
@@ -49,16 +56,28 @@ class Env:
     def __init__(self, store: LocalRunStore, project: Project, directory: Path) -> None:
         self.store, self.project, self.directory = store, project, directory
         self.seen: list[list[BaseMessage]] = []
+        self.listed = 0
         self.answers = [FIRST, SECOND]
+        self.failure: Exception | None = None
         self.fail_at: int | None = None
         self.engine: Engine
+        self.model: ScriptedChatModel
 
-    def start(self, repeat: int | None) -> tuple[str, RunStatus, str | None]:
+    def flow(self, repeat: int | None, *, listing: bool) -> Flow:
         extra = "" if repeat is None else f"    repeat: {repeat}\n"
         path = self.directory / "flow.yaml"
-        path.write_text(FLOW.replace("REPEAT", extra), encoding="utf-8")
-        run = self.engine.start(self.project, load_flow(path))
+        text = FLOW.replace("REPEAT", extra).replace("EARLIER", LISTING_NODE if listing else "")
+        path.write_text(text, encoding="utf-8")
+        return load_flow(path)
+
+    def start(
+        self, repeat: int | None, *, listing: bool = False
+    ) -> tuple[str, RunStatus, str | None]:
+        run = self.engine.start(self.project, self.flow(repeat, listing=listing))
         return run.id, run.status, run.stop_reason
+
+    def rerun(self, source: str, repeat: int | None, *, listing: bool = True) -> Run:
+        return self.engine.rerun(source, self.flow(repeat, listing=listing), "vulnerabilities")
 
 
 @pytest.fixture
@@ -66,18 +85,23 @@ def env(muninn_home: Path, tmp_path: Path) -> Iterator[Env]:
     directory = tmp_path / "flow"
     (directory / "prompts").mkdir(parents=True)
     (directory / "prompts" / "vulnerabilities.md").write_text("VULNERABILITIES", encoding="utf-8")
+    (directory / "prompts" / "listing.md").write_text("LISTING", encoding="utf-8")
     store = LocalRunStore(muninn_home)
     current = Env(store, create_project(store, tmp_path), directory)
 
     def answer(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+        if messages[0].text == "LISTING":
+            current.listed += 1
+            return {"endpoints": []}
         current.seen.append(list(messages))
         if current.fail_at == len(current.seen):
-            raise RuntimeError("model unavailable in this pass")
+            raise current.failure or RuntimeError("model unavailable in this pass")
         return current.answers[min(len(current.seen), len(current.answers)) - 1]
 
     model = ScriptedChatModel(
         respond=lambda messages: text(f"reply {len(current.seen) + 1}"), answer=answer
     )
+    current.model = model
     with open_checkpointer(muninn_home) as saver:
         current.engine = Engine(store, provider_for(model), saver, prices=sample_prices())
         yield current
@@ -194,3 +218,90 @@ def test_a_flow_that_repeats_a_node_that_cannot_merge_is_refused_before_any_mode
 
     assert env.seen == []
     assert env.store.list_runs() == []
+
+
+def pass_marks(env: Env, run_id: str) -> list[str]:
+    messages = env.store.read_messages(run_id, "vulnerabilities")
+    return [
+        m["content"] for m in messages if m["role"] == "muninn" and m["content"].startswith("pass ")
+    ]
+
+
+def test_a_rerun_from_a_repeated_node_runs_every_pass_again_and_stores_one_merged_result(
+    env: Env,
+) -> None:
+    source, _, _ = env.start(repeat=2, listing=True)
+    env.seen.clear()
+    env.listed = 0
+
+    run = env.rerun(source, repeat=2)
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert len(env.seen) == 2
+    assert env.listed == 0
+    assert [row.node_id for row in env.store.list_node_runs(run.id)] == [
+        "listing",
+        "vulnerabilities",
+    ]
+    result = env.store.read_node_result(run.id, "vulnerabilities")
+    assert result is not None
+    assert [f["title"] for f in result["findings"]] == ["SQL injection", "Open admin"]
+    assert pass_marks(env, run.id) == ["pass 2 of 2"]
+    assert env.store.read_messages(run.id, "listing") == env.store.read_messages(source, "listing")
+
+
+def test_a_run_made_without_repeat_can_be_rerun_from_its_node_as_two_passes(env: Env) -> None:
+    source, _, _ = env.start(repeat=None, listing=True)
+    [once] = [r for r in env.store.list_node_runs(source) if r.node_id == "vulnerabilities"]
+    env.seen.clear()
+    env.listed = 0
+
+    run = env.rerun(source, repeat=2)
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert len(env.seen) == 2
+    assert env.listed == 0
+    result = env.store.read_node_result(run.id, "vulnerabilities")
+    assert result is not None
+    assert [f["title"] for f in result["findings"]] == ["SQL injection", "Open admin"]
+    [twice] = [r for r in env.store.list_node_runs(run.id) if r.node_id == "vulnerabilities"]
+    assert twice.input_tokens == 2 * once.input_tokens
+    assert pass_marks(env, run.id) == ["pass 2 of 2"]
+
+
+def test_a_run_stopped_inside_a_repeated_node_resumes_from_its_first_pass(env: Env) -> None:
+    env.fail_at = 2
+    env.failure = UsageLimitError("usage limit reached")
+    run_id, status, reason = env.start(repeat=2)
+    assert (status, reason) == (RunStatus.STOPPED, "usage limit reached")
+    env.fail_at = None
+    env.seen.clear()
+
+    resumed = env.engine.resume(run_id)
+
+    assert resumed.status is RunStatus.SUCCEEDED
+    assert len(env.seen) == 2
+    assert env.seen[1][0].text == "VULNERABILITIES"
+    result = env.store.read_node_result(run_id, "vulnerabilities")
+    assert result is not None
+    assert [f["title"] for f in result["findings"]] == ["SQL injection", "Open admin"]
+    messages = env.store.read_messages(run_id, "vulnerabilities")
+    assert [m["role"] for m in messages].count("system") == 2
+    assert pass_marks(env, run_id) == ["pass 2 of 2"]
+    [row] = env.store.list_node_runs(run_id)
+    assert row.status is NodeStatus.SUCCEEDED
+
+
+def test_a_reply_without_usage_in_a_later_pass_makes_the_cost_of_the_node_unknown(
+    env: Env,
+) -> None:
+    env.model.respond = lambda messages: (
+        AIMessage(content="no usage") if len(env.seen) == 1 else text("reply")
+    )
+
+    run_id, status, _ = env.start(repeat=2)
+
+    assert status is RunStatus.SUCCEEDED
+    [row] = env.store.list_node_runs(run_id)
+    assert row.cost_usd is None
+    assert row.status is NodeStatus.SUCCEEDED
