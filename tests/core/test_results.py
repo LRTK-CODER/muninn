@@ -1,5 +1,5 @@
 import json
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -13,6 +13,7 @@ from muninn.core.results import (
     RESULT_SCHEMAS,
     AnswerControls,
     Controls,
+    EndpointAuth,
     EndpointControls,
     EndpointControlsAnswer,
     Endpoints,
@@ -21,6 +22,8 @@ from muninn.core.results import (
     FindingReports,
     Findings,
     InSource,
+    NodeResult,
+    Report,
     earlier_listed,
     endpoint_key,
     normalized_file,
@@ -101,6 +104,11 @@ def test_an_endpoint_without_a_body_has_a_null_request_body() -> None:
 def test_bad_endpoints_are_rejected(field: str, value: Any) -> None:
     with pytest.raises(ValidationError):
         Endpoints.from_json(endpoints(**{field: value}))
+
+
+def test_a_result_counts_the_entries_of_all_its_lists() -> None:
+    assert Endpoints.model_validate({"endpoints": [ENDPOINT, ENDPOINT]}).entry_count() == 2
+    assert Report(text="done").entry_count() == 0
 
 
 def test_the_version_one_result_is_stale_not_a_crash() -> None:
@@ -889,3 +897,169 @@ def test_only_the_endpoints_that_lack_authorization_are_returned_in_table_order(
         ("GET", "/a"),
         ("PUT", "/c"),
     ]
+
+
+def listed_endpoint(path: str, summary: str = "s", method: str = "GET") -> dict[str, Any]:
+    return {**ENDPOINT, "method": method, "path": path, "summary": summary}
+
+
+def as_endpoints(*entries: dict[str, Any]) -> Endpoints:
+    return Endpoints.model_validate({"endpoints": list(entries)})
+
+
+def paths(result: Endpoints) -> list[tuple[str, str]]:
+    return [(e.path, e.summary) for e in result.endpoints]
+
+
+@pytest.mark.parametrize(
+    ("where", "entry"),
+    [
+        ("endpoints[70].path", ("endpoints", 70)),
+        ("findings[3].location", ("findings", 3)),
+        ("reports[0].finding", ("reports", 0)),
+        ("endpoints[2].parameters[1]", ("endpoints", 2)),
+        ("endpoints[12]", ("endpoints", 12)),
+        ("endpoints", None),
+        ("reports", None),
+        ("", None),
+    ],
+)
+def test_an_issue_flags_the_entry_its_position_starts_with(
+    where: str, entry: tuple[str, int] | None
+) -> None:
+    assert Issue(where, "m").entry() == entry
+
+
+def test_passing_entries_the_later_result_lacks_are_put_back_in_the_order_of_the_earlier_one() -> (
+    None
+):
+    earlier = as_endpoints(
+        listed_endpoint("/a"), listed_endpoint("/b"), listed_endpoint("/c"), listed_endpoint("/d")
+    )
+    later = as_endpoints(listed_endpoint("/d", "again"), listed_endpoint("/e"))
+
+    result = later.with_passing_entries_of(earlier, {("endpoints", 1)})
+
+    assert paths(result) == [("/a", "s"), ("/c", "s"), ("/d", "again"), ("/e", "s")]
+
+
+def test_the_entries_of_the_later_result_take_the_place_of_the_earlier_entries_they_repeat() -> (
+    None
+):
+    earlier = as_endpoints(listed_endpoint("/a"), listed_endpoint("/b"), listed_endpoint("/c"))
+    later = as_endpoints(listed_endpoint("/c", "again"), listed_endpoint("/a", "again"))
+
+    result = later.with_passing_entries_of(earlier, set())
+
+    assert paths(result) == [("/a", "again"), ("/b", "s"), ("/c", "again")]
+
+
+def test_a_flagged_entry_the_later_result_corrects_is_taken_from_the_later_result() -> None:
+    earlier = as_endpoints(listed_endpoint("/a", "wrong"), listed_endpoint("/b"))
+    later = as_endpoints(listed_endpoint("/a", "right"))
+
+    result = later.with_passing_entries_of(earlier, {("endpoints", 0)})
+
+    assert paths(result) == [("/a", "right"), ("/b", "s")]
+
+
+def test_nothing_is_put_back_when_the_later_result_lacks_only_flagged_entries() -> None:
+    earlier = as_endpoints(listed_endpoint("/a"), listed_endpoint("/b"), listed_endpoint("/c"))
+    later = as_endpoints(listed_endpoint("/c"), listed_endpoint("/a"))
+
+    assert later.with_passing_entries_of(earlier, {("endpoints", 1)}) is later
+    assert later.with_passing_entries_of(earlier, {("endpoints", 1), ("findings", 0)}) is later
+
+
+def test_every_entry_of_the_later_result_with_the_same_identity_is_kept_once() -> None:
+    earlier = as_endpoints(listed_endpoint("/a"), listed_endpoint("/b"), listed_endpoint("/c"))
+    later = as_endpoints(listed_endpoint("/b", "one"), listed_endpoint("/b", "two"))
+
+    result = later.with_passing_entries_of(earlier, set())
+
+    assert paths(result) == [("/a", "s"), ("/b", "one"), ("/b", "two"), ("/c", "s")]
+
+
+def test_the_entry_count_of_the_merged_result_counts_what_was_put_back() -> None:
+    earlier = as_endpoints(listed_endpoint("/a"), listed_endpoint("/b"), listed_endpoint("/c"))
+    later = as_endpoints(listed_endpoint("/b"))
+
+    result = later.with_passing_entries_of(earlier, set())
+
+    assert result.entry_count() - later.entry_count() == 2
+
+
+def test_endpoints_are_the_same_endpoint_by_method_and_path_with_the_placeholder_name_erased() -> (
+    None
+):
+    earlier = as_endpoints(listed_endpoint("/users/{id}", "old"), listed_endpoint("/users"))
+    later = as_endpoints(listed_endpoint("/users/{user_id}", "new"))
+
+    result = later.with_passing_entries_of(earlier, set())
+
+    assert paths(result) == [("/users/{user_id}", "new"), ("/users", "s")]
+
+
+def test_an_authenticated_endpoint_is_the_same_endpoint_by_method_and_path() -> None:
+    def entry(method: str, path: str, reason: str) -> dict[str, Any]:
+        return {
+            "method": method,
+            "path": path,
+            "access": "public",
+            "reason": reason,
+            "found_by": "agent",
+            "evidence": [PLACE],
+        }
+
+    earlier = EndpointAuth.model_validate(
+        {"endpoints": [entry("GET", "/x/{a}", "old"), entry("POST", "/x/{a}", "old")]}
+    )
+    later = EndpointAuth.model_validate({"endpoints": [entry("get", "/x/{b}", "new")]})
+
+    result = later.with_passing_entries_of(earlier, set())
+
+    assert [(e.method, e.reason) for e in result.endpoints] == [("get", "new"), ("POST", "old")]
+
+
+def test_a_finding_is_the_same_finding_by_file_line_and_cwe_and_not_by_its_words() -> None:
+    earlier = as_findings(
+        found("./app.py", 5, title="old"), found("app.py", 9), found("app.py", 5, cwe=79)
+    )
+    later = as_findings(found("app.py", 5, title="new"))
+
+    result = later.with_passing_entries_of(earlier, {("findings", 1)})
+
+    assert [(f.location.file, f.location.line, f.cwe, f.title) for f in result.findings] == [
+        ("app.py", 5, 89, "new"),
+        ("app.py", 5, 79, "t"),
+    ]
+
+
+def test_a_finding_report_is_the_same_report_by_the_number_of_its_finding() -> None:
+    def report(finding: int, impact: str) -> dict[str, Any]:
+        return {**REPORT, "finding": finding, "impact": impact}
+
+    earlier = FindingReports.model_validate(
+        {"reports": [report(1, "old"), report(2, "old"), report(3, "old")]}
+    )
+    later = FindingReports.model_validate({"reports": [report(2, "new")]})
+
+    result = later.with_passing_entries_of(earlier, {("reports", 2)})
+
+    assert [(r.finding, r.impact) for r in result.reports] == [(1, "old"), (2, "new")]
+
+
+class Names(NodeResult):
+    name: ClassVar[str] = "names"
+    version: ClassVar[int] = 1
+
+    names: list[str]
+
+
+def test_an_entry_with_no_named_identity_is_the_same_entry_only_when_it_is_equal() -> None:
+    earlier = Names(names=["a", "b", "c"])
+    later = Names(names=["c", "b2"])
+
+    result = later.with_passing_entries_of(earlier, {("names", 1)})
+
+    assert result.names == ["a", "c", "b2"]

@@ -115,12 +115,13 @@ def _answer(
         parsed = answer.get("parsed")
         if isinstance(parsed, schema):
             last = parsed
-            issues = check_result(parsed, task.earlier, task.source_lines)
+            candidate, note = _merged(parsed, best)
+            issues = check_result(candidate, task.earlier, task.source_lines)
             if best is None or len(issues) < len(best[1]):
-                best = parsed, issues
+                best = candidate, issues
             if not issues:
                 break
-            feedback = _review(issues)
+            feedback = note + _review(issues)
         else:
             mismatch = f"result does not match {schema.schema_id()}: {answer.get('parsing_error')}"
             feedback = f"The {mismatch}\nGive the full corrected result."
@@ -222,6 +223,28 @@ def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
     answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
     transcript.add("assistant", answer["raw"])
     return answer
+
+
+def _merged(
+    answer: NodeResult, kept: tuple[NodeResult, list[Issue]] | None
+) -> tuple[NodeResult, str]:
+    """The answer with the passing entries of the kept result that it leaves out, and a note to the
+    model about them that is empty when nothing was put back."""
+    if kept is None:
+        return answer, ""
+    result, issues = kept
+    flagged = {entry for issue in issues if (entry := issue.entry()) is not None}
+    merged = answer.with_passing_entries_of(result, flagged)
+    if merged is answer:
+        return answer, ""
+    count = merged.entry_count() - answer.entry_count()
+    entries, them = ("entry", "it") if count == 1 else ("entries", "them")
+    note = (
+        f"Your last answer left out {count} {entries} of your earlier answer that had passed "
+        f"muninn's checks. muninn put {them} back in the order of your earlier answer, and the "
+        "positions below count in the merged result.\n"
+    )
+    return merged, note
 
 
 def _review(issues: Sequence[Issue]) -> str:

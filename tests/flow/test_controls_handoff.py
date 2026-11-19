@@ -424,6 +424,25 @@ def test_when_the_review_keeps_an_earlier_answer_the_second_look_shows_the_kept_
     assert found_at(answer) == [("app.py", 500, 89)]
 
 
+def test_when_the_review_merged_a_partial_answer_the_second_look_shows_the_merged_result(
+    store: LocalRunStore, structured_output: StructuredOutput
+) -> None:
+    run = Session(store, structured_output)
+    full = given(finding(50, 89), finding(60, 89), finding(500, 89))
+    partial = given(finding(70, 89))
+    run.answers = lambda call: full if call == 1 else partial if call == 2 else given()
+
+    answer = run.run({"controls": missing_login()})
+
+    assert len(run.conversations) == 3
+    header = "muninn kept this earlier result of yours, not your last answer:"
+    merged = given(finding(50, 89), finding(60, 89), finding(70, 89))
+    shown = json.dumps(Findings.model_validate(merged).to_json())
+    assert run.conversations[2][-1].text.startswith(f"{header}\n{shown}\n\n{QUESTION_START}")
+    assert found_at(answer) == [("app.py", 50, 89), ("app.py", 60, 89), ("app.py", 70, 89)]
+    assert answer.issues == []
+
+
 def test_when_the_last_answer_is_kept_the_second_look_message_is_the_question_alone(
     store: LocalRunStore, structured_output: StructuredOutput
 ) -> None:
