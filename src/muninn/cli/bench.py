@@ -2,7 +2,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import typer
 from rich.console import Console
@@ -19,15 +19,24 @@ from benchmarks.scoring.answers import (  # noqa: E402
     answers_dir,
     load_cases,
 )
+from benchmarks.scoring.authorization import (  # noqa: E402
+    AuthorizationCase,
+    authorization_dir,
+    load_authorization_cases,
+)
+from benchmarks.scoring.authorization_score import score_endpoint_controls  # noqa: E402
 from benchmarks.scoring.history import ScoreHistory, ScoreRecord  # noqa: E402
 from benchmarks.scoring.runs import (  # noqa: E402
     RunNotScorableError,
+    ScorableControlsRun,
     ScorableFindingsRun,
     ScorableRun,
     SkippedRun,
     check_scorable,
+    check_scorable_controls,
     check_scorable_findings,
     human_nodes,
+    latest_scorable_controls_run,
     latest_scorable_findings_run,
     latest_scorable_run,
 )
@@ -46,6 +55,12 @@ from benchmarks.scoring.vulnerabilities import (  # noqa: E402
 from benchmarks.scoring.vulnerability_score import score_vulnerabilities  # noqa: E402
 from muninn.adapters.paths import muninn_home  # noqa: E402
 from muninn.adapters.run_store import LocalRunStore  # noqa: E402
+from muninn.cli.bench_authorization import (  # noqa: E402
+    ScoredAuthorization,
+    print_authorization_history,
+    print_authorization_misses,
+    print_authorization_scores,
+)
 from muninn.cli.bench_scan import (  # noqa: E402
     HALTS,
     PASSES,
@@ -80,10 +95,22 @@ bench_app = typer.Typer(name="bench", help="Score runs against the answers.", no
 DEFAULT_DATA_ROOT = CHECKOUT / "benchmarks"
 DEFAULT_SCAN_FLOW = "detect"
 SET_HELP = f"Answer set: {' or '.join(ANSWER_SETS)}."
-DATA_ROOT_HELP = "Folder that holds <set>/answers/*.json and <set>/vulnerabilities/*.json."
+DATA_ROOT_HELP = (
+    "Folder that holds <set>/answers/*.json, <set>/vulnerabilities/*.json, "
+    "and <set>/authorization/*.json."
+)
 
 SetOption = Annotated[str, typer.Option("--set", help=SET_HELP)]
 DataRootOption = Annotated[Path, typer.Option(help=DATA_ROOT_HELP, file_okay=False)]
+
+
+type AnyCase = Case | VulnerabilityCase | AuthorizationCase
+
+
+class AnswerCases(NamedTuple):
+    auth: list[Case]
+    vulnerability: list[VulnerabilityCase]
+    authorization: list[AuthorizationCase]
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,31 +140,37 @@ def run_benchmark(
     home = muninn_home()
     store = LocalRunStore(home)
     history = ScoreHistory(home)
-    auth_cases, vulnerability_cases = _cases(data_root, answer_set)
+    cases = _cases(data_root, answer_set)
     if label is not None:
-        _run_labeled(store, history, answer_set, vulnerability_cases, label, run_id)
+        _run_labeled(store, history, answer_set, cases.vulnerability, label, run_id)
         return
-    if run_id is None:
-        auth_picked, notes = _latest_runs(store, auth_cases)
-        vulnerability_picked, vulnerability_notes = _latest_findings_runs(
-            store, vulnerability_cases
-        )
-        notes.extend(vulnerability_notes)
-    else:
-        auth_picked, vulnerability_picked, notes = _requested_run(
-            store, auth_cases, vulnerability_cases, run_id
-        )
+    auth_picked, vulnerability_picked, authorization_picked, notes = _picked_runs(
+        store, cases, run_id
+    )
     scored = _score_auth(history, answer_set, auth_picked)
     vulnerability_scored = _score_vulnerabilities(store, history, answer_set, vulnerability_picked)
+    authorization_scored = _score_authorization(history, answer_set, authorization_picked)
     for note in notes:
         typer.echo(note, err=True)
-    if not scored and not vulnerability_scored:
+    if not scored and not vulnerability_scored and not authorization_scored:
         fail(f"no run to score in the {answer_set} set")
     if scored:
         _print_scores(scored)
     if vulnerability_scored:
         print_vulnerability_scores(vulnerability_scored)
         print_vulnerability_totals(vulnerability_scored)
+    if authorization_scored:
+        print_authorization_scores(authorization_scored)
+    _warn_of_other_sources(scored, authorization_scored)
+    if answer_set == "dev":
+        _print_misses([entry.score for entry in scored])
+        print_vulnerability_misses(vulnerability_scored)
+        print_authorization_misses(authorization_scored)
+
+
+def _warn_of_other_sources(
+    scored: list[Scored], authorization_scored: list[ScoredAuthorization]
+) -> None:
     for entry in scored:
         if not entry.snapshot_matches:
             typer.echo(
@@ -145,9 +178,13 @@ def run_benchmark(
                 f"the {entry.score.case_id} answers pin.",
                 err=True,
             )
-    if answer_set == "dev":
-        _print_misses([entry.score for entry in scored])
-        print_vulnerability_misses(vulnerability_scored)
+    for authorization_entry in authorization_scored:
+        if not authorization_entry.snapshot_matches:
+            typer.echo(
+                f"Warning: run {authorization_entry.run_id} was made from a source that is not "
+                f"the one the {authorization_entry.score.case_id} authorization answers pin.",
+                err=True,
+            )
 
 
 def _run_labeled(  # noqa: PLR0913
@@ -207,6 +244,22 @@ def _score_vulnerabilities(
     return scored
 
 
+def _score_authorization(
+    history: ScoreHistory,
+    answer_set: str,
+    picked: list[tuple[AuthorizationCase, ScorableControlsRun]],
+) -> list[ScoredAuthorization]:
+    scored: list[ScoredAuthorization] = []
+    for case, found in picked:
+        score = score_endpoint_controls(case, found.result)
+        matches = found.run.source_snapshot == case.snapshot
+        history.save_authorization(
+            found.run.id, answer_set, case.id, score.counts, snapshot_matches=matches
+        )
+        scored.append(ScoredAuthorization(found.run.id, found.run.flow_name, score, matches))
+    return scored
+
+
 @bench_app.command("report")
 def report(
     answer_set: Annotated[str | None, typer.Option("--set", help="Only this answer set.")] = None,
@@ -219,17 +272,24 @@ def report(
     vulnerability_records = scores.list_vulnerability_scores(answer_set, case_id)
     run_ids = {record.run_id for record in records}
     run_ids |= {record.run_id for record in vulnerability_records}
+    authorization_records = scores.list_authorization_scores(answer_set, case_id)
+    run_ids |= {record.run_id for record in authorization_records}
     touched = {run_id for run_id in run_ids if human_nodes(store, run_id)}
     shown = [record for record in records if record.run_id not in touched]
     vulnerability_shown = [
         record for record in vulnerability_records if record.run_id not in touched
     ]
-    if not shown and not vulnerability_shown:
+    authorization_shown = [
+        record for record in authorization_records if record.run_id not in touched
+    ]
+    if not shown and not vulnerability_shown and not authorization_shown:
         typer.echo("No scores.")
     if shown:
         _print_history(shown)
     if vulnerability_shown:
         print_vulnerability_history(vulnerability_shown)
+    if authorization_shown:
+        print_authorization_history(authorization_shown)
     if touched:
         typer.echo(
             f"Left out {len(touched)} run(s) with a human message: {', '.join(sorted(touched))}"
@@ -346,7 +406,7 @@ def rerun(  # noqa: PLR0913
     skipped, runnable = _rerunnable(setup, chosen)
     wanted = {case.id: len(base_runs(setup, case.id)) for case in runnable}
 
-    def rerun_case(case: Case | VulnerabilityCase, number: int) -> list[CaseScan]:
+    def rerun_case(case: AnyCase, number: int) -> list[CaseScan]:
         if number > wanted[case.id]:
             return []
         return scan_project(setup, setup.store.get_project(case.id), number)
@@ -373,12 +433,10 @@ def _flow_with_node(flow: str, node: str) -> Flow:
     return loaded
 
 
-def _rerunnable(
-    setup: ScanSetup, chosen: list[Case | VulnerabilityCase]
-) -> tuple[list[CaseScan], list[Case | VulnerabilityCase]]:
+def _rerunnable(setup: ScanSetup, chosen: list[AnyCase]) -> tuple[list[CaseScan], list[AnyCase]]:
     projects = {project.name for project in setup.store.list_projects()}
     skipped: list[CaseScan] = []
-    runnable: list[Case | VulnerabilityCase] = []
+    runnable: list[AnyCase] = []
     for case in chosen:
         if case.id not in projects:
             typer.echo(f"case {case.id}: no project, nothing to rerun", err=True)
@@ -392,9 +450,9 @@ def _rerunnable(
 
 
 def _scan_passes(
-    chosen: list[Case | VulnerabilityCase],
+    chosen: list[AnyCase],
     target: int,
-    scan_case: Callable[[Case | VulnerabilityCase, int], list[CaseScan]],
+    scan_case: Callable[[AnyCase, int], list[CaseScan]],
 ) -> list[CaseScan]:
     scans: list[CaseScan] = []
     blocked: set[str] = set()
@@ -413,9 +471,7 @@ def _scan_passes(
     return scans
 
 
-def _scan_case(
-    setup: ScanSetup, case: Case | VulnerabilityCase, answer_set: str, target: int
-) -> list[CaseScan]:
+def _scan_case(setup: ScanSetup, case: AnyCase, answer_set: str, target: int) -> list[CaseScan]:
     if any(project.name == case.id for project in setup.store.list_projects()):
         return scan_project(setup, setup.store.get_project(case.id), target)
     try:
@@ -435,16 +491,13 @@ def _require_text(option: str, value: str | None) -> None:
         fail(f"{option} must not be empty")
 
 
-def _chosen_cases(
-    data_root: Path, answer_set: str, cases: list[str] | None
-) -> list[Case | VulnerabilityCase]:
-    auth_cases, vulnerability_cases = _cases(data_root, answer_set)
-    # A case id that has both kinds of answers is one project, so its pinned auth source is used.
-    auth_ids = {case.id for case in auth_cases}
-    chosen: list[Case | VulnerabilityCase] = [
-        *auth_cases,
-        *(case for case in vulnerability_cases if case.id not in auth_ids),
-    ]
+def _chosen_cases(data_root: Path, answer_set: str, cases: list[str] | None) -> list[AnyCase]:
+    by_kind = _cases(data_root, answer_set)
+    # A case id with several kinds of answers is one project. Its first kind below pins the source.
+    chosen: list[AnyCase] = []
+    for group in (by_kind.auth, by_kind.vulnerability, by_kind.authorization):
+        taken = {case.id for case in chosen}
+        chosen.extend(case for case in group if case.id not in taken)
     if cases:
         unknown = sorted(set(cases) - {case.id for case in chosen})
         if unknown:
@@ -453,24 +506,28 @@ def _chosen_cases(
     return chosen
 
 
-def _fetch_case(case: Case | VulnerabilityCase) -> FetchedSource:
-    if isinstance(case, Case):
-        return fetch_source(case, muninn_home())
-    return fetch_vulnerability_source(case, muninn_home())
+def _fetch_case(case: AnyCase) -> FetchedSource:
+    if isinstance(case, VulnerabilityCase):
+        return fetch_vulnerability_source(case, muninn_home())
+    return fetch_source(case, muninn_home())
 
 
-def _cases(data_root: Path, answer_set: str) -> tuple[list[Case], list[VulnerabilityCase]]:
+def _cases(data_root: Path, answer_set: str) -> AnswerCases:
     try:
-        auth_cases = load_cases(data_root, answer_set)
-        vulnerability_cases = load_vulnerability_cases(data_root, answer_set)
+        cases = AnswerCases(
+            load_cases(data_root, answer_set),
+            load_vulnerability_cases(data_root, answer_set),
+            load_authorization_cases(data_root, answer_set),
+        )
     except AnswerFormatError as error:
         fail(str(error))
-    if not auth_cases and not vulnerability_cases:
+    if not any(cases):
         fail(
-            f"no answers in {answers_dir(data_root, answer_set)} "
-            f"or {vulnerabilities_dir(data_root, answer_set)}"
+            f"no answers in {answers_dir(data_root, answer_set)}, "
+            f"{vulnerabilities_dir(data_root, answer_set)}, "
+            f"or {authorization_dir(data_root, answer_set)}"
         )
-    return auth_cases, vulnerability_cases
+    return cases
 
 
 def _latest_runs(
@@ -507,26 +564,59 @@ def _latest_findings_runs(
     return picked, notes
 
 
-def _requested_run(
-    store: RunStore,
-    auth_cases: list[Case],
-    vulnerability_cases: list[VulnerabilityCase],
-    run_id: str,
+def _latest_controls_runs(
+    store: RunStore, cases: list[AuthorizationCase]
+) -> tuple[list[tuple[AuthorizationCase, ScorableControlsRun]], list[str]]:
+    picked: list[tuple[AuthorizationCase, ScorableControlsRun]] = []
+    notes: list[str] = []
+    for case in cases:
+        found, skipped = latest_scorable_controls_run(store, case)
+        notes.extend(f"Authorization case {case.id}: skipped. {skip.reason}" for skip in skipped)
+        if found is None:
+            notes.append(f"Authorization case {case.id}: no run to score (project {case.id!r}).")
+        else:
+            picked.append((case, found))
+    return picked, notes
+
+
+def _picked_runs(
+    store: RunStore, cases: AnswerCases, run_id: str | None
 ) -> tuple[
     list[tuple[Case, ScorableRun]],
     list[tuple[VulnerabilityCase, ScorableFindingsRun]],
+    list[tuple[AuthorizationCase, ScorableControlsRun]],
+    list[str],
+]:
+    if run_id is not None:
+        return _requested_run(store, cases, run_id)
+    auth_picked, notes = _latest_runs(store, cases.auth)
+    vulnerability_picked, vulnerability_notes = _latest_findings_runs(store, cases.vulnerability)
+    authorization_picked, authorization_notes = _latest_controls_runs(store, cases.authorization)
+    return (
+        auth_picked,
+        vulnerability_picked,
+        authorization_picked,
+        [*notes, *vulnerability_notes, *authorization_notes],
+    )
+
+
+def _requested_run(
+    store: RunStore, cases: AnswerCases, run_id: str
+) -> tuple[
+    list[tuple[Case, ScorableRun]],
+    list[tuple[VulnerabilityCase, ScorableFindingsRun]],
+    list[tuple[AuthorizationCase, ScorableControlsRun]],
     list[str],
 ]:
     try:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
-    auth_matching = [case for case in auth_cases if case.id == run.project]
-    vulnerability_matching = [case for case in vulnerability_cases if case.id == run.project]
-    if not auth_matching and not vulnerability_matching:
-        known = ", ".join(
-            sorted({case.id for case in auth_cases} | {case.id for case in vulnerability_cases})
-        )
+    auth_matching = [case for case in cases.auth if case.id == run.project]
+    vulnerability_matching = [case for case in cases.vulnerability if case.id == run.project]
+    authorization_matching = [case for case in cases.authorization if case.id == run.project]
+    if not auth_matching and not vulnerability_matching and not authorization_matching:
+        known = ", ".join(sorted({case.id for kind in cases for case in kind}))
         fail(f"no case for project {run.project!r} of run {run_id}; cases: {known}")
     reasons: list[str] = []
     auth_picked: list[tuple[Case, ScorableRun]] = []
@@ -541,9 +631,16 @@ def _requested_run(
         ]
     except RunNotScorableError as error:
         reasons.append(str(error))
-    if not auth_picked and not vulnerability_picked:
+    authorization_picked: list[tuple[AuthorizationCase, ScorableControlsRun]] = []
+    try:
+        authorization_picked = [
+            (case, check_scorable_controls(store, run)) for case in authorization_matching
+        ]
+    except RunNotScorableError as error:
+        reasons.append(str(error))
+    if not auth_picked and not vulnerability_picked and not authorization_picked:
         fail("; ".join(dict.fromkeys(reasons)))
-    return auth_picked, vulnerability_picked, list(dict.fromkeys(reasons))
+    return auth_picked, vulnerability_picked, authorization_picked, list(dict.fromkeys(reasons))
 
 
 def _run_cost(store: RunStore, run_id: str) -> tuple[float | None, frozenset[Billing | None]]:

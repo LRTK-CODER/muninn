@@ -4,7 +4,7 @@ from enum import StrEnum
 
 from benchmarks.scoring.authorization import AuthorizationCase, Verdict
 from benchmarks.scoring.endpoints import EndpointKey
-from muninn.core.results import endpoint_key
+from muninn.core.results import EndpointControls, endpoint_key
 
 
 class AuthorizationOutcome(StrEnum):
@@ -81,6 +81,14 @@ def score_authorization(
     answered = {result.key for result in results}
     outside = tuple(sorted(claims - answered))
     return AuthorizationScore(case.id, _count(results, len(outside)), results, outside)
+
+
+def score_endpoint_controls(
+    case: AuthorizationCase, controls: EndpointControls
+) -> AuthorizationScore:
+    claimed = ((endpoint.method, endpoint.path) for endpoint in controls.lacking_authorization())
+    listed = ((endpoint.method, endpoint.path) for endpoint in controls.endpoints)
+    return score_authorization(case, claimed, listed)
 
 
 def _outcome(verdict: Verdict, *, claimed: bool) -> AuthorizationOutcome:

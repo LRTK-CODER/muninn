@@ -2,10 +2,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from benchmarks.scoring.answers import Case
+from benchmarks.scoring.authorization import AuthorizationCase
 from benchmarks.scoring.vulnerabilities import VulnerabilityCase
 from muninn.core.models import Run, RunStatus
 from muninn.core.ports import RunStore
-from muninn.core.results import EndpointAuth, Findings, NodeResult
+from muninn.core.results import EndpointAuth, EndpointControls, Findings, NodeResult
 
 
 class RunNotScorableError(Exception):
@@ -30,6 +31,12 @@ class ScorableFindingsRun:
     result: Findings
 
 
+@dataclass(frozen=True, slots=True)
+class ScorableControlsRun:
+    run: Run
+    result: EndpointControls
+
+
 def _last_result[R: NodeResult](store: RunStore, run_id: str, schema: type[R]) -> R:
     for node in reversed(store.list_node_runs(run_id)):
         data = store.read_node_result(run_id, node.node_id)
@@ -52,6 +59,11 @@ def scorable_result(store: RunStore, run_id: str) -> EndpointAuth:
 def scorable_findings(store: RunStore, run_id: str) -> Findings:
     """The result of the last node, in flow order, that reports vulnerabilities."""
     return _last_result(store, run_id, Findings)
+
+
+def scorable_controls(store: RunStore, run_id: str) -> EndpointControls:
+    """The result of the last node, in flow order, that holds the controls table."""
+    return _last_result(store, run_id, EndpointControls)
 
 
 def human_nodes(store: RunStore, run_id: str) -> list[str]:
@@ -83,6 +95,11 @@ def check_scorable_findings(store: RunStore, run: Run) -> ScorableFindingsRun:
     return ScorableFindingsRun(run, scorable_findings(store, run.id))
 
 
+def check_scorable_controls(store: RunStore, run: Run) -> ScorableControlsRun:
+    _check_finished(store, run)
+    return ScorableControlsRun(run, scorable_controls(store, run.id))
+
+
 def _latest[S](
     store: RunStore, project: str, check: Callable[[RunStore, Run], S]
 ) -> tuple[S | None, list[SkippedRun]]:
@@ -106,3 +123,10 @@ def latest_scorable_findings_run(
 ) -> tuple[ScorableFindingsRun | None, list[SkippedRun]]:
     """The newest run of the project that is finished, has no human message, and found things."""
     return _latest(store, case.id, check_scorable_findings)
+
+
+def latest_scorable_controls_run(
+    store: RunStore, case: AuthorizationCase
+) -> tuple[ScorableControlsRun | None, list[SkippedRun]]:
+    """The newest run of the project that is finished, has no human message, and has controls."""
+    return _latest(store, case.id, check_scorable_controls)

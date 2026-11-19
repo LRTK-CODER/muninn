@@ -830,3 +830,62 @@ def test_a_later_finding_that_is_not_in_the_source_is_dropped_when_a_kept_one_in
     )
 
     assert result == [("pkg/api.py", 10, 89)]
+
+
+def lacking(**cells: str) -> list[tuple[str, str]]:
+    entry = stored(
+        "GET", "/orders/{id}", **{name: cell(verdict) for name, verdict in cells.items()}
+    )
+    return [(e.method, e.path) for e in table(entry).lacking_authorization()]
+
+
+@pytest.mark.parametrize("login", ["missing", "not_applicable"])
+@pytest.mark.parametrize("ownership", ["present", "missing", "not_applicable"])
+@pytest.mark.parametrize("role", ["present", "missing", "not_applicable"])
+def test_an_endpoint_without_a_login_is_never_said_to_lack_authorization(
+    login: str, ownership: str, role: str
+) -> None:
+    assert lacking(login=login, ownership=ownership, role=role) == []
+
+
+@pytest.mark.parametrize(
+    ("ownership", "role"),
+    [
+        ("missing", "present"),
+        ("missing", "not_applicable"),
+        ("present", "missing"),
+        ("not_applicable", "missing"),
+        ("missing", "missing"),
+    ],
+)
+def test_a_login_with_a_missing_ownership_or_role_check_lacks_authorization(
+    ownership: str, role: str
+) -> None:
+    assert lacking(login="present", ownership=ownership, role=role) == [("GET", "/orders/{id}")]
+
+
+@pytest.mark.parametrize(
+    ("ownership", "role"),
+    [("present", "present"), ("present", "not_applicable"), ("not_applicable", "not_applicable")],
+)
+def test_a_login_with_no_missing_ownership_or_role_check_does_not_lack_authorization(
+    ownership: str, role: str
+) -> None:
+    assert lacking(login="present", ownership=ownership, role=role) == []
+
+
+def test_a_missing_control_other_than_ownership_and_role_does_not_lack_authorization() -> None:
+    assert lacking(login="present", injection="missing", csrf="missing") == []
+
+
+def test_only_the_endpoints_that_lack_authorization_are_returned_in_table_order() -> None:
+    result = table(
+        stored("GET", "/a", login=cell("present"), role=cell("missing")),
+        stored("GET", "/b", login=cell("present"), role=cell("present")),
+        stored("PUT", "/c", login=cell("present"), ownership=cell("missing")),
+    )
+
+    assert [(e.method, e.path) for e in result.lacking_authorization()] == [
+        ("GET", "/a"),
+        ("PUT", "/c"),
+    ]

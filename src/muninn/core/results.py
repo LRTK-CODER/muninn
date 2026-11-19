@@ -570,6 +570,15 @@ class EndpointControls(ResultInParts):
                 )
         return cls(endpoints=kept), issues
 
+    def lacking_authorization(self) -> list[ControlledEndpoint]:
+        """Endpoints that need a login and lack an ownership check or a role check."""
+        return [
+            endpoint
+            for endpoint in self.endpoints
+            if endpoint.controls.login.verdict == "present"
+            and "missing" in (endpoint.controls.ownership.verdict, endpoint.controls.role.verdict)
+        ]
+
     def merged_with(self, later: Self) -> Self:
         """Entries of `later` replace entries of the same endpoint. New ones come last."""
         entries = {endpoint_key(e.method, e.path): e for e in self.endpoints}
