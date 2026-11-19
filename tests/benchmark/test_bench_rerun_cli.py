@@ -315,3 +315,56 @@ def test_a_missing_label_is_a_usage_error(
     result = bench(model, "rerun", "--from", "report", "--as", "new", "--data-root", str(data_root))
 
     assert result.exit_code == 2
+
+
+def test_a_rerun_says_how_the_flow_differs_from_the_flow_of_the_base_runs(
+    store: LocalRunStore,
+    two_cases: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(two_cases, flow, model)
+    change_report_prompt(flow)
+
+    result = rerun(two_cases, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert "report: prompt changed (4 of 4 source runs)" in result.output
+    assert "REPORT2" not in result.output
+
+
+def test_a_rerun_with_an_unchanged_flow_says_nothing_about_differences(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+
+    result = rerun(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert "differs" not in result.output
+
+
+def test_a_rerun_label_that_holds_a_run_of_another_flow_version_fails_before_any_run_starts(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model, runs=1)
+    change_report_prompt(flow)
+    rerun(data_root, flow, model)
+    (flow.parent / "prompts" / "report.md").write_text("REPORT3", encoding="utf-8")
+    model.calls.clear()
+
+    result = rerun(data_root, flow, model)
+
+    assert result.exit_code == 1
+    assert "label 'new' holds runs of another version of flow 'demo': fakeshop" in result.output
+    assert model.calls == []
+    assert len(store.list_runs()) == 2

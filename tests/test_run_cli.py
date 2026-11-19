@@ -12,7 +12,7 @@ from langchain_core.messages import BaseMessage
 from typer.testing import CliRunner, Result
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fakes import FakeProvider, ScriptedChatModel, provider_for
+from fakes import FakeProvider, ScriptedChatModel, provider_for, text
 from muninn.adapters import prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
@@ -219,6 +219,74 @@ def test_rerun_starts_a_new_run_from_one_node_with_the_changed_prompt(
     assert new != source
     assert set(model.calls) == {"REPORT2"}
     assert store.get_run(new).note == f"rerun of {source} from report"
+
+
+FINDINGS_FLOW = """\
+name: repeating
+model: codex:scripted
+nodes:
+  - id: vulnerabilities
+    kind: agent
+    prompt: prompts/vulnerabilities.md
+    output: findings
+REPEAT"""
+
+
+def findings_flow(directory: Path, repeat: int) -> Path:
+    (directory / "prompts").mkdir(parents=True, exist_ok=True)
+    (directory / "prompts" / "vulnerabilities.md").write_text("VULNERABILITIES", encoding="utf-8")
+    path = directory / "flow.yaml"
+    path.write_text(
+        FINDINGS_FLOW.replace("REPEAT", f"    repeat: {repeat}\n" if repeat > 1 else ""),
+        encoding="utf-8",
+    )
+    return path
+
+
+def findings_model() -> ScriptedChatModel:
+    return ScriptedChatModel(
+        respond=lambda messages: text("Looked."), answer=lambda messages: {"findings": []}
+    )
+
+
+def test_rerun_says_which_node_fields_differ_from_the_flow_of_the_run(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    model = findings_model()
+    one_pass = findings_flow(tmp_path / "one", 1)
+    two_passes = findings_flow(tmp_path / "two", 2)
+    source = run_id_in(start(one_pass, model))
+    model.calls.clear()
+
+    result = rerun(source, model, "--from", "vulnerabilities", "--flow", str(two_passes))
+
+    assert result.exit_code == 0, result.output
+    assert "vulnerabilities: repeat 1 -> 2" in result.output
+    assert "VULNERABILITIES" not in result.output
+
+
+def test_rerun_with_the_same_flow_says_nothing_about_differences(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+
+    result = rerun(source, model, "--from", "report", "--flow", str(flow))
+
+    assert result.exit_code == 0, result.output
+    assert "differs" not in result.output
+
+
+def test_rerun_says_when_the_stored_flow_of_the_run_cannot_be_compared(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+    store.write_flow(source, "not json")
+    (flow.parent / "prompts" / "report.md").write_text("REPORT2", encoding="utf-8")
+
+    result = rerun(source, model, "--from", "report", "--flow", str(flow))
+
+    assert "cannot be compared" in result.output
+    assert "hash differs" in result.output
 
 
 def test_rerun_without_a_flow_uses_the_bundled_flow_the_run_was_started_with(

@@ -363,3 +363,88 @@ def test_a_label_with_enough_runs_does_not_resume_its_failed_run(
     assert result.exit_code == 0, result.output
     assert len(model.calls) == calls
     assert store.list_runs()[-1].status is RunStatus.FAILED
+
+
+def change_report_prompt(flow: Path) -> None:
+    (flow.parent / "prompts" / "report.md").write_text("REPORT2", encoding="utf-8")
+
+
+def test_a_case_scanned_with_another_flow_version_is_skipped_and_says_so(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model)
+    change_report_prompt(flow)
+    calls = len(model.calls)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert len(store.list_runs()) == 1
+    assert len(model.calls) == calls
+    assert re.search(r"scanned with another flow version\s+│ skipped", result.output)
+    assert "already scanned" not in result.output
+    assert "1 case has only runs of another version of flow 'demo'" in result.output
+    assert "--again" in result.output
+
+
+def test_again_scans_a_case_scanned_with_another_flow_version(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model)
+    change_report_prompt(flow)
+
+    result = scan(data_root, flow, model, "--again")
+
+    assert result.exit_code == 0, result.output
+    assert len(store.list_runs()) == 2
+    assert re.search(r"started\s+│ succeeded", result.output)
+    assert "another flow version" not in result.output
+
+
+def test_a_case_with_a_current_run_among_older_ones_is_already_scanned(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model)
+    change_report_prompt(flow)
+    scan(data_root, flow, model, "--again")
+    calls = len(model.calls)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert len(model.calls) == calls
+    assert re.search(r"already scanned\s+│ skipped", result.output)
+    assert "another flow version" not in result.output
+
+
+def test_a_label_that_holds_a_run_of_another_flow_version_fails_before_any_run_starts(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan(data_root, flow, model, "--label", "v1")
+    change_report_prompt(flow)
+    calls = len(model.calls)
+
+    result = scan(data_root, flow, model, "--label", "v1", "--runs", "2")
+
+    assert result.exit_code == 1
+    assert "label 'v1' holds runs of another version of flow 'demo': fakeshop" in result.output
+    assert "another label" in result.output
+    assert "--flow" in result.output
+    assert len(model.calls) == calls
+    assert len(store.list_runs()) == 1
