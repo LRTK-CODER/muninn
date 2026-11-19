@@ -493,7 +493,6 @@ def _require_text(option: str, value: str | None) -> None:
 
 def _chosen_cases(data_root: Path, answer_set: str, cases: list[str] | None) -> list[AnyCase]:
     by_kind = _cases(data_root, answer_set)
-    # A case id with several kinds of answers is one project. Its first kind below pins the source.
     chosen: list[AnyCase] = []
     for group in (by_kind.auth, by_kind.vulnerability, by_kind.authorization):
         taken = {case.id for case in chosen}
