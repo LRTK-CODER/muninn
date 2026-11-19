@@ -91,14 +91,31 @@ def flow_digest(flow: Flow) -> str:
     return sha256(flow_text(flow).encode()).hexdigest()
 
 
+def rerun_flow(saved: Flow, flow: Flow, index: int) -> Flow:
+    earlier = [
+        _as_ran(was, saved.model, flow.model) if was.id == node.id else node
+        for was, node in zip(saved.nodes, flow.nodes[:index], strict=False)
+    ]
+    return flow.model_copy(update={"nodes": [*earlier, *flow.nodes[len(earlier) :]]})
+
+
+def _as_ran(node: AgentNode, saved_model: str, new_model: str) -> AgentNode:
+    if node.model is None and saved_model != new_model:
+        return node.model_copy(update={"model": saved_model})
+    return node
+
+
 def flow_differences(old: Flow, new: Flow) -> list[str]:
-    differences = _field_differences("flow", old, new, skip={"nodes"})
+    differences = _field_differences("flow", old, new, skip={"nodes", "model"})
     before = {node.id: node for node in old.nodes}
     after = {node.id: node for node in new.nodes}
     differences += [f"node {node_id} removed" for node_id in before if node_id not in after]
     for node_id, node in after.items():
         if node_id in before:
-            differences += _field_differences(node_id, before[node_id], node, skip={"id"})
+            differences += _field_differences(node_id, before[node_id], node, skip={"id", "model"})
+            was, now = before[node_id].model or old.model, node.model or new.model
+            if was != now:
+                differences.append(f"{node_id}: model {was} -> {now}")
         else:
             differences.append(f"node {node_id} added")
     kept_before = [node_id for node_id in before if node_id in after]
@@ -124,7 +141,7 @@ def _field_differences(scope: str, old: BaseModel, new: BaseModel, skip: set[str
 def _shown(value: object) -> str:
     if isinstance(value, list):
         return ", ".join(map(str, value)) or "none"
-    return "default" if value is None else str(value)
+    return str(value)
 
 
 def bundled_flow_names() -> list[str]:

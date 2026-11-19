@@ -388,9 +388,9 @@ def test_a_case_scanned_with_another_flow_version_is_skipped_and_says_so(
     assert result.exit_code == 0, result.output
     assert len(store.list_runs()) == 1
     assert len(model.calls) == calls
-    assert re.search(r"scanned with another flow version\s+│ skipped", result.output)
+    assert re.search(r"only runs of another flow version\s+│ skipped", result.output)
     assert "already scanned" not in result.output
-    assert "1 case was scanned with another flow version and skipped" in result.output
+    assert "1 case has only runs of another flow version and was skipped" in result.output
     assert "--again" in result.output
 
 

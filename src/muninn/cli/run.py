@@ -101,7 +101,7 @@ def rerun(
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
-    echo_flow_changes(store, [source], loaded)
+    echo_flow_changes(store, [source], loaded, from_node)
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.rerun(source.id, loaded, from_node, label)

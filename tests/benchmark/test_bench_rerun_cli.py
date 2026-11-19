@@ -400,7 +400,7 @@ def test_a_rerun_records_the_flow_that_produced_it_and_lists_the_changes_it_did_
     assert stored.nodes[2].prompt == "REPORT2"
     assert new.flow_sha256 != flow_digest(load_flow(flow))
     applied = result.output.index("report: prompt changed")
-    refused = result.output.index("not applied")
+    refused = result.output.index("Not applied, because the nodes before 'report' keep")
     assert applied < refused < result.output.index("list: tools list_files, read_file ->")
 
 
@@ -425,3 +425,25 @@ def test_a_scan_without_a_label_does_not_call_a_case_whose_runs_came_from_a_reru
     assert len(model.calls) == calls
     assert len(store.list_runs()) == 2
     assert re.search(r"only runs of another flow version\s+│ skipped", result.output)
+
+
+def test_a_second_rerun_does_nothing_even_when_an_earlier_node_differs_from_the_base_runs(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    scan_base(data_root, flow, model)
+    change_report_prompt(flow)
+    add_tool_to_list_node(flow)
+    first = rerun(data_root, flow, model)
+    calls = len(model.calls)
+
+    second = rerun(data_root, flow, model)
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert len(model.calls) == calls
+    assert len(store.list_runs()) == 4
+    assert len(re.findall(r"already scanned\s+│ skipped", second.output)) == 2

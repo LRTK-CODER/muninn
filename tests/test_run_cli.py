@@ -16,6 +16,7 @@ from fakes import FakeProvider, ScriptedChatModel, provider_for, text
 from muninn.adapters import prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
+from muninn.core.flow import Flow
 from muninn.core.models import Billing, NodeStatus, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 from muninn.flow.ports import ChatModel
@@ -263,6 +264,39 @@ def test_rerun_says_which_node_fields_differ_from_the_flow_of_the_run(
     assert result.exit_code == 0, result.output
     assert "vulnerabilities: repeat 1 -> 2" in result.output
     assert "VULNERABILITIES" not in result.output
+
+
+def test_rerun_keeps_the_earlier_nodes_of_the_run_and_resumes_with_them(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    source = run_id_in(start(flow, model))
+    (flow.parent / "prompts" / "report.md").write_text("REPORT2", encoding="utf-8")
+    flow.write_text(
+        flow.read_text(encoding="utf-8").replace(
+            "tools: [list_files, read_file]", "tools: [list_files, read_file, grep]"
+        ),
+        encoding="utf-8",
+    )
+    model.failing.add("REPORT2")
+
+    failed = rerun(source, model, "--from", "report", "--flow", str(flow))
+
+    assert failed.exit_code == 1
+    assert "differs from the flow run" in failed.output
+    assert failed.output.index("report: prompt changed") < failed.output.index("Not applied")
+    assert "list: tools list_files, read_file -> list_files, read_file, grep" in failed.output
+    new = run_id_in(failed)
+    model.failing.clear()
+    model.calls.clear()
+
+    resumed = runner.invoke(
+        app, ["run", "resume", new], obj={"model_provider": provider_for(model)}
+    )
+
+    assert resumed.exit_code == 0, resumed.output
+    assert set(model.calls) == {"REPORT2"}
+    kept = Flow.model_validate_json(store.read_flow(new))
+    assert kept.nodes[0].tools == ["list_files", "read_file"]
 
 
 def test_rerun_with_the_same_flow_says_nothing_about_differences(

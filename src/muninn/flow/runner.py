@@ -16,7 +16,15 @@ from muninn.core.errors import (
     RunNotResumableError,
     UsageLimitError,
 )
-from muninn.core.flow import AgentNode, Flow, ModelSpec, flow_digest, flow_text, repeat_problem
+from muninn.core.flow import (
+    AgentNode,
+    Flow,
+    ModelSpec,
+    flow_digest,
+    flow_text,
+    repeat_problem,
+    rerun_flow,
+)
 from muninn.core.models import (
     JsonObject,
     NodeRun,
@@ -123,13 +131,15 @@ class Engine:
         index = ids.index(from_node)
         steps = self._steps(source.project, flow, resolve_from=index)
         with self.store.read_run(source):
-            earlier = self._reusable(source, flow, index)
-        text = flow_text(flow)
+            saved = Flow.model_validate_json(self.store.read_flow(source.id))
+            earlier = self._reusable(source, saved, flow, index)
+        recorded = rerun_flow(saved, flow, index)
+        text = flow_text(recorded)
         run = Run(
             id=new_run_id(_now()),
             project=source.project,
             flow_name=flow.name,
-            flow_sha256=flow_digest(flow),
+            flow_sha256=flow_digest(recorded),
             source_snapshot=source.source_snapshot,
             note=note or f"rerun of {source.id} from {from_node}",
             status=RunStatus.RUNNING,
@@ -155,12 +165,11 @@ class Engine:
                 )
             return self._execute(run, steps, None, config)
 
-    def _reusable(self, source: Run, flow: Flow, index: int) -> list[_Kept]:
-        saved = Flow.model_validate_json(self.store.read_flow(source.id)).nodes
+    def _reusable(self, source: Run, saved: Flow, flow: Flow, index: int) -> list[_Kept]:
         rows = {row.node_id: row for row in self.store.list_node_runs(source.id)}
         kept: list[_Kept] = []
         for position, node in enumerate(flow.nodes[:index]):
-            was = saved[position].id if position < len(saved) else None
+            was = saved.nodes[position].id if position < len(saved.nodes) else None
             if was != node.id:
                 raise RunNotResumableError(
                     f"run {source.id} cannot be rerun with this flow: node {position} is "

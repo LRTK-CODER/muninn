@@ -57,14 +57,21 @@ def test_a_changed_repeat_shows_both_values() -> None:
     assert differences == ["vulnerabilities: repeat 1 -> 2"]
 
 
-def test_a_changed_node_model_and_a_changed_flow_model_are_told_apart() -> None:
-    old = flow(node("a", model="codex:old"), model="codex:flow-old")
-    new = flow(node("a", model="codex:new"), model="codex:flow-new")
+def test_a_node_model_is_compared_as_the_model_the_node_resolves_to() -> None:
+    old = flow(node("a", model="codex:old"), node("b"), model="codex:flow-old")
+    new = flow(node("a", model="codex:new"), node("b"), model="codex:flow-new")
 
     assert flow_differences(old, new) == [
-        "flow: model codex:flow-old -> codex:flow-new",
         "a: model codex:old -> codex:new",
+        "b: model codex:flow-old -> codex:flow-new",
     ]
+
+
+def test_pinning_the_model_a_node_already_resolves_to_is_not_a_difference() -> None:
+    old = flow(node("a"), model="codex:flow")
+    new = flow(node("a", model="codex:flow"), model="codex:flow")
+
+    assert flow_differences(old, new) == []
 
 
 def test_a_changed_tool_list_is_named() -> None:
