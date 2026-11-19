@@ -99,7 +99,7 @@ Claude가 정하지 않는 것이 있다. 아래 일은 채택도 기각도 하�
 ## pstack에서 쓰는 것
 
 - **쓴다:** `/pstack:poteto-mode`의 Feature, Bug fix, Investigation, Hillclimb, Autonomous run 절차와 `poteto-agent` subagent, `/pstack:ketchup`(현황), `/pstack:show-me-your-work`(지난 작업의 감사).
-- **쓰지 않는다:** Orchestrate, Autopilot. 클라우드 에이전트 여러 개를 전제로 하는데, 이 프로젝트는 Claude subagent를 2개까지만 띄운다.
+- **쓰지 않는다:** Orchestrate, Autopilot. 클라우드 에이전트 여러 개를 전제로 하는데, 이 프로젝트는 Claude subagent를 4개까지만 띄운다.
 
 ## 자리를 비울 때
 
@@ -125,7 +125,8 @@ Claude가 정하지 않는 것이 있다. 아래 일은 채택도 기각도 하�
 
 - `arena`, `swarm`, `architect`, `interrogate`처럼 subagent를 여러 개 띄우는 스킬은 사용자가 직접 요청할 때만 쓴다.
   - playbook 단계가 이런 스킬을 부르면 건너뛰고 한 줄로 알린다: `생략: <스킬>. 사용자 요청 시에만 실행.`
-- 이런 스킬을 실행할 때도 Claude subagent는 최대 2개까지만 띄운다.
+- 이런 스킬을 실행할 때도 Claude subagent는 최대 4개까지만 띄운다(사용자, 2026-11-20. 이전에는 2개였다).
+- 기능을 병렬로 만들 때도 같은 한도를 쓴다. 사용자가 2026-11-20에 다른 기능도 병렬로 개발하자고 했다.
 - 사용량 한도에 걸리면 구현 역할부터 effort를 `medium`으로 낮춘다. 판단 역할은 그대로 둔다.
 
 ## Codex 교차 리뷰
