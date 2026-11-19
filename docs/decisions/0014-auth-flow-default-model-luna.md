@@ -1,6 +1,6 @@
 # 0014. Run the bundled auth flow on gpt-5.6-luna
 
-- Status: accepted
+- Status: superseded by 0036
 - Date: 2026-11-15
 - Issue: none
 - Decided by: the user on 2026-11-15

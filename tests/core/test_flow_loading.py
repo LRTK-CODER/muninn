@@ -125,7 +125,7 @@ def test_the_bundled_auth_flow_loads_with_the_default_registry() -> None:
         ("auth", "endpoint-auth"),
         ("report", "report"),
     ]
-    assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-5.6-luna"
+    assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-6-luna"
     assert RESULT_SCHEMAS[flow.nodes[0].output].schema_id() == "endpoints/2"
     assert all(node.prompt.strip() for node in flow.nodes)
 
@@ -142,7 +142,7 @@ def test_the_bundled_scan_flow_reports_each_finding_and_shares_the_auth_prompts(
         ("report", "finding-reports"),
     ]
     assert scan.nodes[3].tools == ["list_files", "read_file", "grep"]
-    assert all(str(scan.model_for(node)) == "codex:gpt-5.6-luna" for node in scan.nodes)
+    assert all(str(scan.model_for(node)) == "codex:gpt-6-luna" for node in scan.nodes)
     assert scan.nodes[0].prompt == auth.nodes[0].prompt
     assert scan.nodes[1].prompt == auth.nodes[1].prompt
     assert all(node.prompt.strip() for node in scan.nodes)
