@@ -14,6 +14,7 @@ from benchmarks.scoring.vulnerability_score import (
     VulnerabilityScore,
 )
 from muninn.cli.common import cost_text, format_seconds, local_time
+from muninn.cli.history_table import print_history
 from muninn.core.models import Billing
 
 
@@ -219,8 +220,7 @@ def print_vulnerability_misses(scored: Iterable[ScoredVulnerabilities]) -> None:
 
 
 def print_vulnerability_history(records: list[VulnerabilityRecord]) -> None:
-    table = _table(
-        "Vulnerabilities",
+    headers = [
         "Run",
         "Flow",
         "Set",
@@ -239,8 +239,8 @@ def print_vulnerability_history(records: list[VulnerabilityRecord]) -> None:
         "Tokens in/out",
         "Time",
         "Note",
-    )
-    table.columns[0].overflow = "fold"
+    ]
+    rows: list[list[str]] = []
     previous: dict[tuple[str, str], float | None] = {}
     for record in records:
         counts = record.counts
@@ -248,24 +248,26 @@ def print_vulnerability_history(records: list[VulnerabilityRecord]) -> None:
         before = previous.get((record.set_name, record.case_id))
         previous[(record.set_name, record.case_id)] = recall
         facts = record.run
-        table.add_row(
-            record.run_id,
-            facts.flow_name,
-            record.set_name,
-            record.case_id,
-            local_time(facts.started_at),
-            str(counts.findings),
-            str(counts.tp),
-            _fp_text(counts),
-            str(counts.fn),
-            str(counts.withheld),
-            _recall_text(counts),
-            "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
-            _precision_text(counts),
-            _f3_text(counts),
-            cost_text(facts.cost_usd, facts.billings),
-            f"{facts.input_tokens}/{facts.output_tokens}",
-            seconds_text(facts.seconds),
-            facts.note or "",
+        rows.append(
+            [
+                record.run_id,
+                facts.flow_name,
+                record.set_name,
+                record.case_id,
+                local_time(facts.started_at),
+                str(counts.findings),
+                str(counts.tp),
+                _fp_text(counts),
+                str(counts.fn),
+                str(counts.withheld),
+                _recall_text(counts),
+                "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
+                _precision_text(counts),
+                _f3_text(counts),
+                cost_text(facts.cost_usd, facts.billings),
+                f"{facts.input_tokens}/{facts.output_tokens}",
+                seconds_text(facts.seconds),
+                facts.note or "",
+            ]
         )
-    Console().print(table)
+    print_history(Console(), "Vulnerabilities", headers, rows, 1)

@@ -13,6 +13,7 @@ from benchmarks.scoring.authorization_score import (
 from benchmarks.scoring.history import AuthorizationRecord
 from muninn.cli.bench_vulnerabilities import ratio_text, seconds_text
 from muninn.cli.common import cost_text, local_time
+from muninn.cli.history_table import print_history
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +96,7 @@ def print_authorization_misses(scored: Iterable[ScoredAuthorization]) -> None:
 
 
 def print_authorization_history(records: list[AuthorizationRecord]) -> None:
-    table = Table(
+    headers = [
         "Run",
         "Flow",
         "Set",
@@ -114,10 +115,8 @@ def print_authorization_history(records: list[AuthorizationRecord]) -> None:
         "Time",
         "Source",
         "Note",
-        title="Authorization",
-        title_justify="left",
-    )
-    table.columns[0].overflow = "fold"
+    ]
+    rows: list[list[str]] = []
     previous: dict[tuple[str, str], float | None] = {}
     for record in records:
         counts = record.counts
@@ -125,20 +124,22 @@ def print_authorization_history(records: list[AuthorizationRecord]) -> None:
         before = previous.get((record.set_name, record.case_id))
         previous[(record.set_name, record.case_id)] = recall
         facts = record.run
-        table.add_row(
-            record.run_id,
-            facts.flow_name,
-            record.set_name,
-            record.case_id,
-            local_time(facts.started_at),
-            _recall_text(counts),
-            "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
-            _precision_text(counts),
-            *_count_texts(counts),
-            cost_text(facts.cost_usd, facts.billings),
-            f"{facts.input_tokens}/{facts.output_tokens}",
-            seconds_text(facts.seconds),
-            "ok" if record.snapshot_matches else "differs",
-            facts.note or "",
+        rows.append(
+            [
+                record.run_id,
+                facts.flow_name,
+                record.set_name,
+                record.case_id,
+                local_time(facts.started_at),
+                _recall_text(counts),
+                "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
+                _precision_text(counts),
+                *_count_texts(counts),
+                cost_text(facts.cost_usd, facts.billings),
+                f"{facts.input_tokens}/{facts.output_tokens}",
+                seconds_text(facts.seconds),
+                "ok" if record.snapshot_matches else "differs",
+                facts.note or "",
+            ]
         )
-    Console().print(table)
+    print_history(Console(), "Authorization", headers, rows, 1)

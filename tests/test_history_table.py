@@ -1,7 +1,8 @@
 from io import StringIO
 
-from muninn.cli.history_table import column_groups, print_history
 from rich.console import Console
+
+from muninn.cli.history_table import column_groups, print_history
 
 HEADERS = ["Run", "Flow", "Recall", "Note"]
 ROWS = [

@@ -87,6 +87,7 @@ from muninn.cli.bench_vulnerabilities import (  # noqa: E402
 )
 from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost  # noqa: E402
 from muninn.cli.flow_changes import echo_flow_changes  # noqa: E402
+from muninn.cli.history_table import print_history  # noqa: E402
 from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
 from muninn.cli.run import INTERRUPTED_EXIT_CODE  # noqa: E402
 from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotFoundError  # noqa: E402
@@ -709,7 +710,7 @@ def _print_misses(scores: list[CaseScore]) -> None:
 
 
 def _print_history(records: list[ScoreRecord]) -> None:
-    table = Table(
+    headers = [
         "Run",
         "Flow",
         "Set",
@@ -724,33 +725,33 @@ def _print_history(records: list[ScoreRecord]) -> None:
         "Time",
         "Source",
         "Note",
-        title="Authentication",
-        title_justify="left",
-    )
-    table.columns[0].overflow = "fold"
+    ]
+    rows: list[list[str]] = []
     previous: dict[tuple[str, str], float | None] = {}
     for record in records:
         facts = record.run
         recall = record.counts.recall
         before = previous.get((record.set_name, record.case_id))
         previous[(record.set_name, record.case_id)] = recall
-        table.add_row(
-            record.run_id,
-            facts.flow_name,
-            record.set_name,
-            record.case_id,
-            local_time(facts.started_at),
-            _recall(record.counts),
-            "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
-            _precision(record.counts),
-            str(record.counts.unknown),
-            cost_text(facts.cost_usd, facts.billings),
-            f"{facts.input_tokens}/{facts.output_tokens}",
-            seconds_text(facts.seconds),
-            "ok" if record.snapshot_matches else "differs",
-            facts.note or "",
+        rows.append(
+            [
+                record.run_id,
+                facts.flow_name,
+                record.set_name,
+                record.case_id,
+                local_time(facts.started_at),
+                _recall(record.counts),
+                "-" if recall is None or before is None else f"{(recall - before) * 100:+.0f}pp",
+                _precision(record.counts),
+                str(record.counts.unknown),
+                cost_text(facts.cost_usd, facts.billings),
+                f"{facts.input_tokens}/{facts.output_tokens}",
+                seconds_text(facts.seconds),
+                "ok" if record.snapshot_matches else "differs",
+                facts.note or "",
+            ]
         )
-    Console().print(table)
+    print_history(Console(), "Authentication", headers, rows, 1)
 
 
 def _recall(counts: Counts) -> str:
