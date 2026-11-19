@@ -972,14 +972,12 @@ def test_nothing_is_put_back_when_the_later_result_lacks_only_flagged_entries() 
 
 
 def test_every_entry_of_the_later_result_with_the_same_identity_is_kept_once() -> None:
-    earlier = as_endpoints(listed_endpoint("/a"), listed_endpoint("/b"))
-    later = as_endpoints(
-        listed_endpoint("/b", "one"), listed_endpoint("/b", "two"), listed_endpoint("/a")
-    )
+    earlier = as_endpoints(listed_endpoint("/a"), listed_endpoint("/b"), listed_endpoint("/c"))
+    later = as_endpoints(listed_endpoint("/b", "one"), listed_endpoint("/b", "two"))
 
     result = later.with_passing_entries_of(earlier, set())
 
-    assert paths(result) == [("/a", "s"), ("/b", "one"), ("/b", "two")]
+    assert paths(result) == [("/a", "s"), ("/b", "one"), ("/b", "two"), ("/c", "s")]
 
 
 def test_the_entry_count_of_the_merged_result_counts_what_was_put_back() -> None:

@@ -45,12 +45,6 @@ class AgentTask:
 
 
 @dataclass(frozen=True, slots=True)
-class _Candidate:
-    result: NodeResult
-    issues: list[Issue]
-
-
-@dataclass(frozen=True, slots=True)
 class AgentAnswer:
     result: JsonObject
     issues: list[Issue]
@@ -111,7 +105,7 @@ def _answer(
 ) -> AgentAnswer:
     schema = task.schema
     ask = _asker(chat_model, schema, structured_output)
-    best: _Candidate | None = None
+    best: tuple[NodeResult, list[Issue]] | None = None
     last: NodeResult | None = None
     mismatch = ""
     raw: AIMessage | None = None
@@ -121,10 +115,13 @@ def _answer(
         parsed = answer.get("parsed")
         if isinstance(parsed, schema):
             last = parsed
-            candidate = _Candidate(parsed, check_result(parsed, task.earlier, task.source_lines))
-            best, feedback = _weigh(best, candidate)
-            if not best.issues:
+            candidate, note = _merged(parsed, best)
+            issues = check_result(candidate, task.earlier, task.source_lines)
+            if best is None or len(issues) < len(best[1]):
+                best = candidate, issues
+            if not issues:
                 break
+            feedback = note + _review(issues)
         else:
             mismatch = f"result does not match {schema.schema_id()}: {answer.get('parsing_error')}"
             feedback = f"The {mismatch}\nGive the full corrected result."
@@ -132,7 +129,7 @@ def _answer(
             _send_back(transcript, raw, feedback)
     if best is None or raw is None:
         raise AgentError(mismatch)
-    result, issues = best.result, best.issues
+    result, issues = best
     question = result.second_look_question(task.earlier, read_files)
     if question is not None:
         if result is not last:
@@ -228,29 +225,26 @@ def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
     return answer
 
 
-def _weigh(kept: _Candidate | None, later: _Candidate) -> tuple[_Candidate, str]:
-    """The answer to keep after `later`, and what to send back about it."""
-    if kept is None or _replaces(kept, later):
-        return later, _review(later.issues)
-    if len(later.issues) < len(kept.issues):
-        return kept, _shrunk(kept, later)
-    return kept, _review(later.issues)
-
-
-def _replaces(kept: _Candidate, later: _Candidate) -> bool:
-    """A later answer replaces the kept one when it has fewer issues and has not lost more
-    entries than the kept one had issues."""
-    lost = kept.result.entry_count() - later.result.entry_count()
-    return len(later.issues) < len(kept.issues) and lost <= len(kept.issues)
-
-
-def _shrunk(kept: _Candidate, later: _Candidate) -> str:
-    return (
-        f"Your last answer has {later.result.entry_count()} of the "
-        f"{kept.result.entry_count()} entries your earlier answer had. "
-        "muninn kept the earlier answer. Give the full result again, with every entry.\n"
-        + _review(kept.issues)
+def _merged(
+    answer: NodeResult, kept: tuple[NodeResult, list[Issue]] | None
+) -> tuple[NodeResult, str]:
+    """The answer with the passing entries of the kept result that it leaves out, and a note to the
+    model about them that is empty when nothing was put back."""
+    if kept is None:
+        return answer, ""
+    result, issues = kept
+    flagged = {entry for issue in issues if (entry := issue.entry()) is not None}
+    merged = answer.with_passing_entries_of(result, flagged)
+    if merged is answer:
+        return answer, ""
+    count = merged.entry_count() - answer.entry_count()
+    entries, them = ("entry", "it") if count == 1 else ("entries", "them")
+    note = (
+        f"Your last answer left out {count} {entries} of your earlier answer that had passed "
+        f"muninn's checks. muninn put {them} back in the order of your earlier answer, and the "
+        "positions below count in the merged result.\n"
     )
+    return merged, note
 
 
 def _review(issues: Sequence[Issue]) -> str:

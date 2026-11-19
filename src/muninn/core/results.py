@@ -1,16 +1,19 @@
+import json
 import posixpath
 import re
 from abc import abstractmethod
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, Self, get_args
+from typing import Any, ClassVar, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic_core import to_jsonable_python
 
 from muninn.core.models import JsonObject
 
 _PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
 _SLASHES = re.compile(r"/{2,}")
+_ENTRY_AT = re.compile(r"(\w+)\[(\d+)\]")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.-]*)\}")
 
 type InSource = Callable[["Evidence"], bool]
@@ -41,6 +44,11 @@ class Issue:
     def to_json(self) -> JsonObject:
         return {"where": self.where, "message": self.message}
 
+    def entry(self) -> tuple[str, int] | None:
+        """The list field and index of the entry `where` starts with, or None if it names none."""
+        found = _ENTRY_AT.match(self.where)
+        return None if found is None else (found[1], int(found[2]))
+
 
 class NodeResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -67,6 +75,42 @@ class NodeResult(BaseModel):
     def entry_count(self) -> int:
         """The entries the result holds: the total length of its list fields."""
         return sum(len(value) for value in vars(self).values() if isinstance(value, list))
+
+    def entry_identity(self, entry: Any) -> Hashable:
+        """What makes two entries of a list field the same entry. By default, all of the entry."""
+        return json.dumps(to_jsonable_python(entry), sort_keys=True)
+
+    def with_passing_entries_of(self, earlier: Self, flagged: Collection[tuple[str, int]]) -> Self:
+        """This result with the entries of `earlier` that it leaves out and that passed the checks.
+
+        `flagged` holds the `(field, index)` of the entries of `earlier` an issue points at. In each
+        list field the entries come in the order of `earlier`: where this result has entries of the
+        same identity, they stand in place of the earlier one, and the entries it has beyond those
+        come last. Returns this result itself when nothing is put back.
+        """
+        merged: dict[str, list[Any]] = {}
+        put_back = 0
+        for field, mine in vars(self).items():
+            if not isinstance(mine, list):
+                continue
+            theirs = getattr(earlier, field)
+            later: dict[Hashable, list[Any]] = {}
+            for entry in mine:
+                later.setdefault(self.entry_identity(entry), []).append(entry)
+            kept: list[Any] = []
+            placed: set[Hashable] = set()
+            for index, entry in enumerate(theirs):
+                identity = earlier.entry_identity(entry)
+                if identity in later:
+                    if identity not in placed:
+                        placed.add(identity)
+                        kept += later[identity]
+                elif (field, index) not in flagged:
+                    kept.append(entry)
+                    put_back += 1
+            kept += [entry for entry in mine if self.entry_identity(entry) not in placed]
+            merged[field] = kept
+        return self.model_copy(update=merged) if put_back else self
 
     def for_later_nodes(self) -> JsonObject:
         """What a node that runs after this one sees of the result."""
@@ -182,6 +226,9 @@ class Endpoints(NodeResult):
 
     endpoints: list[ListedEndpoint]
 
+    def entry_identity(self, entry: ListedEndpoint) -> Hashable:
+        return endpoint_key(entry.method, entry.path)
+
 
 def listed_name(endpoint: ListedEndpoint) -> str:
     return f"{endpoint.method.strip()} {endpoint.path.strip()}"
@@ -227,6 +274,9 @@ class EndpointAuth(NodeResult):
 
     endpoints: list[AuthenticatedEndpoint]
 
+    def entry_identity(self, entry: AuthenticatedEndpoint) -> Hashable:
+        return endpoint_key(entry.method, entry.path)
+
 
 class EndpointRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -255,6 +305,9 @@ class Findings(NodeResult):
     merges_passes: ClassVar[bool] = True
 
     findings: list[Finding]
+
+    def entry_identity(self, entry: Finding) -> Hashable:
+        return normalized_file(entry.location.file), entry.location.line, entry.cwe
 
     def second_look_question(
         self, earlier: Mapping[str, JsonObject], read_files: Collection[str]
@@ -642,6 +695,9 @@ class FindingReports(NodeResult):
     version: ClassVar[int] = 1
 
     reports: list[FindingReport]
+
+    def entry_identity(self, entry: FindingReport) -> Hashable:
+        return entry.finding
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
