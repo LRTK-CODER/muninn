@@ -1,7 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from hashlib import sha256
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.runnables import RunnableConfig, RunnableLambda
@@ -17,7 +16,7 @@ from muninn.core.errors import (
     RunNotResumableError,
     UsageLimitError,
 )
-from muninn.core.flow import AgentNode, Flow, ModelSpec, repeat_problem
+from muninn.core.flow import AgentNode, Flow, ModelSpec, flow_digest, flow_text, repeat_problem
 from muninn.core.models import (
     JsonObject,
     NodeRun,
@@ -97,12 +96,12 @@ class Engine:
 
     def start(self, project: Project, flow: Flow, note: str | None = None) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
-        text = flow.model_dump_json(indent=2)
+        text = flow_text(flow)
         run = Run(
             id=new_run_id(_now()),
             project=project.name,
             flow_name=flow.name,
-            flow_sha256=sha256(text.encode()).hexdigest(),
+            flow_sha256=flow_digest(flow),
             source_snapshot=project.source_snapshot,
             note=note,
             status=RunStatus.RUNNING,
@@ -125,12 +124,12 @@ class Engine:
         steps = self._steps(source.project, flow, resolve_from=index)
         with self.store.read_run(source):
             earlier = self._reusable(source, flow, index)
-        text = flow.model_dump_json(indent=2)
+        text = flow_text(flow)
         run = Run(
             id=new_run_id(_now()),
             project=source.project,
             flow_name=flow.name,
-            flow_sha256=sha256(text.encode()).hexdigest(),
+            flow_sha256=flow_digest(flow),
             source_snapshot=source.source_snapshot,
             note=note or f"rerun of {source.id} from {from_node}",
             status=RunStatus.RUNNING,

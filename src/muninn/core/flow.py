@@ -1,4 +1,5 @@
 import re
+from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -80,6 +81,50 @@ class Flow(BaseModel):
 
     def model_for(self, node: AgentNode) -> ModelSpec:
         return ModelSpec.parse(node.model or self.model)
+
+
+def flow_text(flow: Flow) -> str:
+    return flow.model_dump_json(indent=2)
+
+
+def flow_digest(flow: Flow) -> str:
+    return sha256(flow_text(flow).encode()).hexdigest()
+
+
+def flow_differences(old: Flow, new: Flow) -> list[str]:
+    differences = _field_differences("flow", old, new, skip={"nodes"})
+    before = {node.id: node for node in old.nodes}
+    after = {node.id: node for node in new.nodes}
+    differences += [f"node {node_id} removed" for node_id in before if node_id not in after]
+    for node_id, node in after.items():
+        if node_id in before:
+            differences += _field_differences(node_id, before[node_id], node, skip={"id"})
+        else:
+            differences.append(f"node {node_id} added")
+    kept_before = [node_id for node_id in before if node_id in after]
+    kept_after = [node_id for node_id in after if node_id in before]
+    if kept_before != kept_after:
+        differences.append(f"node order {', '.join(kept_before)} -> {', '.join(kept_after)}")
+    return differences
+
+
+def _field_differences(scope: str, old: BaseModel, new: BaseModel, skip: set[str]) -> list[str]:
+    differences: list[str] = []
+    for field in type(old).model_fields:
+        before, after = getattr(old, field), getattr(new, field)
+        if field in skip or before == after:
+            continue
+        if field == "prompt":
+            differences.append(f"{scope}: prompt changed")
+        else:
+            differences.append(f"{scope}: {field} {_shown(before)} -> {_shown(after)}")
+    return differences
+
+
+def _shown(value: object) -> str:
+    if isinstance(value, list):
+        return ", ".join(map(str, value)) or "none"
+    return "default" if value is None else str(value)
 
 
 def bundled_flow_names() -> list[str]:

@@ -15,6 +15,7 @@ from muninn.adapters.paths import muninn_home
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost
+from muninn.cli.flow_changes import echo_flow_changes
 from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
     FlowLoadError,
@@ -100,6 +101,7 @@ def rerun(
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
+    echo_flow_changes(store, [source], loaded)
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.rerun(source.id, loaded, from_node, label)

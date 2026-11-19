@@ -68,6 +68,8 @@ from muninn.cli.bench_scan import (  # noqa: E402
     ScanResult,
     ScanSetup,
     base_runs,
+    other_version_label,
+    pending_sources,
     print_scans,
     scan_project,
     succeeded_runs,
@@ -83,6 +85,7 @@ from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     seconds_text,
 )
 from muninn.cli.common import cost_text, fail, local_time, model_provider, total_cost  # noqa: E402
+from muninn.cli.flow_changes import echo_flow_changes  # noqa: E402
 from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
 from muninn.cli.run import INTERRUPTED_EXIT_CODE  # noqa: E402
 from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotFoundError  # noqa: E402
@@ -354,6 +357,8 @@ def scan(  # noqa: PLR0913
         label=label,
     )
     target = runs or 1
+    if label is not None and (clash := other_version_label(setup, [case.id for case in chosen])):
+        fail(clash)
     try:
         scans = _scan_passes(
             chosen, target, lambda case, number: _scan_case(setup, case, answer_set, number)
@@ -403,8 +408,13 @@ def rerun(  # noqa: PLR0913
         base=label,
         rerun_from=from_node,
     )
+    if clash := other_version_label(setup, [case.id for case in chosen]):
+        fail(clash)
     skipped, runnable = _rerunnable(setup, chosen)
     wanted = {case.id: len(base_runs(setup, case.id)) for case in runnable}
+    sources = [run for case in runnable for run in pending_sources(setup, case.id)]
+    if sources:
+        echo_flow_changes(setup.store, sources, loaded)
 
     def rerun_case(case: AnyCase, number: int) -> list[CaseScan]:
         if number > wanted[case.id]:
