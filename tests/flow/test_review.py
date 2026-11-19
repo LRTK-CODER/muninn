@@ -63,6 +63,23 @@ def endpoint_auth(lines_past_the_end: int) -> dict[str, Any]:
     }
 
 
+def many_endpoints(count: int, bad: int = 0) -> dict[str, Any]:
+    """An AUTH answer of `count` entries, the first `bad` of which cite a line past the end."""
+    return {
+        "endpoints": [
+            {
+                "method": "GET",
+                "path": f"/users/v{number}",
+                "access": "authenticated",
+                "reason": "token_required guards the route",
+                "found_by": "agent",
+                "evidence": [{"file": "api_views/users.py", "line": 90 if number < bad else 1}],
+            }
+            for number in range(count)
+        ]
+    }
+
+
 def script_auth(env: Env, *answers: dict[str, Any]) -> list[list[BaseMessage]]:
     """Answer AUTH with the given results in turn, repeating the last one.
 
@@ -173,6 +190,60 @@ def test_the_answer_with_the_fewest_issues_is_kept(env: Env) -> None:
         **endpoint_auth(1),
     }
     assert len(env.store.read_node_issues(run_id, "auth")) == 1
+
+
+def test_a_one_entry_answer_does_not_replace_a_full_answer_with_one_issue(env: Env) -> None:
+    seen = script_auth(env, many_endpoints(4, bad=1), many_endpoints(1))
+
+    run_id = run(env)
+
+    assert env.store.read_node_result(run_id, "auth") == {
+        "schema": "endpoint-auth/1",
+        **many_endpoints(4, bad=1),
+    }
+    [issue] = env.store.read_node_issues(run_id, "auth")
+    assert issue["where"] == "endpoints[0].evidence[0]"
+    assert len(seen) == 3
+
+
+def test_a_full_answer_after_a_rejected_one_entry_answer_is_kept(env: Env) -> None:
+    seen = script_auth(env, many_endpoints(4, bad=1), many_endpoints(1), many_endpoints(4))
+
+    run_id = run(env)
+
+    assert env.store.read_node_result(run_id, "auth") == {
+        "schema": "endpoint-auth/1",
+        **many_endpoints(4),
+    }
+    assert env.store.read_node_issues(run_id, "auth") == []
+    assert len(seen) == 3
+
+
+def test_an_answer_that_drops_only_the_bad_entry_replaces_the_kept_one(env: Env) -> None:
+    seen = script_auth(env, many_endpoints(4, bad=1), many_endpoints(3))
+
+    run_id = run(env)
+
+    assert len(seen) == 2
+    assert env.store.read_node_result(run_id, "auth") == {
+        "schema": "endpoint-auth/1",
+        **many_endpoints(3),
+    }
+    assert env.store.read_node_issues(run_id, "auth") == []
+
+
+def test_the_message_after_a_rejected_shrink_names_both_counts_and_the_kept_issue(
+    env: Env,
+) -> None:
+    seen = script_auth(env, many_endpoints(4, bad=1), many_endpoints(1), many_endpoints(4))
+
+    run(env)
+
+    message = seen[2][-1].text
+    assert "Your last answer has 1 of the 4 entries your earlier answer had." in message
+    assert "muninn kept the earlier answer" in message
+    assert "Give the full result again, with every entry." in message
+    assert "endpoints[0].evidence[0]: line 90 is past the end" in message
 
 
 def test_an_answer_that_breaks_the_schema_goes_back_for_review(env: Env) -> None:

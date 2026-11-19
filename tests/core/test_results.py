@@ -21,6 +21,7 @@ from muninn.core.results import (
     FindingReports,
     Findings,
     InSource,
+    Report,
     earlier_listed,
     endpoint_key,
     normalized_file,
@@ -101,6 +102,11 @@ def test_an_endpoint_without_a_body_has_a_null_request_body() -> None:
 def test_bad_endpoints_are_rejected(field: str, value: Any) -> None:
     with pytest.raises(ValidationError):
         Endpoints.from_json(endpoints(**{field: value}))
+
+
+def test_a_result_counts_the_entries_of_all_its_lists() -> None:
+    assert Endpoints.model_validate({"endpoints": [ENDPOINT, ENDPOINT]}).entry_count() == 2
+    assert Report(text="done").entry_count() == 0
 
 
 def test_the_version_one_result_is_stale_not_a_crash() -> None:
