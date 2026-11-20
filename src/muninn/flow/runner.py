@@ -20,6 +20,8 @@ from muninn.core.flow import (
     AgentNode,
     Flow,
     ModelSpec,
+    Node,
+    ToolNode,
     flow_digest,
     flow_text,
     repeat_problem,
@@ -256,7 +258,13 @@ class Engine:
         return finished
 
     def _steps(self, project: str, flow: Flow, resolve_from: int) -> list[Step]:
-        for index, node in enumerate(flow.nodes):
+        for tool_node in (node for node in flow.nodes if isinstance(node, ToolNode)):
+            raise FlowLoadError(
+                f"node {tool_node.id}: this version of muninn cannot run tool nodes yet, "
+                f"so flow {flow.name!r} cannot run"
+            )
+        agents = flow.agent_nodes
+        for index, node in enumerate(agents):
             problem = repeat_problem(index, node, self._schema(node))
             if problem:
                 raise FlowLoadError(problem)
@@ -272,7 +280,7 @@ class Engine:
                 tools=build_tools(sandbox, node.tools),
                 source_lines=sandbox.line_count,
             )
-            for position, node in enumerate(flow.nodes)
+            for position, node in enumerate(agents)
         ]
 
     def _resolve(self, node: AgentNode, model: ModelSpec) -> Resolved:
@@ -284,11 +292,13 @@ class Engine:
             )
         return Resolved(self.provider.chat_model(model), price)
 
-    def _schema(self, node: AgentNode) -> type[NodeResult]:
+    def _schema(self, node: Node) -> type[NodeResult]:
         try:
-            return self.schemas[node.output]
+            return self.schemas[node.result_name]
         except KeyError:
-            raise FlowLoadError(f"node {node.id}: unknown result schema {node.output!r}") from None
+            raise FlowLoadError(
+                f"node {node.id}: unknown result schema {node.result_name!r}"
+            ) from None
 
     def _first_stale(self, steps: Sequence[Step], results: Mapping[str, JsonObject]) -> int | None:
         for index, step in enumerate(steps):

@@ -589,7 +589,7 @@ def test_a_scan_with_repeat_runs_and_stores_that_many_passes(
     assert result.exit_code == 0, result.output
     assert model.calls.count("VULNERABILITIES") == 6
     [run] = store.list_runs()
-    assert Flow.model_validate_json(store.read_flow(run.id)).nodes[0].repeat == 3
+    assert Flow.model_validate_json(store.read_flow(run.id)).agent_nodes[0].repeat == 3
 
 
 def test_a_scan_with_a_repeat_the_flow_cannot_use_fails_before_any_run(

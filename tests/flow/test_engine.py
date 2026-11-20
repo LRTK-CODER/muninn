@@ -405,7 +405,7 @@ def test_a_node_id_longer_than_the_storage_limit_is_rejected_at_load(env: Env) -
         env.flow_path.read_text().replace("id: list", f"id: {long_id}"), encoding="utf-8"
     )
 
-    with pytest.raises(FlowLoadError, match=r"nodes\.0\.id"):
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.agent\.id"):
         load_flow(env.flow_path, SCHEMAS)
 
 

@@ -396,8 +396,8 @@ def test_a_rerun_records_the_flow_that_produced_it_and_lists_the_changes_it_did_
     assert result.exit_code == 0, result.output
     [new] = [run for run in store.list_runs() if run.note == "new"]
     stored = Flow.model_validate_json(store.read_flow(new.id))
-    assert stored.nodes[0].tools == ["list_files", "read_file"]
-    assert stored.nodes[2].prompt == "REPORT2"
+    assert stored.agent_nodes[0].tools == ["list_files", "read_file"]
+    assert stored.agent_nodes[2].prompt == "REPORT2"
     assert new.flow_sha256 != flow_digest(load_flow(flow))
     applied = result.output.index("report: prompt changed")
     refused = result.output.index("Not applied, because the nodes before 'report' keep")

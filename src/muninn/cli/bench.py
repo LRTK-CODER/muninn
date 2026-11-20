@@ -53,7 +53,7 @@ from benchmarks.scoring.vulnerabilities import (  # noqa: E402
     vulnerabilities_dir,
 )
 from benchmarks.scoring.vulnerability_score import score_vulnerabilities  # noqa: E402
-from muninn.adapters.paths import muninn_home  # noqa: E402
+from muninn.adapters.paths import muninn_home, user_tools_dir  # noqa: E402
 from muninn.adapters.run_store import LocalRunStore  # noqa: E402
 from muninn.cli.bench_authorization import (  # noqa: E402
     ScoredAuthorization,
@@ -356,7 +356,7 @@ def scan(  # noqa: PLR0913
         fail("--again and --runs cannot be used together; --runs already says how many runs")
     chosen = _chosen_cases(data_root, answer_set, cases)
     try:
-        loaded = load_flow(resolve_flow(flow), repeat=repeat)
+        loaded = load_flow(resolve_flow(flow), repeat=repeat, tools_dir=user_tools_dir())
     except FlowLoadError as error:
         fail(str(error))
     setup = ScanSetup(
@@ -446,7 +446,7 @@ def rerun(  # noqa: PLR0913
 
 def _flow_with_node(flow: str, node: str, repeat: int | None) -> Flow:
     try:
-        loaded = load_flow(resolve_flow(flow), repeat=repeat)
+        loaded = load_flow(resolve_flow(flow), repeat=repeat, tools_dir=user_tools_dir())
     except FlowLoadError as error:
         fail(str(error))
     ids = [each.id for each in loaded.nodes]

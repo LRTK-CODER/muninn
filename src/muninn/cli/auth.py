@@ -21,7 +21,7 @@ from muninn.adapters.codex import (
     login_codex,
     logout_codex,
 )
-from muninn.adapters.paths import muninn_home
+from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.cli.common import fail, format_usage, model_provider
 from muninn.core.errors import (
     FlowLoadError,
@@ -177,6 +177,8 @@ def _describe(account: CodexAccount) -> str:
 
 def _check_model(value: str | None) -> ModelSpec:
     try:
-        return ModelSpec.parse(value or load_flow(resolve_flow("auth")).model)
+        return ModelSpec.parse(
+            value or load_flow(resolve_flow("auth"), tools_dir=user_tools_dir()).model
+        )
     except (ValueError, FlowLoadError) as error:
         fail(str(error))

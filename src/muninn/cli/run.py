@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from muninn.adapters.checkpoints import open_checkpointer
-from muninn.adapters.paths import muninn_home
+from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import (
@@ -62,13 +62,13 @@ def start(
     except ProjectNotFoundError as error:
         fail(str(error))
     try:
-        loaded = load_flow(resolve_flow(flow), repeat=repeat)
+        loaded = load_flow(resolve_flow(flow), repeat=repeat, tools_dir=user_tools_dir())
     except FlowLoadError as error:
         fail(str(error))
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.start(found, loaded)
-        except ModelUnavailableError as error:
+        except (FlowLoadError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -106,7 +106,9 @@ def rerun(  # noqa: PLR0913
     store = LocalRunStore(muninn_home())
     try:
         source = store.get_run(run_id)
-        loaded = load_flow(resolve_flow(flow or source.flow_name), repeat=repeat)
+        loaded = load_flow(
+            resolve_flow(flow or source.flow_name), repeat=repeat, tools_dir=user_tools_dir()
+        )
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
@@ -114,7 +116,7 @@ def rerun(  # noqa: PLR0913
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.rerun(source.id, loaded, from_node, label)
-        except (RunNotResumableError, ModelUnavailableError) as error:
+        except (FlowLoadError, RunNotResumableError, ModelUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
 

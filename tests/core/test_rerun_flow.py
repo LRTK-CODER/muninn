@@ -45,5 +45,5 @@ def test_a_flow_model_change_pins_the_old_model_on_copied_nodes_without_a_model_
 
     result = rerun_flow(saved, new, 2)
 
-    assert [each.model for each in result.nodes] == ["codex:old", "codex:own", None]
+    assert [each.model for each in result.agent_nodes] == ["codex:old", "codex:own", None]
     assert result.model == "codex:new"

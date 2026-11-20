@@ -10,7 +10,7 @@ from rich.table import Table
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.flow_changes import stored_flow
 from muninn.cli.run import open_engine
-from muninn.core.errors import RunNotFoundError, RunNotResumableError
+from muninn.core.errors import FlowLoadError, RunNotFoundError, RunNotResumableError
 from muninn.core.flow import Flow, flow_digest, rerun_flow
 from muninn.core.models import Project, Run, RunStatus
 from muninn.flow.ports import ModelProvider
@@ -183,7 +183,7 @@ def advance(  # noqa: PLR0913
                     name, _result(run) if after is ScanAction.DONE else SKIPS[after], run.id, action
                 )
             run = _resume(store, provider, run.id)
-    except (RunNotFoundError, RunNotResumableError) as error:
+    except (FlowLoadError, RunNotFoundError, RunNotResumableError) as error:
         typer.echo(f"{name}: {error}", err=True)
         return CaseScan(name, ScanResult.FAILED, previous, action)
     return CaseScan(name, _result(run), run.id, action)
