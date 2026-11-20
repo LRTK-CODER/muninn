@@ -59,6 +59,11 @@ class Entry(_Lenient):
         return self.scoring == "scored"
 
     @property
+    def main_cwe(self) -> int | None:
+        digits = (self.primary_cwe or "").removeprefix("CWE-")
+        return int(digits) if digits.isdigit() else None
+
+    @property
     def places(self) -> list[Place]:
         primary = Place(file=self.file, **self.location.model_dump())
         return [primary, *self.acceptable_locations]
