@@ -616,3 +616,137 @@ def test_a_label_with_a_case_left_unscanned_shows_no_set_total(
     table = section(result.output, "Vulnerabilities over repeated runs, mean (min..max)")
     assert row(table, "all, per pass")[1:5] == ["0", "-", "-", "-"]
     assert "No complete pass: no scored run for beta" in result.output
+
+
+LISTS_TITLE = "Vulnerabilities by list, all runs added"
+
+
+def hardening_cases(tmp_path: Path) -> Path:
+    return write_cases(
+        tmp_path,
+        {"alpha": (None, [entry("a1"), entry("a2", start=60, cwes=("CWE-614",))])},
+    )
+
+
+def test_the_lists_are_scored_apart_under_the_score_that_is_printed_today(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    record_findings_run(
+        store,
+        run_id=FIRST,
+        project="alpha",
+        findings=(
+            finding("app.py", 20),
+            finding("app.py", 60, cwe=614),
+            finding("app.py", 300, cwe=614),
+        ),
+    )
+
+    result = bench(hardening_cases(tmp_path), "run")
+
+    assert result.exit_code == 0, result.output
+    assert row(section(result.output, "Vulnerabilities"), "alpha")[3:11] == [
+        "3",
+        "2",
+        "1 (0/1)",
+        "0",
+        "0",
+        "2/2 (100%)",
+        "2/3 (67%)",
+        "0.95",
+    ]
+    assert result.output.index("Vulnerabilities by app author model") < result.output.index(
+        LISTS_TITLE
+    )
+    table = section(result.output, LISTS_TITLE)
+    assert row(table, "Findings list")[1:] == [
+        "1",
+        "1",
+        "1",
+        "0 (0/0)",
+        "0",
+        "100.0%",
+        "100.0%",
+        "1.000",
+    ]
+    assert row(table, "Hardening list")[1:] == [
+        "1",
+        "2",
+        "1",
+        "1 (0/1)",
+        "0",
+        "100.0%",
+        "50.0%",
+        "0.909",
+    ]
+
+
+def test_a_list_with_nothing_to_score_shows_dashes(store: LocalRunStore, tmp_path: Path) -> None:
+    root = write_cases(tmp_path, {"alpha": (None, [entry("a1")])})
+    record_findings_run(store, run_id=FIRST, project="alpha", findings=(finding("app.py", 20),))
+
+    result = bench(root, "run")
+
+    assert row(section(result.output, LISTS_TITLE), "Hardening list")[1:] == [
+        "1",
+        "0",
+        "0",
+        "0 (0/0)",
+        "0",
+        "-",
+        "-",
+        "-",
+    ]
+
+
+def test_the_lists_of_a_label_add_the_counts_of_all_its_runs(
+    store: LocalRunStore, tmp_path: Path, muninn_home: Path
+) -> None:
+    root = hardening_cases(tmp_path)
+    both = (finding("app.py", 20), finding("app.py", 60, cwe=614))
+    for number, findings in enumerate([both, both[:1]]):
+        record_findings_run(
+            store,
+            run_id=f"20261114-15300{number}-aaa{number}",
+            project="alpha",
+            minute=number,
+            findings=findings,
+            note="v1",
+        )
+
+    result = bench(root, "run", "--label", "v1")
+
+    assert result.exit_code == 0, result.output
+    table = section(result.output, LISTS_TITLE)
+    assert row(table, "Findings list")[1:] == [
+        "2",
+        "2",
+        "2",
+        "0 (0/0)",
+        "0",
+        "100.0%",
+        "100.0%",
+        "1.000",
+    ]
+    assert row(table, "Hardening list")[1:] == [
+        "2",
+        "1",
+        "1",
+        "0 (0/0)",
+        "1",
+        "50.0%",
+        "100.0%",
+        "0.526",
+    ]
+    assert len(ScoreHistory(muninn_home).list_vulnerability_scores()) == 2
+
+
+def test_the_holdout_set_shows_the_lists_as_scores_only(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    record_findings_run(store, run_id=FIRST, findings=MIXED)
+
+    result = bench(use_holdout(tmp_path), "run", "--set", "holdout")
+
+    assert row(section(result.output, LISTS_TITLE), "Findings list")[1:4] == ["1", "4", "1"]
+    assert "shop/routes.js" not in result.output

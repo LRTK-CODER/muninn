@@ -78,6 +78,7 @@ from muninn.cli.bench_scan import (  # noqa: E402
 from muninn.cli.bench_vulnerabilities import (  # noqa: E402
     ScoredVulnerabilities,
     print_vulnerability_history,
+    print_vulnerability_lists,
     print_vulnerability_misses,
     print_vulnerability_repeats,
     print_vulnerability_scores,
@@ -171,6 +172,7 @@ def run_benchmark(
     if vulnerability_scored:
         print_vulnerability_scores(vulnerability_scored)
         print_vulnerability_totals(vulnerability_scored)
+        print_vulnerability_lists(vulnerability_scored)
     if authorization_scored:
         print_authorization_scores(authorization_scored)
     _warn_of_other_sources(scored, authorization_scored)
@@ -225,6 +227,7 @@ def _run_labeled(  # noqa: PLR0913
     print_vulnerability_scores(scored)
     scored_ids = {entry.case.id for entry in scored}
     print_vulnerability_repeats(scored, [case.id for case in cases if case.id not in scored_ids])
+    print_vulnerability_lists(scored)
 
 
 def _score_auth(
