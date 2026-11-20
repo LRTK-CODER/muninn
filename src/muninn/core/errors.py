@@ -45,3 +45,11 @@ class ModelCallError(Exception):
 
 class LoginError(Exception):
     pass
+
+
+class ToolUnavailableError(Exception):
+    pass
+
+
+class ToolFailedError(Exception):
+    pass
