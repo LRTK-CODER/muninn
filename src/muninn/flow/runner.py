@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.runnables import RunnableConfig, RunnableLambda
@@ -39,13 +40,16 @@ from muninn.core.models import (
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price
 from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult
+from muninn.core.tool_execution import ToolExecution, tool_output
 from muninn.flow.agent import AgentAnswer, AgentTask, run_agent
+from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import (
     ChatModel,
     ModelProvider,
     NodeFinished,
     NodeStarted,
     RunObserver,
+    ToolRunner,
     ignore_events,
 )
 from muninn.flow.tools import SourceSandbox, build_tools
@@ -78,7 +82,7 @@ class Resolved:
 
 
 @dataclass(frozen=True, slots=True)
-class Step:
+class AgentStep:
     position: int
     node: AgentNode
     spec: str
@@ -88,11 +92,23 @@ class Step:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolStep:
+    position: int
+    node: ToolNode
+    source: Path
+
+
+type Step = AgentStep | ToolStep
+
+
+@dataclass(frozen=True, slots=True)
 class _Kept:
     row: NodeRun
     result: JsonObject
     issues: list[JsonObject]
     messages: list[JsonObject]
+    execution: JsonObject | None = None
+    stderr: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +118,7 @@ class Engine:
     checkpointer: BaseCheckpointSaver[Any]
     schemas: Mapping[str, type[NodeResult]] = field(default_factory=lambda: RESULT_SCHEMAS)
     observer: RunObserver = ignore_events
+    tool_runner: ToolRunner = field(default_factory=NoToolRunner)
     prices: Mapping[str, Price] = field(kw_only=True)
 
     def start(self, project: Project, flow: Flow, note: str | None = None) -> Run:
@@ -188,12 +205,22 @@ class Engine:
                 raise RunNotResumableError(
                     f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
                 ) from error
+            execution = stderr = None
+            if isinstance(node, ToolNode):
+                execution = self.store.read_node_exec(source.id, node.id)
+                if execution is None:
+                    raise RunNotResumableError(
+                        f"run {source.id} has no saved execution record for tool node {node.id!r}"
+                    )
+                stderr = self.store.read_node_stderr(source.id, node.id)
             kept.append(
                 _Kept(
                     rows[node.id],
                     result,
                     self.store.read_node_issues(source.id, node.id),
                     self.store.read_messages(source.id, node.id),
+                    execution,
+                    stderr,
                 )
             )
         return kept
@@ -206,6 +233,10 @@ class Engine:
             self.store.write_node_issues(run_id, node_id, kept.issues)
         for message in kept.messages:
             self.store.append_message(run_id, node_id, message)
+        if kept.execution is not None:
+            self.store.write_node_exec(run_id, node_id, kept.execution)
+        if kept.stderr is not None:
+            self.store.write_node_stderr(run_id, node_id, kept.stderr)
 
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
@@ -258,30 +289,32 @@ class Engine:
         return finished
 
     def _steps(self, project: str, flow: Flow, resolve_from: int) -> list[Step]:
-        for tool_node in (node for node in flow.nodes if isinstance(node, ToolNode)):
-            raise FlowLoadError(
-                f"node {tool_node.id}: this version of muninn cannot run tool nodes yet, "
-                f"so flow {flow.name!r} cannot run"
-            )
-        agents = flow.agent_nodes
-        for index, node in enumerate(agents):
+        for index, node in enumerate(flow.nodes):
             problem = repeat_problem(index, node, self._schema(node))
             if problem:
                 raise FlowLoadError(problem)
-        sandbox = SourceSandbox(self.store.source_dir(project))
-        return [
-            Step(
-                position=position,
-                node=node,
-                spec=str(flow.model_for(node)),
-                resolved=self._resolve(node, flow.model_for(node))
-                if position >= resolve_from
-                else None,
-                tools=build_tools(sandbox, node.tools),
-                source_lines=sandbox.line_count,
-            )
-            for position, node in enumerate(agents)
-        ]
+        source = self.store.source_dir(project)
+        sandbox = SourceSandbox(source)
+        steps: list[Step] = []
+        for position, node in enumerate(flow.nodes):
+            if isinstance(node, ToolNode):
+                if position >= resolve_from:
+                    self.tool_runner.prepare(node.tool)
+                steps.append(ToolStep(position, node, source))
+            else:
+                steps.append(
+                    AgentStep(
+                        position=position,
+                        node=node,
+                        spec=str(flow.model_for(node)),
+                        resolved=self._resolve(node, flow.model_for(node))
+                        if position >= resolve_from
+                        else None,
+                        tools=build_tools(sandbox, node.tools),
+                        source_lines=sandbox.line_count,
+                    )
+                )
+        return steps
 
     def _resolve(self, node: AgentNode, model: ModelSpec) -> Resolved:
         price = self.prices.get(model.name)
@@ -314,17 +347,7 @@ class Engine:
     def _mark_pending(self, run_id: str, steps: Sequence[Step]) -> None:
         for step in steps:
             self.store.reset_node(run_id, step.node.id)
-            self.store.save_node_run(
-                NodeRun(
-                    run_id=run_id,
-                    node_id=step.node.id,
-                    position=step.position,
-                    kind=step.node.kind,
-                    status=NodeStatus.PENDING,
-                    model=step.spec,
-                    billing=step.resolved.chat.billing if step.resolved else None,
-                )
-            )
+            self.store.save_node_run(_pending(run_id, step))
 
     def _graph(
         self, run_id: str, steps: Sequence[Step]
@@ -340,6 +363,71 @@ class Engine:
 
     def _node_function(
         self, run_id: str, step: Step, total: int
+    ) -> RunnableLambda[FlowState, dict[str, Any]]:
+        match step:
+            case AgentStep():
+                return self._agent_function(run_id, step, total)
+            case ToolStep():
+                return self._tool_function(run_id, step, total)
+
+    def _tool_function(
+        self, run_id: str, step: ToolStep, total: int
+    ) -> RunnableLambda[FlowState, dict[str, Any]]:
+        node = step.node
+
+        def run_node(state: FlowState) -> dict[str, Any]:
+            self.store.reset_node(run_id, node.id)
+            started = _now()
+
+            def record(status: NodeStatus, error: str | None = None) -> None:
+                ended = None if status is NodeStatus.RUNNING else _now()
+                self.store.save_node_run(
+                    NodeRun(
+                        run_id=run_id,
+                        node_id=node.id,
+                        position=step.position,
+                        kind=node.kind,
+                        status=status,
+                        started_at=started,
+                        ended_at=ended,
+                        model=node.tool.name,
+                        error=error,
+                    )
+                )
+                if ended is not None:
+                    self.observer(
+                        NodeFinished(
+                            node_id=node.id,
+                            status=status,
+                            seconds=(ended - started).total_seconds(),
+                            input_tokens=0,
+                            output_tokens=0,
+                            tool_calls=0,
+                            error=error,
+                        )
+                    )
+
+            record(NodeStatus.RUNNING)
+            self.observer(NodeStarted(node.id, step.position, total))
+            try:
+                execution = self.tool_runner.run(node.tool, step.source, run_id, node.id)
+                self.store.write_node_exec(run_id, node.id, _execution_record(execution))
+                self.store.write_node_stderr(run_id, node.id, execution.stderr)
+                result = tool_output(node.tool, execution).to_json()
+                self.store.write_node_result(run_id, node.id, result)
+            except KeyboardInterrupt:
+                record(NodeStatus.FAILED, "interrupted")
+                raise
+            except Exception as error:
+                record(NodeStatus.FAILED, str(error))
+                raise NodeFailedError(node.id, str(error)) from error
+            record(NodeStatus.SUCCEEDED)
+            return {"_results": {node.id: result}, "_issues": {node.id: []}}
+
+        return RunnableLambda(run_node, name=node.id)
+
+    def _agent_function(
+        self, run_id: str, step: AgentStep, total: int
     ) -> RunnableLambda[FlowState, dict[str, Any]]:
         node = step.node
         schema = self._schema(node)
@@ -415,6 +503,40 @@ class Engine:
             return {"_results": {node.id: answer.result}, "_issues": {node.id: issues}}
 
         return RunnableLambda(run_node, name=node.id)
+
+
+def _pending(run_id: str, step: Step) -> NodeRun:
+    match step:
+        case AgentStep():
+            return NodeRun(
+                run_id=run_id,
+                node_id=step.node.id,
+                position=step.position,
+                kind=step.node.kind,
+                status=NodeStatus.PENDING,
+                model=step.spec,
+                billing=step.resolved.chat.billing if step.resolved else None,
+            )
+        case ToolStep():
+            return NodeRun(
+                run_id=run_id,
+                node_id=step.node.id,
+                position=step.position,
+                kind=step.node.kind,
+                status=NodeStatus.PENDING,
+                model=step.node.tool.name,
+            )
+
+
+def _execution_record(execution: ToolExecution) -> JsonObject:
+    return {
+        "argv": execution.argv,
+        "image": execution.image,
+        "image_id": execution.image_id,
+        "exit_code": execution.exit_code,
+        "seconds": execution.seconds,
+        "problem": execution.problem,
+    }
 
 
 def _run_passes(

@@ -1,5 +1,7 @@
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -8,9 +10,11 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, Field, ValidationError
 
-from muninn.core.errors import ModelUnavailableError, UsageLimitError
+from muninn.core.errors import ModelUnavailableError, ToolUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
+from muninn.core.tool_definition import ToolDefinition
+from muninn.core.tool_execution import ToolExecution
 from muninn.core.usage import Usage
 from muninn.flow.ports import ChatModel, StructuredOutput, not_measured
 
@@ -130,3 +134,50 @@ def provider_for(
         ),
         providers=providers,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRun:
+    tool: str
+    source: Path
+    run_id: str
+    node_id: str
+
+
+class FakeToolRunner:
+    """A tool runner that starts no container. It prints `stdout` and exits with `exit_code`."""
+
+    def __init__(
+        self,
+        stdout: str = '{"endpoints": []}',
+        *,
+        exit_code: int | None = 0,
+        stderr: str = "",
+        problem: str | None = None,
+        unavailable: str | None = None,
+    ) -> None:
+        self.stdout = stdout
+        self.exit_code = exit_code
+        self.stderr = stderr
+        self.problem = problem
+        self.unavailable = unavailable
+        self.prepared: list[str] = []
+        self.runs: list[ToolRun] = []
+
+    def prepare(self, tool: ToolDefinition) -> None:
+        if self.unavailable is not None:
+            raise ToolUnavailableError(self.unavailable)
+        self.prepared.append(tool.name)
+
+    def run(self, tool: ToolDefinition, source: Path, run_id: str, node_id: str) -> ToolExecution:
+        self.runs.append(ToolRun(tool.name, source, run_id, node_id))
+        return ToolExecution(
+            argv=["docker", "run", tool.image],
+            image=tool.image,
+            image_id=f"sha256:{'b' * 64}",
+            exit_code=self.exit_code,
+            seconds=0.5,
+            stdout=self.stdout,
+            stderr=self.stderr,
+            problem=self.problem,
+        )

@@ -98,7 +98,12 @@ from muninn.cli.flow_changes import echo_flow_changes  # noqa: E402
 from muninn.cli.history_table import print_history  # noqa: E402
 from muninn.cli.project import ProjectCreateError, create_project  # noqa: E402
 from muninn.cli.run import INTERRUPTED_EXIT_CODE  # noqa: E402
-from muninn.core.errors import FlowLoadError, ModelUnavailableError, RunNotFoundError  # noqa: E402
+from muninn.core.errors import (  # noqa: E402
+    FlowLoadError,
+    ModelUnavailableError,
+    RunNotFoundError,
+    ToolUnavailableError,
+)
 from muninn.core.flow import Flow, load_flow, resolve_flow  # noqa: E402
 from muninn.core.models import Billing  # noqa: E402
 from muninn.core.ports import RunStore  # noqa: E402
@@ -375,7 +380,7 @@ def scan(  # noqa: PLR0913
         scans = _scan_passes(
             chosen, target, lambda case, number: _scan_case(setup, case, answer_set, number)
         )
-    except (LabelClashError, ModelUnavailableError) as error:
+    except (LabelClashError, ModelUnavailableError, ToolUnavailableError) as error:
         fail(str(error))
     done = succeeded_runs(setup, [case.id for case in chosen]) if label is not None else None
     print_scans(scans, done, target)
@@ -438,7 +443,7 @@ def rerun(  # noqa: PLR0913
 
     try:
         scans = _scan_passes(runnable, max(wanted.values(), default=0), rerun_case)
-    except (LabelClashError, ModelUnavailableError) as error:
+    except (LabelClashError, ModelUnavailableError, ToolUnavailableError) as error:
         fail(str(error))
     print_scans([*skipped, *scans], succeeded_runs(setup, list(wanted)), wanted)
     if any(entry.result is ScanResult.INTERRUPTED for entry in scans):

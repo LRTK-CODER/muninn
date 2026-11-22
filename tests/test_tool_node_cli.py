@@ -4,10 +4,15 @@ import pytest
 from typer.testing import CliRunner
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fakes import provider_for
+from fakes import FakeToolRunner, provider_for
+from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
+from muninn.core.flow import load_flow
+from muninn.core.models import Run
 from muninn.core.results import RESULT_SCHEMAS
+from muninn.flow.runner import Engine
+from sample_prices import sample_prices
 
 runner = CliRunner()
 
@@ -29,7 +34,7 @@ def flow_with_tool_node(tmp_path: Path) -> Path:
     return flow
 
 
-def test_a_tool_in_the_muninn_home_is_found_and_the_run_is_refused_before_a_model_is_called(
+def test_a_run_with_a_tool_node_is_refused_without_a_container_runner_before_a_model_is_called(
     muninn_home: Path, tmp_path: Path
 ) -> None:
     store = LocalRunStore(muninn_home)
@@ -45,9 +50,10 @@ def test_a_tool_in_the_muninn_home_is_found_and_the_run_is_refused_before_a_mode
     )
 
     assert result.exit_code == 1
-    assert "node noir: this version of muninn cannot run tool nodes yet" in " ".join(
+    assert "tool noir cannot run: this build of muninn has no container runner yet" in " ".join(
         result.output.split()
     )
+    assert "Traceback" not in result.output
     assert model.calls == []
     assert store.list_runs() == []
 
@@ -63,3 +69,49 @@ def test_a_flow_naming_a_tool_nobody_defined_is_a_load_error(
 
     assert result.exit_code == 1
     assert "nodes.0.tool: unknown tool 'noir'" in " ".join(result.output.split())
+
+
+def run_with_tool_node(muninn_home: Path, tmp_path: Path, tool_runner: FakeToolRunner) -> Run:
+    store = LocalRunStore(muninn_home)
+    project = create_project(store, tmp_path)
+    (muninn_home / "tools").mkdir(parents=True)
+    (muninn_home / "tools" / "noir.yaml").write_text(DEFINITION, encoding="utf-8")
+    flow = load_flow(flow_with_tool_node(tmp_path), SCHEMAS, tools_dir=muninn_home / "tools")
+    with open_checkpointer(muninn_home) as saver:
+        engine = Engine(
+            store,
+            provider_for(demo_model()),
+            saver,
+            SCHEMAS,
+            tool_runner=tool_runner,
+            prices=sample_prices(),
+        )
+        return engine.start(project, flow)
+
+
+def test_rerun_from_a_tool_node_without_a_container_runner_is_an_error_and_starts_no_run(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = run_with_tool_node(muninn_home, tmp_path, FakeToolRunner('{"endpoints": []}'))
+    store = LocalRunStore(muninn_home)
+    model = demo_model()
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "rerun",
+            started.id,
+            "--from",
+            "noir",
+            "--flow",
+            str(tmp_path / "flow" / "flow.yaml"),
+        ],
+        obj={"model_provider": provider_for(model)},
+    )
+
+    assert result.exit_code == 1
+    assert "no container runner yet" in " ".join(result.output.split())
+    assert "Traceback" not in result.output
+    assert model.calls == []
+    assert store.list_runs() == [started]

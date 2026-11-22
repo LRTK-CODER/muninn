@@ -30,12 +30,14 @@ from muninn.core.errors import (
     ProjectNotFoundError,
     RunNotFoundError,
     RunNotResumableError,
+    ToolUnavailableError,
 )
 from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
 from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
+from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
@@ -68,7 +70,7 @@ def start(
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.start(found, loaded)
-        except (FlowLoadError, ModelUnavailableError) as error:
+        except (FlowLoadError, ModelUnavailableError, ToolUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -79,7 +81,12 @@ def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RU
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.resume(run_id)
-        except (RunNotFoundError, RunNotResumableError, ModelUnavailableError) as error:
+        except (
+            RunNotFoundError,
+            RunNotResumableError,
+            ModelUnavailableError,
+            ToolUnavailableError,
+        ) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -116,7 +123,12 @@ def rerun(  # noqa: PLR0913
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.rerun(source.id, loaded, from_node, label)
-        except (FlowLoadError, RunNotResumableError, ModelUnavailableError) as error:
+        except (
+            FlowLoadError,
+            RunNotResumableError,
+            ModelUnavailableError,
+            ToolUnavailableError,
+        ) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -212,7 +224,9 @@ def show_node(
 def open_engine(store: LocalRunStore, provider: ModelProvider) -> Iterator[Engine]:
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
-        yield Engine(store, provider, saver, observer=progress, prices=prices)
+        yield Engine(
+            store, provider, saver, observer=progress, tool_runner=NoToolRunner(), prices=prices
+        )
 
 
 def _prices() -> dict[str, Price]:
