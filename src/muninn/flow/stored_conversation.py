@@ -6,11 +6,11 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from muninn.core.models import JsonObject
 
-SAME_AS_STORED = "muninn saved your last answer, as it is, as the result of this node."
+SAME_AS_STORED = "muninn saved your last structured answer, as it is, as the result of this node."
 DIFFERS_FROM_LAST = (
-    "muninn saved a result that differs from your last answer. muninn keeps the answer with the "
-    "fewest check issues, puts back entries that a later answer left out, and merges the answer "
-    "to a second look. The saved result of this node is:"
+    "muninn saved a result that differs from your last structured answer. muninn keeps the answer "
+    "with the fewest check issues, puts back entries that a later answer left out, and merges the "
+    "answer to a second look. The saved result of this node is:"
 )
 SEE_FIRST_OUTPUT = "muninn answers every open tool call at once. Its note is in the first output."
 
