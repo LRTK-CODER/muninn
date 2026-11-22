@@ -265,12 +265,12 @@ class LocalRunStore:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / "stderr.log"
         temporary = path.with_suffix(".log.tmp")
-        temporary.write_text(text, encoding="utf-8")
+        temporary.write_text(text, encoding="utf-8", newline="")
         temporary.replace(path)
 
     def read_node_stderr(self, run_id: str, node_id: str) -> str | None:
         path = self._node_path(run_id, node_id) / "stderr.log"
-        return path.read_text(encoding="utf-8") if path.exists() else None
+        return path.read_text(encoding="utf-8", newline="") if path.exists() else None
 
     def _write_node_json(self, run_id: str, node_id: str, name: str, data: object) -> None:
         directory = self._node_path(run_id, node_id)

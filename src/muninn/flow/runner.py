@@ -206,13 +206,14 @@ class Engine:
                     f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
                 ) from error
             execution = stderr = None
-            if isinstance(node, ToolNode):
+            if isinstance(saved.nodes[position], ToolNode):
                 execution = self.store.read_node_exec(source.id, node.id)
-                if execution is None:
-                    raise RunNotResumableError(
-                        f"run {source.id} has no saved execution record for tool node {node.id!r}"
-                    )
                 stderr = self.store.read_node_stderr(source.id, node.id)
+                if execution is None or stderr is None:
+                    missing = "execution record" if execution is None else "stderr log"
+                    raise RunNotResumableError(
+                        f"run {source.id} has no saved {missing} for tool node {node.id!r}"
+                    )
             kept.append(
                 _Kept(
                     rows[node.id],
