@@ -166,11 +166,12 @@ def _refuse_while_held(store: LocalRunStore, removal: ProjectRemoval) -> None:
 def _confirm_removal(name: str, removal: ProjectRemoval, *, yes: bool) -> None:
     if removal.registered:
         typer.echo(f"This deletes project {name} for good.")
-        typer.echo(f"Runs: {len(removal.runs)}")
-        typer.echo(f"Score records: {removal.score_records}")
     else:
-        typer.echo(f"Project {name} has no record, only a leftover folder.")
-    typer.echo(f"Folder: {visible(str(removal.directory))}")
+        typer.echo(f"Project {name} has no record, only leftovers. This deletes them for good.")
+    typer.echo(f"Runs: {len(removal.runs)}")
+    typer.echo(f"Score records: {removal.score_records}")
+    folder = "none" if removal.directory is None else visible(str(removal.directory))
+    typer.echo(f"Folder: {folder}")
     if yes:
         return
     if not stdin_is_terminal():

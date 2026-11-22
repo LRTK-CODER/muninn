@@ -76,13 +76,14 @@ WHERE m.type = 'table' AND lower(f."table") = 'runs' AND lower(coalesce(f."to", 
 
 @dataclass(frozen=True, slots=True)
 class ProjectRemoval:
-    """What deleting a project removes. `project` is None for a folder that has no project row."""
+    """What deleting a project removes. `project` is None when only leftovers have the name, and
+    `directory` is None when no folder is stored under exactly this name."""
 
     name: str
     project: Project | None
     runs: tuple[Run, ...]
     score_records: int
-    directory: Path
+    directory: Path | None
 
     @property
     def registered(self) -> bool:
@@ -169,10 +170,11 @@ class LocalRunStore:
                 for table, column in _run_references(conn)
                 if table != "node_runs"
             )
-        if found is None and name not in _entries(directory.parent):
+        folder = directory if name in _entries(directory.parent) else None
+        if found is None and folder is None and not runs:
             raise ProjectNotFoundError(f"project {name!r} does not exist")
         project = None if found is None else _project(found)
-        return ProjectRemoval(name, project, runs, score_records, directory)
+        return ProjectRemoval(name, project, runs, score_records, folder)
 
     def delete_project_rows(self, removal: ProjectRemoval) -> None:
         try:
@@ -190,7 +192,8 @@ class LocalRunStore:
             ) from error
 
     def delete_project_directory(self, removal: ProjectRemoval) -> None:
-        _remove_tree(removal.directory)
+        if removal.directory is not None:
+            _remove_tree(removal.directory)
 
     def save_run(self, run: Run) -> None:
         with self._connect() as conn:

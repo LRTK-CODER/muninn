@@ -277,7 +277,7 @@ def test_the_name_of_a_folder_without_a_project_row_is_deleted_after_the_same_qu
     output = delete("ghost", answer="ghost")
 
     assert output.startswith("0\n")
-    assert "only a leftover folder" in output
+    assert "only leftovers" in output
     assert "Deleted project ghost" in output
     assert not (muninn_home / "projects" / "ghost").exists()
     assert project_names(muninn_home) == ["demo"]
@@ -379,7 +379,7 @@ def test_a_delete_that_stopped_after_the_rows_is_finished_by_running_it_again(
     again = runner.invoke(app, ["project", "delete", "demo", "--yes"])
 
     assert again.exit_code == 0, again.output
-    assert "only a leftover folder" in again.output
+    assert "only leftovers" in again.output
     assert not (two.home / "projects" / "demo").exists()
     assert project_names(two.home) == ["other"]
 
