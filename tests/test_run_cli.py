@@ -641,6 +641,19 @@ def test_node_show_prints_the_result_and_the_conversation(
     assert "has no node 'nope'; nodes: list, auth, report" in missing.output
 
 
+def test_node_show_writes_out_the_control_characters_of_a_conversation(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+    store.append_message(run_id, "list", {"role": "tool", "content": "line one\n\x9b2Jhidden\ttab"})
+
+    shown = runner.invoke(app, ["node", "show", run_id, "list"])
+
+    assert shown.exit_code == 0, shown.output
+    assert "\x9b" not in shown.output
+    assert "[tool] line one\n\\x9b2Jhidden\ttab" in shown.output
+
+
 def test_node_show_of_a_failed_node_shows_the_error(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
