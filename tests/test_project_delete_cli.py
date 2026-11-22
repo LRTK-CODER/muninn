@@ -1,5 +1,6 @@
 import contextlib
 import os
+import shutil
 import sqlite3
 import stat
 from contextlib import closing
@@ -482,3 +483,36 @@ def test_a_file_the_user_locked_in_the_source_is_deleted_with_the_snapshot(
 
     assert output.startswith("0\n"), output
     assert not (muninn_home / "projects" / "demo").exists()
+
+
+def test_a_project_whose_folder_is_gone_does_not_take_the_folder_of_a_case_alias(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("x = 1\n")
+    assert runner.invoke(app, ["project", "create", "FOO", "--source", str(source)]).exit_code == 0
+    shutil.rmtree(muninn_home / "projects" / "FOO")
+    assert runner.invoke(app, ["project", "create", "foo", "--source", str(source)]).exit_code == 0
+    before = files_of(muninn_home, "foo")
+
+    output = delete("FOO", "--yes")
+
+    assert output.startswith("0\n"), output
+    assert project_names(muninn_home) == ["foo"]
+    assert files_of(muninn_home, "foo") == before
+    assert before
+
+
+def test_runs_left_without_a_project_row_are_shown_before_they_are_deleted(
+    two: Two, terminal: None
+) -> None:
+    with closing(sqlite3.connect(two.home / "muninn.db")) as conn, conn:
+        conn.execute("DELETE FROM projects WHERE name = 'demo'")
+
+    output = delete("demo", answer="demo")
+
+    assert output.startswith("0\n"), output
+    assert "Runs: 2" in output
+    assert "Score records: 6" in output
+    assert records(two.home, two.demo.run_ids)["runs"] == 0
