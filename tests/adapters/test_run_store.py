@@ -271,6 +271,35 @@ def test_reset_node_drops_its_result_conversation_and_issues_only(
     assert started.read_node_issues(RUN_ID, "b") == [{"where": "y", "message": "m"}]
 
 
+def test_a_tool_node_folder_keeps_its_result_execution_and_stderr(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    execution = {"argv": ["noir"], "exit_code": 0}
+
+    assert started.read_node_exec(RUN_ID, "noir") is None
+    assert started.read_node_stderr(RUN_ID, "noir") is None
+    started.write_node_result(RUN_ID, "noir", {"schema": "tool-output/1"})
+    started.write_node_exec(RUN_ID, "noir", execution)
+    started.write_node_stderr(RUN_ID, "noir", "warning\n")
+
+    folder = muninn_home / "projects" / "demo" / "runs" / RUN_ID / "nodes" / "noir"
+    assert sorted(p.name for p in folder.iterdir()) == ["exec.json", "result.json", "stderr.log"]
+    assert started.read_node_exec(RUN_ID, "noir") == execution
+    assert started.read_node_stderr(RUN_ID, "noir") == "warning\n"
+
+
+def test_reset_node_drops_the_execution_and_stderr_of_a_tool_node(started: LocalRunStore) -> None:
+    started.write_node_exec(RUN_ID, "noir", {"exit_code": 0})
+    started.write_node_stderr(RUN_ID, "noir", "")
+    started.write_node_exec(RUN_ID, "other", {"exit_code": 0})
+
+    started.reset_node(RUN_ID, "noir")
+
+    assert started.read_node_exec(RUN_ID, "noir") is None
+    assert started.read_node_stderr(RUN_ID, "noir") is None
+    assert started.read_node_exec(RUN_ID, "other") == {"exit_code": 0}
+
+
 def test_source_dir_is_inside_the_project_folder(store: LocalRunStore, muninn_home: Path) -> None:
     assert store.source_dir("demo") == muninn_home / "projects" / "demo" / "source"
 
