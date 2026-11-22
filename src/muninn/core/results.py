@@ -709,9 +709,27 @@ class FindingReports(NodeResult):
         return entry.finding
 
 
+class ToolOutput(NodeResult):
+    """What a tool printed, as the one JSON value it printed, and the name of the tool."""
+
+    name: ClassVar[str] = "tool-output"
+    version: ClassVar[int] = 1
+
+    tool: str
+    output: Any
+
+
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
     schema.name: schema
-    for schema in (Endpoints, EndpointAuth, EndpointControls, Findings, Report, FindingReports)
+    for schema in (
+        Endpoints,
+        EndpointAuth,
+        EndpointControls,
+        Findings,
+        Report,
+        FindingReports,
+        ToolOutput,
+    )
 }
 
 

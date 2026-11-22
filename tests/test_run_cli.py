@@ -280,7 +280,8 @@ def passes(model: ScriptedChatModel) -> int:
 
 def stored_repeats(store: LocalRunStore, result: Result) -> list[int]:
     return [
-        node.repeat for node in Flow.model_validate_json(store.read_flow(run_id_in(result))).nodes
+        node.repeat
+        for node in Flow.model_validate_json(store.read_flow(run_id_in(result))).agent_nodes
     ]
 
 
@@ -399,7 +400,7 @@ def test_rerun_keeps_the_earlier_nodes_of_the_run_and_resumes_with_them(
     assert resumed.exit_code == 0, resumed.output
     assert set(model.calls) == {"REPORT2"}
     kept = Flow.model_validate_json(store.read_flow(new))
-    assert kept.nodes[0].tools == ["list_files", "read_file"]
+    assert kept.agent_nodes[0].tools == ["list_files", "read_file"]
 
 
 def test_rerun_with_the_same_flow_says_nothing_about_differences(

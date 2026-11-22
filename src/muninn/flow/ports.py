@@ -1,12 +1,15 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
 
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing, NodeStatus
+from muninn.core.tool_definition import ToolDefinition
+from muninn.core.tool_execution import ToolExecution
 from muninn.core.usage import Usage
 
 
@@ -38,6 +41,20 @@ class ChatModel:
 class ModelProvider(Protocol):
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         """Return the chat model for spec, or raise ModelUnavailableError."""
+        ...
+
+
+class ToolRunner(Protocol):
+    def prepare(self, tool: ToolDefinition) -> None:
+        """Check that the tool can run, or raise ToolUnavailableError saying why not.
+
+        This runs before any node of a run starts, so a missing engine or image fails the run
+        before any model is called.
+        """
+        ...
+
+    def run(self, tool: ToolDefinition, source: Path, run_id: str, node_id: str) -> ToolExecution:
+        """Run the tool once on the project source and return what it did."""
         ...
 
 

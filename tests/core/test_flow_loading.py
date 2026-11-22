@@ -53,10 +53,10 @@ def test_a_valid_flow_loads_with_its_prompts_inlined(flow_file: Path) -> None:
 
     assert flow.name == "demo"
     assert [node.id for node in flow.nodes] == ["endpoints", "report"]
-    assert flow.nodes[0].prompt == "Find endpoints.\n"
-    assert flow.nodes[0].tools == ["list_files", "read_file", "grep"]
-    assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-5.6-sol"
-    assert str(flow.model_for(flow.nodes[1])) == "anthropic:claude-sonnet"
+    assert flow.agent_nodes[0].prompt == "Find endpoints.\n"
+    assert flow.agent_nodes[0].tools == ["list_files", "read_file", "grep"]
+    assert str(flow.model_for(flow.agent_nodes[0])) == "codex:gpt-5.6-sol"
+    assert str(flow.model_for(flow.agent_nodes[1])) == "anthropic:claude-sonnet"
 
 
 @pytest.mark.parametrize(
@@ -68,7 +68,7 @@ def test_a_valid_flow_loads_with_its_prompts_inlined(flow_file: Path) -> None:
             "    kind: agent\n    pront: x\n    prompt: prompts/endpoints.md\n    tools",
             "nodes.0.pront",
         ),
-        ("kind: agent", "kind: tool", "nodes.0.kind"),
+        ("kind: agent", "kind: tool", "nodes.0.tool"),
         ("id: report", "id: endpoints", "duplicate node id 'endpoints'"),
         ("id: report", "id: Report", "nodes.1.id"),
         ("codex:gpt-5.6-sol", "gpt-5.6-sol", "provider:model"),
@@ -105,7 +105,7 @@ def test_the_default_registry_knows_the_benchmark_schema(flow_file: Path) -> Non
 
     flow = load_flow(flow_file)
 
-    assert [node.output for node in flow.nodes] == ["endpoint-auth", "endpoint-auth"]
+    assert [node.output for node in flow.agent_nodes] == ["endpoint-auth", "endpoint-auth"]
 
 
 def test_a_flow_needs_at_least_one_node(tmp_path: Path) -> None:
@@ -120,14 +120,14 @@ def test_the_bundled_auth_flow_loads_with_the_default_registry() -> None:
     flow = load_flow(resolve_flow("auth"))
 
     assert flow.name == "auth"
-    assert [(node.id, node.output) for node in flow.nodes] == [
+    assert [(node.id, node.output) for node in flow.agent_nodes] == [
         ("endpoints", "endpoints"),
         ("auth", "endpoint-auth"),
         ("report", "report"),
     ]
-    assert str(flow.model_for(flow.nodes[0])) == "codex:gpt-6-luna"
-    assert RESULT_SCHEMAS[flow.nodes[0].output].schema_id() == "endpoints/2"
-    assert all(node.prompt.strip() for node in flow.nodes)
+    assert str(flow.model_for(flow.agent_nodes[0])) == "codex:gpt-6-luna"
+    assert RESULT_SCHEMAS[flow.agent_nodes[0].output].schema_id() == "endpoints/2"
+    assert all(node.prompt.strip() for node in flow.agent_nodes)
 
 
 def test_the_bundled_scan_flow_reports_each_finding_and_shares_the_auth_prompts() -> None:
@@ -135,17 +135,17 @@ def test_the_bundled_scan_flow_reports_each_finding_and_shares_the_auth_prompts(
     auth = load_flow(resolve_flow("auth"))
 
     assert scan.name == "scan"
-    assert [(node.id, node.output) for node in scan.nodes] == [
+    assert [(node.id, node.output) for node in scan.agent_nodes] == [
         ("endpoints", "endpoints"),
         ("auth", "endpoint-auth"),
         ("vulnerabilities", "findings"),
         ("report", "finding-reports"),
     ]
-    assert scan.nodes[3].tools == ["list_files", "read_file", "grep"]
-    assert all(str(scan.model_for(node)) == "codex:gpt-6-luna" for node in scan.nodes)
-    assert scan.nodes[0].prompt == auth.nodes[0].prompt
-    assert scan.nodes[1].prompt == auth.nodes[1].prompt
-    assert all(node.prompt.strip() for node in scan.nodes)
+    assert scan.agent_nodes[3].tools == ["list_files", "read_file", "grep"]
+    assert all(str(scan.model_for(node)) == "codex:gpt-6-luna" for node in scan.agent_nodes)
+    assert scan.agent_nodes[0].prompt == auth.agent_nodes[0].prompt
+    assert scan.agent_nodes[1].prompt == auth.agent_nodes[1].prompt
+    assert all(node.prompt.strip() for node in scan.agent_nodes)
 
 
 def test_the_bundled_detect_flow_has_the_detection_nodes_of_the_scan_flow() -> None:
@@ -153,7 +153,7 @@ def test_the_bundled_detect_flow_has_the_detection_nodes_of_the_scan_flow() -> N
     scan = load_flow(resolve_flow("scan"))
 
     assert detect.name == "detect"
-    assert [(node.id, node.output) for node in detect.nodes] == [
+    assert [(node.id, node.output) for node in detect.agent_nodes] == [
         ("endpoints", "endpoints"),
         ("auth", "endpoint-auth"),
         ("vulnerabilities", "findings"),
@@ -166,7 +166,7 @@ def test_every_node_of_every_bundled_flow_runs_one_pass() -> None:
     repeats = {
         (name, node.id): node.repeat
         for name in bundled_flow_names()
-        for node in load_flow(resolve_flow(name)).nodes
+        for node in load_flow(resolve_flow(name)).agent_nodes
     }
 
     assert {key for key, repeat in repeats.items() if repeat != 1} == set()
@@ -176,7 +176,7 @@ def test_repeat_gives_the_detect_and_scan_flows_more_passes_of_the_vulnerabiliti
     for name in ("detect", "scan"):
         flow = load_flow(resolve_flow(name), repeat=2)
 
-        assert {node.id: node.repeat for node in flow.nodes if node.repeat != 1} == {
+        assert {node.id: node.repeat for node in flow.agent_nodes if node.repeat != 1} == {
             "vulnerabilities": 2
         }
 
@@ -206,7 +206,7 @@ def test_the_bundled_detect_controls_flow_adds_the_controls_node_to_the_detect_f
     detect = load_flow(resolve_flow("detect"))
 
     assert controls.name == "detect-controls"
-    assert [(node.id, node.output) for node in controls.nodes] == [
+    assert [(node.id, node.output) for node in controls.agent_nodes] == [
         ("endpoints", "endpoints"),
         ("auth", "endpoint-auth"),
         ("controls", "endpoint-controls"),
@@ -214,7 +214,7 @@ def test_the_bundled_detect_controls_flow_adds_the_controls_node_to_the_detect_f
     ]
     assert controls.nodes[:2] == detect.nodes[:2]
     assert controls.model == detect.model
-    assert all(node.prompt.strip() for node in controls.nodes)
+    assert all(node.prompt.strip() for node in controls.agent_nodes)
 
 
 def test_the_bundled_authorize_flow_stops_at_the_controls_node() -> None:
@@ -222,14 +222,14 @@ def test_the_bundled_authorize_flow_stops_at_the_controls_node() -> None:
     controls = load_flow(resolve_flow("detect-controls"))
 
     assert authorize.name == "authorize"
-    assert [(node.id, node.output) for node in authorize.nodes] == [
+    assert [(node.id, node.output) for node in authorize.agent_nodes] == [
         ("endpoints", "endpoints"),
         ("auth", "endpoint-auth"),
         ("controls", "endpoint-controls"),
     ]
     assert authorize.nodes == controls.nodes[:3]
     assert authorize.model == controls.model
-    assert all(node.prompt.strip() for node in authorize.nodes)
+    assert all(node.prompt.strip() for node in authorize.agent_nodes)
 
 
 @pytest.mark.parametrize("repeat", [0, 6, -1, "twice"])
@@ -247,7 +247,7 @@ def test_a_findings_node_can_repeat(flow_file: Path) -> None:
 
     flow = load_flow(flow_file, SCHEMAS)
 
-    assert [node.repeat for node in flow.nodes] == [2, 1]
+    assert [node.repeat for node in flow.agent_nodes] == [2, 1]
 
 
 def test_a_node_whose_output_cannot_merge_passes_cannot_repeat(flow_file: Path) -> None:
@@ -273,7 +273,7 @@ def test_a_repeat_above_one_is_stored_with_the_flow(flow_file: Path) -> None:
 
     flow = load_flow(flow_file, SCHEMAS)
 
-    assert Flow.model_validate_json(flow.model_dump_json()).nodes[0].repeat == 3
+    assert Flow.model_validate_json(flow.model_dump_json()).agent_nodes[0].repeat == 3
 
 
 @pytest.mark.parametrize("repeat", ["true", "on", '"2"'])
@@ -291,7 +291,7 @@ def test_with_repeat_changes_only_the_nodes_whose_results_can_merge(flow_file: P
 
     flow = load_flow(flow_file, SCHEMAS, repeat=4)
 
-    assert [node.repeat for node in flow.nodes] == [4, 1]
+    assert [node.repeat for node in flow.agent_nodes] == [4, 1]
 
 
 @pytest.mark.parametrize("repeat", [True, 2.5, 0, 6])
@@ -309,4 +309,4 @@ def test_without_a_repeat_option_the_loaded_flow_is_the_flow_file() -> None:
         path = resolve_flow(name)
         assert load_flow(path, repeat=None) == load_flow(path)
     detect = load_flow(resolve_flow("detect"))
-    assert [node.repeat for node in detect.nodes if node.id == "vulnerabilities"] == [1]
+    assert [node.repeat for node in detect.agent_nodes if node.id == "vulnerabilities"] == [1]

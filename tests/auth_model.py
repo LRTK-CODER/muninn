@@ -15,7 +15,7 @@ MARKER = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+):(?P<text>.*)$")
 
 
 def node_by_prompt(flow_file: Path = BUNDLED_FLOWS / "auth" / "flow.yaml") -> dict[str, str]:
-    return {node.prompt: node.id for node in load_flow(flow_file).nodes}
+    return {node.prompt: node.id for node in load_flow(flow_file).agent_nodes}
 
 
 def _outputs(messages: Sequence[BaseMessage]) -> list[str]:
