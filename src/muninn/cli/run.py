@@ -48,10 +48,16 @@ run_app = typer.Typer(name="run", help="Start, resume, and inspect runs.", no_ar
 node_app = typer.Typer(name="node", help="Inspect the nodes of a run.", no_args_is_help=True)
 
 INTERRUPTED_EXIT_CODE = 130
+FAIL_ON_EXIT_CODE = 3
 
 
 class ExportFormat(StrEnum):
     SARIF = "sarif"
+
+
+class FailOn(StrEnum):
+    FINDINGS = "findings"
+    ALL = "all"
 
 
 @run_app.command("start")
@@ -181,6 +187,13 @@ def export(
     output: Annotated[
         Path | None, typer.Option(help="File to write. Defaults to standard output.")
     ] = None,
+    fail_on: Annotated[
+        FailOn | None,
+        typer.Option(
+            help="After writing the log, exit with code 3 if this list has an entry: "
+            "findings (the Findings list) or all (Findings and Hardening)."
+        ),
+    ] = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -197,6 +210,17 @@ def export(
         typer.echo(text)
     else:
         output.write_text(text + "\n", encoding="utf-8")
+    findings = sum(not entry.is_hardening for entry in found.findings)
+    hardening = len(found.findings) - findings
+    if fail_on is not None and (findings or (fail_on is FailOn.ALL and hardening)):
+        finding_noun = "finding" if findings == 1 else "findings"
+        hardening_noun = "hardening entry" if hardening == 1 else "hardening entries"
+        typer.echo(
+            f"{findings} {finding_noun} and {hardening} {hardening_noun}: "
+            f"failing because of --fail-on {fail_on}",
+            err=True,
+        )
+        raise typer.Exit(FAIL_ON_EXIT_CODE)
 
 
 @node_app.command("show")
