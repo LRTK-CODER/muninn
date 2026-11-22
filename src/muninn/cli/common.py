@@ -6,7 +6,8 @@ import typer
 
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.providers import default_providers
-from muninn.core.models import Billing
+from muninn.adapters.run_store import LocalRunStore
+from muninn.core.models import Billing, NodeRun, Run, RunStatus
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ModelProvider
 
@@ -76,3 +77,13 @@ def cost_text(cost: float | None, billings: Iterable[Billing | None]) -> str:
 def total_cost(costs: Iterable[float | None]) -> float | None:
     values = list(costs)
     return None if any(value is None for value in values) else sum(v for v in values if v)
+
+
+def run_status_text(store: LocalRunStore, run: Run) -> str:
+    stale = run.status is RunStatus.RUNNING and not store.is_run_held(run)
+    return f"{run.status} (stale)" if stale else str(run.status)
+
+
+def run_cost_text(nodes: Iterable[NodeRun]) -> str:
+    found = list(nodes)
+    return cost_text(total_cost(n.cost_usd for n in found), (n.billing for n in found))

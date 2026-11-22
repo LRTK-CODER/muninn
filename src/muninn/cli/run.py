@@ -22,7 +22,8 @@ from muninn.cli.common import (
     fail,
     local_time,
     model_provider,
-    total_cost,
+    run_cost_text,
+    run_status_text,
 )
 from muninn.cli.flow_changes import echo_flow_changes
 from muninn.cli.progress import RunProgress
@@ -150,7 +151,7 @@ def list_runs(
             run.id,
             run.project,
             run.flow_name,
-            _status(store, run),
+            run_status_text(store, run),
             local_time(run.started_at),
         )
     Console().print(table)
@@ -264,14 +265,9 @@ def _finish(store: LocalRunStore, run: Run) -> None:
         raise typer.Exit(INTERRUPTED_EXIT_CODE)
 
 
-def _status(store: LocalRunStore, run: Run) -> str:
-    stale = run.status is RunStatus.RUNNING and not store.is_run_held(run)
-    return f"{run.status} (stale)" if stale else str(run.status)
-
-
 def _print_run(store: LocalRunStore, run: Run) -> None:
     nodes = store.list_node_runs(run.id)
-    typer.echo(f"Run {run.id}: {_status(store, run)}")
+    typer.echo(f"Run {run.id}: {run_status_text(store, run)}")
     typer.echo(f"Project {run.project}, flow {run.flow_name}, started {local_time(run.started_at)}")
     if run.stop_reason:
         typer.echo(f"Stopped because: {run.stop_reason}")
@@ -290,7 +286,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(
         f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
         f"{sum(n.output_tokens for n in nodes)}. "
-        f"Cost: {cost_text(total_cost(n.cost_usd for n in nodes), (n.billing for n in nodes))}."
+        f"Cost: {run_cost_text(nodes)}."
     )
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
