@@ -2,6 +2,7 @@ import json
 import signal
 import stat
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -53,7 +54,12 @@ case "$1" in
     esac
     ;;
   kill)
+    if [ -f "$here/kill_hangs" ]; then exec sleep 30; fi
+    if [ -f "$here/kill_fails" ]; then echo "cannot kill" >&2; exit 1; fi
     kill "$(cat "$here/pid")"
+    ;;
+  ps)
+    if [ -f "$here/kill_fails" ]; then echo deadbeef; fi
     ;;
 esac
 """
@@ -341,3 +347,32 @@ def test_an_interrupt_kills_the_container_and_is_raised_again(
     timer.join()
 
     assert any(call[0] == "kill" and call[1].startswith("muninn-") for call in fake_docker.calls())
+
+
+def test_a_container_that_cannot_be_killed_is_reported_by_name(
+    fake_docker: FakeDocker, source: Path
+) -> None:
+    fake_docker.set_mode("sleep")
+    fake_docker.touch("kill_fails")
+
+    runner = DockerToolRunner(time_limit_seconds=0.3, cleanup_seconds=1.0)
+    execution = runner.run(make_tool(), source, "run-1", "n")
+
+    name = execution.argv[execution.argv.index("--name") + 1]
+    assert execution.exit_code is None
+    assert execution.problem is not None
+    assert f"docker rm --force {name}" in execution.problem
+
+
+def test_cleanup_gives_up_when_docker_does_not_answer(
+    fake_docker: FakeDocker, source: Path
+) -> None:
+    fake_docker.set_mode("sleep")
+    fake_docker.touch("kill_hangs")
+
+    started = time.monotonic()
+    runner = DockerToolRunner(time_limit_seconds=0.3, cleanup_seconds=1.0)
+    execution = runner.run(make_tool(), source, "run-1", "n")
+
+    assert time.monotonic() - started < 15
+    assert execution.exit_code is None

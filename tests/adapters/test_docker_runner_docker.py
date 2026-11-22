@@ -33,6 +33,21 @@ def containers_labelled(run_id: str) -> list[str]:
     return listed.stdout.split()
 
 
+def image_id() -> str:
+    shown = subprocess.run(  # noqa: S603
+        ["docker", "image", "inspect", "--format", "{{.Id}}", NOIR_IMAGE],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return shown.stdout.strip()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def noir_image() -> None:
+    DockerToolRunner().prepare(make_tool("noir"))
+
+
 @pytest.fixture
 def run_id() -> str:
     return f"test-{secrets.token_hex(6)}"
@@ -50,14 +65,11 @@ def test_noir_returns_the_endpoints_of_the_example_app(run_id: str) -> None:
         "--no-color",
         "--no-spinner",
     )
-    runner = DockerToolRunner()
-    runner.prepare(noir)
-
-    execution = runner.run(noir, EXAMPLE_APP, run_id, "noir")
+    execution = DockerToolRunner().run(noir, EXAMPLE_APP, run_id, "noir")
 
     assert execution.exit_code == 0
     assert execution.problem is None
-    assert execution.image_id == NOIR_IMAGE.split("@")[1]
+    assert execution.image_id == image_id()
     output = tool_output(noir, execution).output
     assert isinstance(output, dict)
     found = {(endpoint["method"], endpoint["url"]) for endpoint in output["endpoints"]}

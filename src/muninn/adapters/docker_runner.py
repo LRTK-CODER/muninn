@@ -21,7 +21,8 @@ CHILD_ENVIRONMENT_NAMES = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOC
 
 _CHECK_SECONDS = 30.0
 _PULL_SECONDS = 900.0
-_KILL_ATTEMPTS = 50
+CLEANUP_SECONDS = 30.0
+_KILL_SECONDS = 10.0
 _POLL_SECONDS = 0.05
 _READ_CHUNK_BYTES = 64 * 1024
 # `--mount` reads its value as CSV, so these characters would start another field.
@@ -114,11 +115,13 @@ class DockerToolRunner:
         self,
         on_pull: Callable[[str], None] = _ignore_pull,
         time_limit_seconds: float = TIME_LIMIT_SECONDS,
+        cleanup_seconds: float = CLEANUP_SECONDS,
         stdout_cap_bytes: int = STDOUT_CAP_BYTES,
         stderr_cap_bytes: int = STDERR_CAP_BYTES,
     ) -> None:
         self._on_pull = on_pull
         self._time_limit_seconds = time_limit_seconds
+        self._cleanup_seconds = cleanup_seconds
         self._stdout_cap_bytes = stdout_cap_bytes
         self._stderr_cap_bytes = stderr_cap_bytes
 
@@ -205,7 +208,12 @@ class DockerToolRunner:
                 break
             problem = self._stop_reason(started, stdout, stderr)
             if problem is not None:
-                self._stop(process, name)
+                if not self._stop(process, name):
+                    problem = _join(
+                        problem,
+                        f"container {name} may still be running; "
+                        f"remove it with: docker rm --force {name}",
+                    )
                 stdout.join()
                 stderr.join()
                 return problem, True
@@ -227,18 +235,25 @@ class DockerToolRunner:
             return f"stderr is over the cap of {self._stderr_cap_bytes} bytes"
         return None
 
-    def _stop(self, process: subprocess.Popen[bytes], name: str) -> None:
+    def _stop(self, process: subprocess.Popen[bytes], name: str) -> bool:
+        """Kill the container within the cleanup time. Returns whether it is known to be gone."""
+        deadline = time.monotonic() + self._cleanup_seconds
         # The container may not exist yet when the stop starts, so kill again until `docker run`,
         # which stays attached to the container, exits.
-        for _ in range(_KILL_ATTEMPTS):
-            self._docker(["kill", name], _CHECK_SECONDS)
+        while (left := deadline - time.monotonic()) > 0:
+            self._docker(["kill", name], min(_KILL_SECONDS, left))
             try:
                 process.wait(timeout=_POLL_SECONDS * 4)
             except subprocess.TimeoutExpired:
                 continue
-            return
-        process.kill()
-        process.wait()
+            break
+        else:
+            process.kill()
+            process.wait()
+        listed = self._docker(
+            ["ps", "--all", "--quiet", "--filter", f"name=^{name}$"], _KILL_SECONDS
+        )
+        return listed is not None and listed.returncode == 0 and not listed.stdout.strip()
 
     def _image_id(self, image: str) -> str | None:
         result = self._docker(["image", "inspect", "--format", "{{.Id}}", image], _CHECK_SECONDS)
