@@ -283,3 +283,26 @@ def test_every_open_call_gets_an_output() -> None:
     assert "saved" in notice[0].text
     assert notice[0].text != notice[1].text
     assert open_calls([*two_open, *notice]) == []
+
+
+def test_after_a_chat_reply_the_line_points_at_the_structured_answer_and_not_the_reply() -> None:
+    saved: JsonObject = {"schema": "endpoints/2", "endpoints": []}
+    messages: list[BaseMessage] = [
+        SystemMessage("PROMPT"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"id": "final", "name": "Endpoints", "args": {"endpoints": []}, "type": "tool_call"}
+            ],
+        ),
+        ToolMessage(content="saved", tool_call_id="final"),
+        HumanMessage("why is the list empty?"),
+        AIMessage("Because the service serves no HTTP endpoint."),
+    ]
+
+    [notice] = saved_result_notice(messages, saved, ["read_file"])
+
+    assert isinstance(notice, HumanMessage)
+    assert "last structured answer" in notice.text
+    assert "your last answer" not in notice.text
+    assert json.dumps({"endpoints": []}) not in notice.text
