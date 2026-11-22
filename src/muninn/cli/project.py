@@ -148,6 +148,15 @@ def stdin_is_terminal() -> bool:
     return sys.stdin.isatty()
 
 
+def _plan_removal(store: LocalRunStore, name: str) -> ProjectRemoval | None:
+    try:
+        return store.plan_project_removal(name)
+    except InvalidIdentifierError as error:
+        fail(str(error))
+    except ProjectNotFoundError:
+        return None
+
+
 def _refuse_while_held(store: LocalRunStore, removal: ProjectRemoval) -> None:
     for run in removal.runs:
         if store.is_run_held(run):
@@ -181,12 +190,13 @@ def delete(
     """Delete a project, its runs, score records and files for good."""
     home = muninn_home()
     store = LocalRunStore(home)
-    try:
-        removal = store.plan_project_removal(name)
-    except (InvalidIdentifierError, ProjectNotFoundError) as error:
-        fail(str(error))
+    removal = _plan_removal(store, name)
+    if removal is None:
+        fail(f"project {name!r} does not exist")
     _refuse_while_held(store, removal)
     _confirm_removal(name, removal, yes=yes)
+    if _plan_removal(store, name) != removal:
+        fail(f"project {name} changed while the delete waited; nothing was deleted. Run it again")
     _refuse_while_held(store, removal)
     try:
         if removal.runs:

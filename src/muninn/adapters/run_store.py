@@ -3,7 +3,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,19 +70,23 @@ LOCK_FILE = "run.lock"
 RUN_REFERENCES = """
 SELECT m.name AS "table", f."from" AS "column"
 FROM sqlite_master m, pragma_foreign_key_list(m.name) f
-WHERE m.type = 'table' AND lower(f."table") = 'runs' AND coalesce(f."to", 'id') = 'id'
+WHERE m.type = 'table' AND lower(f."table") = 'runs' AND lower(coalesce(f."to", 'id')) = 'id'
 """
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectRemoval:
-    """What deleting a project removes. `registered` is False for a leftover folder only."""
+    """What deleting a project removes. `project` is None for a folder that has no project row."""
 
     name: str
-    registered: bool
+    project: Project | None
     runs: tuple[Run, ...]
     score_records: int
     directory: Path
+
+    @property
+    def registered(self) -> bool:
+        return self.project is not None
 
     @property
     def run_ids(self) -> tuple[str, ...]:
@@ -149,7 +153,7 @@ class LocalRunStore:
     def plan_project_removal(self, name: str) -> ProjectRemoval:
         directory = self.project_dir(name)
         with self._connect() as conn:
-            registered = conn.execute("SELECT 1 FROM projects WHERE name = ?", (name,)).fetchone()
+            found = conn.execute("SELECT * FROM projects WHERE name = ?", (name,)).fetchone()
             runs = tuple(
                 _run(row)
                 for row in conn.execute(
@@ -165,9 +169,10 @@ class LocalRunStore:
                 for table, column in _run_references(conn)
                 if table != "node_runs"
             )
-        if registered is None and not directory.exists() and not directory.is_symlink():
+        if found is None and name not in _entries(directory.parent):
             raise ProjectNotFoundError(f"project {name!r} does not exist")
-        return ProjectRemoval(name, registered is not None, runs, score_records, directory)
+        project = None if found is None else _project(found)
+        return ProjectRemoval(name, project, runs, score_records, directory)
 
     def delete_project_rows(self, removal: ProjectRemoval) -> None:
         try:
@@ -396,7 +401,16 @@ def _run_references(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     return [(row["table"], row["column"]) for row in conn.execute(RUN_REFERENCES)]
 
 
+def _entries(directory: Path) -> list[str]:
+    """The names in a directory as they are stored, which a case-insensitive lookup would hide."""
+    try:
+        return [entry.name for entry in directory.iterdir()]
+    except FileNotFoundError:
+        return []
+
+
 def _remove_tree(path: Path) -> None:
+    _clear_flags(path)
     if path.is_symlink() or not path.is_dir():
         path.unlink(missing_ok=True)
         return
@@ -404,6 +418,13 @@ def _remove_tree(path: Path) -> None:
     for child in path.iterdir():
         _remove_tree(child)
     path.rmdir()
+
+
+def _clear_flags(path: Path) -> None:
+    # BSD file flags such as "locked" in Finder are copied with the snapshot and block removal.
+    if hasattr(os, "chflags"):
+        with suppress(OSError):
+            os.chflags(path, 0, follow_symlinks=False)
 
 
 def _project(row: sqlite3.Row) -> Project:
