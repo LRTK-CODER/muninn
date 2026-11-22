@@ -1,3 +1,4 @@
+import json
 import re
 from hashlib import sha256
 from pathlib import Path
@@ -184,8 +185,13 @@ def _field_differences(scope: str, old: BaseModel, new: BaseModel, skip: set[str
 
 def _shown(value: object) -> str:
     if isinstance(value, list):
-        return ", ".join(map(str, value)) or "none"
+        return ", ".join(_item(str(item)) for item in value) or "none"
     return str(value)
+
+
+def _item(text: str) -> str:
+    plain = text and "," not in text and '"' not in text and not any(map(str.isspace, text))
+    return text if plain else json.dumps(text)
 
 
 def bundled_flow_names() -> list[str]:

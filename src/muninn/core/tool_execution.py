@@ -1,4 +1,5 @@
 import json
+import math
 from dataclasses import dataclass
 
 from muninn.core.errors import ToolFailedError
@@ -28,6 +29,13 @@ def _not_json(constant: str) -> object:
     raise ValueError(f"{constant} is not a JSON value")
 
 
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is too large for a number")
+    return value
+
+
 def tool_output(tool: ToolDefinition, execution: ToolExecution) -> ToolOutput:
     """The result a tool run gives later nodes, or ToolFailedError with the reason it has none."""
     if execution.problem is not None:
@@ -35,9 +43,20 @@ def tool_output(tool: ToolDefinition, execution: ToolExecution) -> ToolOutput:
     if execution.exit_code != 0:
         raise ToolFailedError(f"tool {tool.name} exited with code {execution.exit_code}")
     try:
-        value = json.loads(execution.stdout, parse_constant=_not_json)
+        value = json.loads(execution.stdout, parse_constant=_not_json, parse_float=_finite)
+    except RecursionError as error:
+        raise ToolFailedError(_cannot_store(tool, "it is nested too deeply")) from error
     except ValueError as error:
         raise ToolFailedError(
             f"tool {tool.name} did not print exactly one JSON value on stdout: {error}"
         ) from error
-    return ToolOutput(tool=tool.name, output=value)
+    result = ToolOutput(tool=tool.name, output=value)
+    try:
+        result.to_json()
+    except (ValueError, RecursionError) as error:
+        raise ToolFailedError(_cannot_store(tool, str(error))) from error
+    return result
+
+
+def _cannot_store(tool: ToolDefinition, reason: str) -> str:
+    return f"tool {tool.name} printed JSON that muninn cannot store: {reason}"

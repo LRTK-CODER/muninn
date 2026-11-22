@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from muninn.core.checks import check_result
 from muninn.core.errors import FlowLoadError, ToolFailedError
@@ -94,15 +95,15 @@ def test_changing_the_image_of_a_definition_changes_the_flow_hash(
 @pytest.mark.parametrize(
     ("definition", "field"),
     [
-        ("name: noir\nimage: n@sha256:{A}\nrun: [noir]\ncolour: red\n", "colour"),
+        ("name: noir\nimage: n:1@sha256:{A}\nrun: [noir]\ncolour: red\n", "colour"),
         ("name: noir\nrun: [noir]\n", "image"),
         ("name: noir\nimage: noir:1\nrun: [noir]\n", "image"),
-        ("name: noir\nimage: n@sha256:{A63}\nrun: [noir]\n", "image"),
-        ("name: noir\nimage: n@sha256:{A}\nrun: []\n", "run"),
-        ("name: noir\nimage: n@sha256:{A}\nrun: [noir, '']\n", "run"),
-        ("name: noir\nimage: n@sha256:{A}\nrun: [noir]\nnetwork: maybe\n", "network"),
-        ("name: noir\nimage: n@sha256:{A}\nrun: [noir]\noutput: files\n", "output"),
-        ("name: noir\nimage: n@sha256:{A}\n", "run"),
+        ("name: noir\nimage: n:1@sha256:{A63}\nrun: [noir]\n", "image"),
+        ("name: noir\nimage: n:1@sha256:{A}\nrun: []\n", "run"),
+        ("name: noir\nimage: n:1@sha256:{A}\nrun: [noir, '']\n", "run"),
+        ("name: noir\nimage: n:1@sha256:{A}\nrun: [noir]\nnetwork: maybe\n", "network"),
+        ("name: noir\nimage: n:1@sha256:{A}\nrun: [noir]\noutput: files\n", "output"),
+        ("name: noir\nimage: n:1@sha256:{A}\n", "run"),
     ],
 )
 def test_a_bad_definition_is_a_load_error_that_names_the_field(
@@ -286,6 +287,9 @@ def test_any_one_json_value_is_a_tool_output(stdout: str) -> None:
         ({"stdout": "not json"}, "exactly one JSON value"),
         ({"stdout": "{} {}"}, "exactly one JSON value"),
         ({"stdout": "NaN"}, "exactly one JSON value"),
+        ({"stdout": "1e400"}, "exactly one JSON value"),
+        ({"stdout": "[" * 300 + "]" * 300}, "cannot store"),
+        ({"stdout": "[" * 200000 + "]" * 200000}, "cannot store"),
     ],
 )
 def test_a_run_that_cannot_be_used_fails_with_the_reason(
@@ -301,3 +305,60 @@ def test_tool_output_is_a_registered_schema_that_cannot_merge_passes_and_has_no_
     assert RESULT_SCHEMAS["tool-output"] is ToolOutput
     assert ToolOutput.merges_passes is False
     assert check_result(result, {}, lambda _path: None) == []
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        f"noir@sha256:{HEX_A}",
+        f"not a docker ref:1@sha256:{HEX_A}",
+        f"-v=/:/host:1@sha256:{HEX_A}",
+        f"--privileged:1@sha256:{HEX_A}",
+        f"Noir:1@sha256:{HEX_A}",
+        f"noir:1@sha256:{HEX_A[:63]}",
+    ],
+)
+def test_an_image_that_is_not_a_repository_a_tag_and_a_digest_is_rejected(image: str) -> None:
+    with pytest.raises(ValidationError, match="image"):
+        ToolDefinition.model_validate({"name": "noir", "image": image, "run": ["noir"]})
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        f"noir:1@sha256:{HEX_A}",
+        f"ghcr.io/owasp-noir/noir:1.5.0@sha256:{HEX_A}",
+        f"semgrep/semgrep:1.185.0@sha256:{HEX_A}",
+        f"localhost:5000/team/tool_x:v1.2-rc@sha256:{HEX_A}",
+    ],
+)
+def test_an_image_with_a_repository_a_tag_and_a_digest_is_accepted(image: str) -> None:
+    definition = ToolDefinition.model_validate({"name": "noir", "image": image, "run": ["noir"]})
+
+    assert definition.image == image
+
+
+def test_flow_differences_keep_the_boundaries_of_the_command_arguments(
+    flow_file: Path, user_tools: Path
+) -> None:
+    one = DEFINITION.replace('run: [noir, scan, --base-path, "{source}", --format, json]', "{RUN}")
+    assert "{RUN}" in one
+    (user_tools / "noir.yaml").write_text(
+        one.replace("{RUN}", 'run: [noir, --names, "a, b"]'), encoding="utf-8"
+    )
+    old = load_flow(flow_file, tools_dir=user_tools)
+    (user_tools / "noir.yaml").write_text(
+        one.replace("{RUN}", "run: [noir, --names, a, b]"), encoding="utf-8"
+    )
+    new = load_flow(flow_file, tools_dir=user_tools)
+
+    assert flow_differences(old, new) == [
+        'noir: tool: run noir, --names, "a, b" -> noir, --names, a, b'
+    ]
+
+
+def test_a_tool_file_that_is_not_utf8_is_a_load_error(flow_file: Path, user_tools: Path) -> None:
+    (user_tools / "noir.yaml").write_bytes(b"name: noir\nimage: \xff\xfe\n")
+
+    with pytest.raises(FlowLoadError, match="cannot read tool definition"):
+        load_flow(flow_file, tools_dir=user_tools)

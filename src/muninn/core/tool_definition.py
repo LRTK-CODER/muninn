@@ -10,7 +10,12 @@ from muninn.core.errors import FlowLoadError
 BUNDLED_TOOLS = Path(__file__).resolve().parents[1] / "tools"
 
 _TOOL_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
-_DIGEST = re.compile(r".+@sha256:[0-9a-f]{64}")
+_IMAGE = re.compile(
+    r"[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?::[0-9]+)?"
+    r"(?:/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)*"
+    r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+    r"@sha256:[0-9a-f]{64}"
+)
 
 
 def _tool_name(value: str) -> str:
@@ -20,8 +25,11 @@ def _tool_name(value: str) -> str:
 
 
 def _image_with_digest(value: str) -> str:
-    if not _DIGEST.fullmatch(value):
-        raise ValueError(f"{value!r} must pin the image with @sha256: and 64 hex characters")
+    if not _IMAGE.fullmatch(value):
+        raise ValueError(
+            f"{value!r} must be a repository, a tag and a digest: "
+            "repository:tag@sha256: and 64 hex characters"
+        )
     return value
 
 
@@ -70,7 +78,7 @@ def load_tool(
 def _read_definition(path: Path, name: str) -> ToolDefinition:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as error:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         raise FlowLoadError(f"cannot read tool definition {path}: {error}") from error
     try:
         definition = ToolDefinition.model_validate(raw)
