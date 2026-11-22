@@ -61,7 +61,7 @@ class Entry(_Lenient):
     @property
     def main_cwe(self) -> int | None:
         digits = (self.primary_cwe or "").removeprefix("CWE-")
-        return int(digits) if digits.isdigit() else None
+        return int(digits) if digits.isascii() and digits.isdigit() else None
 
     @property
     def places(self) -> list[Place]:
