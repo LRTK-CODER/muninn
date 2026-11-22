@@ -1032,6 +1032,102 @@ def test_export_needs_a_format_and_refuses_an_unknown_one(
     assert runner.invoke(app, ["run", "export", run_id, "--format", "xml"]).exit_code == 2
 
 
+def secret_entry() -> dict[str, Any]:
+    return finding(cwe=798, kind="hardcoded_secret")
+
+
+def test_fail_on_findings_writes_the_log_then_exits_with_code_3_and_says_why(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel, tmp_path: Path
+) -> None:
+    entries = [finding(), finding(cwe=259), secret_entry()]
+    plain = tmp_path / "plain.sarif"
+    gated = tmp_path / "gated.sarif"
+
+    export_run(store, flow, model, entries, "--output", str(plain))
+    result = export_run(
+        store, flow, model, entries, "--output", str(gated), "--fail-on", "findings"
+    )
+
+    assert result.exit_code == 3, result.output
+    assert gated.read_text(encoding="utf-8") == plain.read_text(encoding="utf-8")
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "2 findings and 1 hardening entry: failing because of --fail-on findings"
+    ]
+
+
+def test_fail_on_findings_passes_a_run_with_only_hardening_entries(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(store, flow, model, [secret_entry()], "--fail-on", "findings")
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert len(exported_results(result)) == 1
+
+
+def test_fail_on_all_fails_a_run_with_only_hardening_entries(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(store, flow, model, [secret_entry(), secret_entry()], "--fail-on", "all")
+
+    assert result.exit_code == 3, result.output
+    assert result.stderr.splitlines() == [
+        "0 findings and 2 hardening entries: failing because of --fail-on all"
+    ]
+
+
+def test_fail_on_passes_a_run_with_no_findings_at_all(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    for value in ("findings", "all"):
+        result = export_run(store, flow, model, [], "--fail-on", value)
+
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
+        assert exported_results(result) == []
+
+
+def test_fail_on_keeps_standard_output_a_valid_sarif_log_when_it_trips(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(store, flow, model, [finding()], "--fail-on", "findings")
+
+    assert result.exit_code == 3
+    assert schema_errors(json.loads(result.stdout)) == []
+    assert "failing because of --fail-on findings" not in result.stdout
+    assert "failing because of --fail-on findings" in result.stderr
+
+
+def test_export_without_fail_on_exits_0_for_a_run_with_findings(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    result = export_run(store, flow, model, [finding(), secret_entry()])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert len(exported_results(result)) == 2
+
+
+def test_fail_on_refuses_an_unknown_value_and_keeps_errors_at_code_1(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+
+    unknown_value = runner.invoke(
+        app, ["run", "export", run_id, "--format", "sarif", "--fail-on", "critical"]
+    )
+    unknown_run = runner.invoke(
+        app,
+        ["run", "export", "20200101-000000-aaaa", "--format", "sarif", "--fail-on", "all"],
+    )
+    without = runner.invoke(app, ["run", "export", run_id, "--format", "sarif", "--fail-on", "all"])
+
+    assert unknown_value.exit_code == 2
+    assert unknown_run.exit_code == 1
+    assert without.exit_code == 1
+
+
 V3_CRITICAL = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 V3_LOW = "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N"
 V3_MEDIUM = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
