@@ -14,7 +14,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.core.flow import load_flow
 from muninn.core.models import JsonObject, Project, RunStatus
 from muninn.flow.ports import StructuredOutput
-from muninn.flow.resume_conversation import (
+from muninn.flow.stored_conversation import (
     UnknownRoleError,
     rebuild_conversation,
     saved_result_notice,
