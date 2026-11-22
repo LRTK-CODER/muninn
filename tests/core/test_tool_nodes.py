@@ -132,6 +132,19 @@ def test_a_tool_defined_in_the_user_folder_and_in_muninn_is_a_load_error(
         load_tool("scanner", user_tools, bundled)
 
 
+def test_a_user_tool_named_like_the_noir_tool_muninn_bundles_is_a_load_error(
+    tmp_path: Path,
+) -> None:
+    user_tools = tmp_path / "user-tools"
+    user_tools.mkdir()
+    (user_tools / "noir.yaml").write_text(
+        DEFINITION.replace("name: scanner", "name: noir"), encoding="utf-8"
+    )
+
+    with pytest.raises(FlowLoadError, match="'noir' is defined twice"):
+        load_tool("noir", user_tools)
+
+
 def test_a_bundled_tool_is_found_when_the_user_folder_has_none(tmp_path: Path) -> None:
     bundled = tmp_path / "bundled"
     bundled.mkdir()
@@ -193,7 +206,10 @@ def test_repeat_changes_only_the_findings_node_and_skips_the_tool_node(
 ) -> None:
     flow = load_flow(flow_file, tools_dir=user_tools, repeat=2)
 
-    assert [(node.id, node.passes) for node in flow.nodes] == [("scanner", 1), ("vulnerabilities", 2)]
+    assert [(node.id, node.passes) for node in flow.nodes] == [
+        ("scanner", 1),
+        ("vulnerabilities", 2),
+    ]
     assert "repeat" not in json.loads(flow_text(flow))["nodes"][0]
 
 
@@ -333,7 +349,9 @@ def test_an_image_that_is_not_a_repository_a_tag_and_a_digest_is_rejected(image:
     ],
 )
 def test_an_image_with_a_repository_a_tag_and_a_digest_is_accepted(image: str) -> None:
-    definition = ToolDefinition.model_validate({"name": "scanner", "image": image, "run": ["scanner"]})
+    definition = ToolDefinition.model_validate(
+        {"name": "scanner", "image": image, "run": ["scanner"]}
+    )
 
     assert definition.image == image
 
@@ -341,7 +359,9 @@ def test_an_image_with_a_repository_a_tag_and_a_digest_is_accepted(image: str) -
 def test_flow_differences_keep_the_boundaries_of_the_command_arguments(
     flow_file: Path, user_tools: Path
 ) -> None:
-    one = DEFINITION.replace('run: [scanner, scan, --base-path, "{source}", --format, json]', "{RUN}")
+    one = DEFINITION.replace(
+        'run: [scanner, scan, --base-path, "{source}", --format, json]', "{RUN}"
+    )
     assert "{RUN}" in one
     (user_tools / "scanner.yaml").write_text(
         one.replace("{RUN}", 'run: [scanner, --names, "a, b"]'), encoding="utf-8"

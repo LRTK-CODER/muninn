@@ -2,15 +2,16 @@ import re
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fakes import FakeToolRunner, provider_for
+from fake_docker import FakeDocker
+from fakes import FakeToolRunner, ScriptedChatModel, provider_for
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core.flow import load_flow
-from muninn.core.models import Run
+from muninn.core.models import Run, RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 from muninn.flow.runner import Engine
 from sample_prices import sample_prices
@@ -35,28 +36,51 @@ def flow_with_tool_node(tmp_path: Path) -> Path:
     return flow
 
 
-def test_a_run_with_a_tool_node_is_refused_without_a_container_runner_before_a_model_is_called(
-    muninn_home: Path, tmp_path: Path
-) -> None:
+def start_with_tool_node(muninn_home: Path, tmp_path: Path, model: ScriptedChatModel) -> Result:
     store = LocalRunStore(muninn_home)
     create_project(store, tmp_path)
     (muninn_home / "tools").mkdir(parents=True)
     (muninn_home / "tools" / "scanner.yaml").write_text(DEFINITION, encoding="utf-8")
-    model = demo_model()
-
-    result = runner.invoke(
+    return runner.invoke(
         app,
         ["run", "start", "demo", "--flow", str(flow_with_tool_node(tmp_path))],
         obj={"model_provider": provider_for(model)},
     )
 
+
+def test_a_run_without_the_docker_command_is_refused_before_a_model_is_called(
+    muninn_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    model = demo_model()
+
+    result = start_with_tool_node(muninn_home, tmp_path, model)
+
     assert result.exit_code == 1
-    assert "tool scanner cannot run: this build of muninn has no container runner yet" in " ".join(
-        result.output.split()
-    )
+    assert "the docker command is not on PATH" in " ".join(result.output.split())
     assert "Traceback" not in result.output
     assert model.calls == []
-    assert store.list_runs() == []
+    assert LocalRunStore(muninn_home).list_runs() == []
+
+
+def test_a_run_with_a_tool_node_runs_the_tool_in_a_container_through_the_docker_command(
+    muninn_home: Path, tmp_path: Path, fake_docker: FakeDocker
+) -> None:
+    fake_docker.touch("image_missing")
+
+    result = start_with_tool_node(muninn_home, tmp_path, demo_model())
+
+    assert result.exit_code == 0, result.output
+    assert f"Pulling image scanner:1@sha256:{'a' * 64}" in result.output
+    commands = [call[0] for call in fake_docker.calls()]
+    assert commands.index("pull") < commands.index("run")
+    [started] = LocalRunStore(muninn_home).list_runs()
+    assert started.status is RunStatus.SUCCEEDED
+    shown = runner.invoke(app, ["node", "show", started.id, "scanner"])
+    assert '"ok": true' in shown.output
+    assert "Stderr:\nwarning" in shown.output
 
 
 def test_a_flow_naming_a_tool_nobody_defined_is_a_load_error(
@@ -144,10 +168,13 @@ def test_node_show_of_a_failed_tool_node_shows_its_error_and_stderr(
     assert "no such folder" in shown.output
 
 
-def test_rerun_from_a_tool_node_without_a_container_runner_is_an_error_and_starts_no_run(
-    muninn_home: Path, tmp_path: Path
+def test_rerun_from_a_tool_node_without_the_docker_command_is_an_error_and_starts_no_run(
+    muninn_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started = run_with_tool_node(muninn_home, tmp_path, FakeToolRunner('{"endpoints": []}'))
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
     store = LocalRunStore(muninn_home)
     model = demo_model()
 
@@ -166,7 +193,7 @@ def test_rerun_from_a_tool_node_without_a_container_runner_is_an_error_and_start
     )
 
     assert result.exit_code == 1
-    assert "no container runner yet" in " ".join(result.output.split())
+    assert "the docker command is not on PATH" in " ".join(result.output.split())
     assert "Traceback" not in result.output
     assert model.calls == []
     assert store.list_runs() == [started]
