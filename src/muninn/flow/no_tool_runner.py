@@ -6,7 +6,7 @@ from muninn.core.tool_execution import ToolExecution
 
 
 class NoToolRunner:
-    """A tool runner for a build that cannot start containers. It refuses every tool."""
+    """The tool runner of an engine that was given none. It refuses every tool."""
 
     def prepare(self, tool: ToolDefinition) -> None:
         raise _unavailable(tool)
@@ -16,6 +16,4 @@ class NoToolRunner:
 
 
 def _unavailable(tool: ToolDefinition) -> ToolUnavailableError:
-    return ToolUnavailableError(
-        f"tool {tool.name} cannot run: this build of muninn has no container runner yet"
-    )
+    return ToolUnavailableError(f"tool {tool.name} cannot run: the engine was given no tool runner")

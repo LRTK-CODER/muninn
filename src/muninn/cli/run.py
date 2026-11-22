@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.table import Table
 
 from muninn.adapters.checkpoints import open_checkpointer
+from muninn.adapters.docker_runner import DockerToolRunner
 from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
@@ -38,7 +39,6 @@ from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
 from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
-from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
@@ -233,8 +233,17 @@ def open_engine(store: LocalRunStore, provider: ModelProvider) -> Iterator[Engin
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         yield Engine(
-            store, provider, saver, observer=progress, tool_runner=NoToolRunner(), prices=prices
+            store,
+            provider,
+            saver,
+            observer=progress,
+            tool_runner=DockerToolRunner(on_pull=_announce_pull),
+            prices=prices,
         )
+
+
+def _announce_pull(image: str) -> None:
+    typer.echo(f"Pulling image {image}", err=True)
 
 
 def _prices() -> dict[str, Price]:

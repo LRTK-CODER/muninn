@@ -46,6 +46,7 @@ def docker_run_args(
             f"the source path {source_text!r} holds a comma, a double quote or a line break, "
             "which a Docker mount cannot take; move the project to a path without them"
         )
+    program, *arguments = (argument.replace("{source}", CONTAINER_SOURCE) for argument in tool.run)
     return [
         DOCKER,
         "run",
@@ -70,8 +71,11 @@ def docker_run_args(
         "HOME=/tmp",
         "--mount",
         f"type=bind,src={source_text},dst={CONTAINER_SOURCE},readonly",
+        # Without this an image's own ENTRYPOINT would receive the whole command as arguments.
+        "--entrypoint",
+        program,
         tool.image,
-        *(argument.replace("{source}", CONTAINER_SOURCE) for argument in tool.run),
+        *arguments,
     ]
 
 
