@@ -11,7 +11,7 @@ from rich.table import Table
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
-from muninn.cli.common import fail, local_time, run_cost_text, run_status_text
+from muninn.cli.common import fail, local_time, run_cost_text, run_status_text, visible
 from muninn.cli.history_table import print_history
 from muninn.core.errors import (
     InvalidIdentifierError,
@@ -108,24 +108,25 @@ def show(name: Annotated[str, typer.Argument(help="Project name.")]) -> None:
     except ProjectNotFoundError as error:
         fail(str(error))
     typer.echo(f"Project {project.name}")
-    typer.echo(f"Source: {project.source}")
+    typer.echo(f"Source: {visible(project.source)}")
     typer.echo(f"Snapshot: {project.source_snapshot}")
     typer.echo(f"Created: {local_time(project.created_at)}")
     runs = store.list_runs(name)
     if not runs:
         typer.echo("\nNo runs.")
         return
-    statuses = Counter(run_status_text(store, run) for run in runs)
-    counts = ", ".join(f"{status} {count}" for status, count in sorted(statuses.items()))
+    statuses = {run.id: run_status_text(store, run) for run in runs}
+    tally = Counter(statuses.values())
+    counts = ", ".join(f"{status} {count}" for status, count in sorted(tally.items()))
     typer.echo(f"\nRuns: {len(runs)} ({counts})")
     rows = [
         (
             run.id,
-            run_status_text(store, run),
+            statuses[run.id],
             run.flow_name,
             local_time(run.started_at),
             run_cost_text(store.list_node_runs(run.id)),
-            run.note or "",
+            visible(run.note or ""),
         )
         for run in reversed(runs[-LATEST_RUNS:])
     ]
@@ -135,4 +136,5 @@ def show(name: Annotated[str, typer.Argument(help="Project name.")]) -> None:
         ("Run", "Status", "Flow", "Started", "Cost", "Note"),
         rows,
         keys=("Run", "Status"),
+        first_key_alone=True,
     )

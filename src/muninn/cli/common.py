@@ -1,3 +1,4 @@
+import unicodedata
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Annotated, NoReturn
@@ -87,3 +88,11 @@ def run_status_text(store: LocalRunStore, run: Run) -> str:
 def run_cost_text(nodes: Iterable[NodeRun]) -> str:
     found = list(nodes)
     return cost_text(total_cost(n.cost_usd for n in found), (n.billing for n in found))
+
+
+def visible(text: str) -> str:
+    """The text with its control characters written out, so they do not act on the terminal."""
+    return "".join(
+        char if char in "\n\t" or unicodedata.category(char) != "Cc" else repr(char)[1:-1]
+        for char in text
+    )

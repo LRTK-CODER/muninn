@@ -1,5 +1,4 @@
 import json
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import StrEnum
@@ -24,6 +23,7 @@ from muninn.cli.common import (
     model_provider,
     run_cost_text,
     run_status_text,
+    visible,
 )
 from muninn.cli.flow_changes import echo_flow_changes
 from muninn.cli.progress import RunProgress
@@ -222,7 +222,7 @@ def show_node(
         typer.echo("\nExecution:")
         typer.echo("(none)" if execution is None else json.dumps(execution, indent=2))
         typer.echo("\nStderr:")
-        typer.echo(_visible(store.read_node_stderr(run_id, node_id) or "(none)"))
+        typer.echo(visible(store.read_node_stderr(run_id, node_id) or "(none)"))
         return
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
@@ -320,14 +320,6 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
         typer.echo(f"   {finding.reason}")
 
 
-def _visible(text: str) -> str:
-    """The text with its control characters written out, so they do not act on the terminal."""
-    return "".join(
-        char if char in "\n\t" or unicodedata.category(char) != "Cc" else repr(char)[1:-1]
-        for char in text
-    )
-
-
 def _name(node: NodeRun) -> str:
     return f"{node.node_id} (tool)" if node.kind == "tool" else node.node_id
 
@@ -349,7 +341,7 @@ def _duration(node: NodeRun) -> str:
 
 
 def _format_message(message: dict[str, Any]) -> str:
-    lines = [_visible(f"[{message['role']}] {message['content']}").rstrip()]
+    lines = [visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
         lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
     return "\n".join(lines)
