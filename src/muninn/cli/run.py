@@ -215,6 +215,13 @@ def show_node(
         typer.echo("\nIssues left after review:")
         for issue in issues:
             typer.echo(f"- {issue['where']}: {issue['message']}")
+    if node.kind == "tool":
+        execution = store.read_node_exec(run_id, node_id)
+        typer.echo("\nExecution:")
+        typer.echo("(none)" if execution is None else json.dumps(execution, indent=2))
+        typer.echo("\nStderr:")
+        typer.echo(store.read_node_stderr(run_id, node_id) or "(none)")
+        return
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
         typer.echo(_format_message(message))
@@ -261,7 +268,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     table = Table("Node", "Status", "Time", "Tokens in/out", "Cost", "Tool calls", "Issues")
     for node in nodes:
         table.add_row(
-            node.node_id,
+            _name(node),
             node.status,
             _duration(node),
             f"{node.input_tokens}/{node.output_tokens}",
@@ -307,7 +314,13 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
         typer.echo(f"   {finding.reason}")
 
 
+def _name(node: NodeRun) -> str:
+    return f"{node.node_id} (tool {node.model})" if node.kind == "tool" else node.node_id
+
+
 def _describe(node: NodeRun) -> str:
+    if node.kind == "tool":
+        return f"tool {node.model}, {_duration(node)}"
     return (
         f"{node.model}, {node.billing}, {_duration(node)}, tokens "
         f"{node.input_tokens}/{node.output_tokens}, "
