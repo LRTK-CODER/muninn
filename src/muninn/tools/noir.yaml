@@ -1,0 +1,4 @@
+name: noir
+image: ghcr.io/owasp-noir/noir:1.5.0@sha256:f78e6cea67cf71f08ddb13d6faf08e15c86e132eed671b9a7981328ae99fca54
+run: [noir, scan, --base-path, "{source}", --format, json, --no-log, --no-color, --no-spinner]
+output: stdout-json
