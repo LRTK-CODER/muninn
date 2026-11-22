@@ -88,11 +88,13 @@ class _CappedReader:
     def _read(self) -> None:
         if self._stream is None:
             return
-        while chunk := self._stream.read(_READ_CHUNK_BYTES):
-            room = self._cap - len(self._kept)
-            self._kept += chunk[:room]
-            if len(chunk) > room:
-                self.over_cap = True
+        # A buffered read waits for a full chunk, so a quiet tool would not trip the cap in time.
+        with self._stream:
+            while chunk := os.read(self._stream.fileno(), _READ_CHUNK_BYTES):
+                room = self._cap - len(self._kept)
+                self._kept += chunk[:room]
+                if len(chunk) > room:
+                    self.over_cap = True
 
     def join(self) -> None:
         self._thread.join()
