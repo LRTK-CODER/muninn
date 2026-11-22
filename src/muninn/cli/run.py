@@ -1,5 +1,4 @@
 import json
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import StrEnum
@@ -22,7 +21,9 @@ from muninn.cli.common import (
     fail,
     local_time,
     model_provider,
-    total_cost,
+    run_cost_text,
+    run_status_text,
+    visible,
 )
 from muninn.cli.flow_changes import echo_flow_changes
 from muninn.cli.progress import RunProgress
@@ -150,7 +151,7 @@ def list_runs(
             run.id,
             run.project,
             run.flow_name,
-            _status(store, run),
+            run_status_text(store, run),
             local_time(run.started_at),
         )
     Console().print(table)
@@ -221,7 +222,7 @@ def show_node(
         typer.echo("\nExecution:")
         typer.echo("(none)" if execution is None else json.dumps(execution, indent=2))
         typer.echo("\nStderr:")
-        typer.echo(_visible(store.read_node_stderr(run_id, node_id) or "(none)"))
+        typer.echo(visible(store.read_node_stderr(run_id, node_id) or "(none)"))
         return
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
@@ -264,14 +265,9 @@ def _finish(store: LocalRunStore, run: Run) -> None:
         raise typer.Exit(INTERRUPTED_EXIT_CODE)
 
 
-def _status(store: LocalRunStore, run: Run) -> str:
-    stale = run.status is RunStatus.RUNNING and not store.is_run_held(run)
-    return f"{run.status} (stale)" if stale else str(run.status)
-
-
 def _print_run(store: LocalRunStore, run: Run) -> None:
     nodes = store.list_node_runs(run.id)
-    typer.echo(f"Run {run.id}: {_status(store, run)}")
+    typer.echo(f"Run {run.id}: {run_status_text(store, run)}")
     typer.echo(f"Project {run.project}, flow {run.flow_name}, started {local_time(run.started_at)}")
     if run.stop_reason:
         typer.echo(f"Stopped because: {run.stop_reason}")
@@ -290,7 +286,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(
         f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
         f"{sum(n.output_tokens for n in nodes)}. "
-        f"Cost: {cost_text(total_cost(n.cost_usd for n in nodes), (n.billing for n in nodes))}."
+        f"Cost: {run_cost_text(nodes)}."
     )
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
@@ -324,14 +320,6 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
         typer.echo(f"   {finding.reason}")
 
 
-def _visible(text: str) -> str:
-    """The text with its control characters written out, so they do not act on the terminal."""
-    return "".join(
-        char if char in "\n\t" or unicodedata.category(char) != "Cc" else repr(char)[1:-1]
-        for char in text
-    )
-
-
 def _name(node: NodeRun) -> str:
     return f"{node.node_id} (tool)" if node.kind == "tool" else node.node_id
 
@@ -353,7 +341,7 @@ def _duration(node: NodeRun) -> str:
 
 
 def _format_message(message: dict[str, Any]) -> str:
-    lines = [_visible(f"[{message['role']}] {message['content']}").rstrip()]
+    lines = [visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
         lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
     return "\n".join(lines)

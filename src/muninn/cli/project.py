@@ -1,4 +1,5 @@
 import shutil
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -10,8 +11,13 @@ from rich.table import Table
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
-from muninn.cli.common import fail, local_time
-from muninn.core.errors import InvalidIdentifierError, ProjectExistsError
+from muninn.cli.common import fail, local_time, run_cost_text, run_status_text, visible
+from muninn.cli.history_table import print_history
+from muninn.core.errors import (
+    InvalidIdentifierError,
+    ProjectExistsError,
+    ProjectNotFoundError,
+)
 from muninn.core.models import Project, validate_identifier
 
 project_app = typer.Typer(name="project", help="Manage projects.", no_args_is_help=True)
@@ -89,3 +95,46 @@ def list_projects() -> None:
             local_time(project.created_at),
         )
     Console().print(table)
+
+
+LATEST_RUNS = 5
+
+
+@project_app.command("show")
+def show(name: Annotated[str, typer.Argument(help="Project name.")]) -> None:
+    store = LocalRunStore(muninn_home())
+    try:
+        project = store.get_project(name)
+    except ProjectNotFoundError as error:
+        fail(str(error))
+    typer.echo(f"Project {project.name}")
+    typer.echo(f"Source: {visible(project.source)}")
+    typer.echo(f"Snapshot: {project.source_snapshot}")
+    typer.echo(f"Created: {local_time(project.created_at)}")
+    runs = store.list_runs(name)
+    if not runs:
+        typer.echo("\nNo runs.")
+        return
+    statuses = {run.id: run_status_text(store, run) for run in runs}
+    tally = Counter(statuses.values())
+    counts = ", ".join(f"{status} {count}" for status, count in sorted(tally.items()))
+    typer.echo(f"\nRuns: {len(runs)} ({counts})")
+    rows = [
+        (
+            run.id,
+            statuses[run.id],
+            run.flow_name,
+            local_time(run.started_at),
+            run_cost_text(store.list_node_runs(run.id)),
+            visible(run.note or ""),
+        )
+        for run in reversed(runs[-LATEST_RUNS:])
+    ]
+    print_history(
+        Console(),
+        f"Latest {len(rows)} runs",
+        ("Run", "Status", "Flow", "Started", "Cost", "Note"),
+        rows,
+        keys=("Run", "Status"),
+        first_key_alone=True,
+    )

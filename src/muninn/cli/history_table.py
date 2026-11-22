@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 UNBOUNDED = 10_000
@@ -19,14 +20,21 @@ def _table(
     for column in columns:
         table.add_column(headers[column], overflow="fold")
     for number, row in enumerate(rows, 1):
-        cells = [row[i] for i in columns]
+        cells = [escape(row[i]) for i in columns]
         table.add_row(*([str(number), *cells] if numbered else cells))
     return table
 
 
 def split_columns(
-    headers: Sequence[str], rows: Sequence[Sequence[str]], keys: Sequence[int], width: int
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    keys: Sequence[int],
+    width: int,
+    *,
+    first_key_alone: bool = False,
 ) -> list[list[int]] | None:
+    """The columns of each piece, or None when the table fits. The key columns form the first piece.
+    With `first_key_alone`, key columns that do not fit together give way from the last one."""
     console = Console(width=width)
     options = console.options.update_width(UNBOUNDED)
 
@@ -37,7 +45,10 @@ def split_columns(
     everything = list(range(len(headers)))
     if fits(everything, numbered=False):
         return None
-    parts = [list(keys)]
+    keys = list(keys)
+    while first_key_alone and len(keys) > 1 and not fits(keys, numbered=True):
+        keys.pop()
+    parts = [keys]
     current: list[int] = []
     for column in everything:
         if column in keys:
@@ -49,15 +60,19 @@ def split_columns(
     return [*parts, current] if current else parts
 
 
-def print_history(
+def print_history(  # noqa: PLR0913
     console: Console,
     title: str,
     headers: Sequence[str],
     rows: Sequence[Sequence[str]],
     keys: Sequence[str],
+    *,
+    first_key_alone: bool = False,
 ) -> None:
     key_columns = [headers.index(name) for name in keys]
-    parts = split_columns(headers, rows, key_columns, console.width)
+    parts = split_columns(
+        headers, rows, key_columns, console.width, first_key_alone=first_key_alone
+    )
     if parts is None:
         table = _table(headers, rows, range(len(headers)))
         table.title = title
