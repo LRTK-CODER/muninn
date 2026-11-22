@@ -353,7 +353,7 @@ def _duration(node: NodeRun) -> str:
 
 
 def _format_message(message: dict[str, Any]) -> str:
-    lines = [f"[{message['role']}] {message['content']}".rstrip()]
+    lines = [_visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
         lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
     return "\n".join(lines)
