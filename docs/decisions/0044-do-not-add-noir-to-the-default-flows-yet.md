@@ -1,13 +1,15 @@
-# 0044. Keep Noir out of the default flows after its first measurement
+# 0044. Do not add Noir to the default flows on its first measurement
 
 - Status: accepted
 - Date: 2026-11-22
 - Issue: #169
-- Decided by: Claude, by the rule written on #169 before the runs. The user set the spending cap and said the default flows do not change. The user has not read the rule or this text.
+- Decided by: Claude, by applying the rule written on #169 before the runs. The user set the spending cap and said the default flows do not change in this work. The user has not read the rule or this text.
 
 ## Decision
 
-The default flows do not get the `noir` node. `detect-noir` stays a bundled flow for measurement, and tool nodes stay as they are (0042).
+The `noir` node is not added to a default flow now. `detect-noir` stays a bundled flow for measurement, and tool nodes stay as they are (0042).
+
+This does not settle whether Noir belongs in a default flow in another form. The user decides whether to measure one.
 
 ## Why
 
