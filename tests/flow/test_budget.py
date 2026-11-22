@@ -11,9 +11,11 @@ from demo import SCHEMAS, create_project, demo_model, write_flow
 from fakes import ScriptedChatModel, provider_for
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
+from muninn.core.errors import BudgetReachedError
 from muninn.core.flow import load_flow
 from muninn.core.models import NodeStatus, Project, Run, RunStatus
 from muninn.core.pricing import Price, Rates
+from muninn.flow.allowance import Allowance
 from muninn.flow.runner import Engine
 
 # At these rates the demo flow's replies cost: a tool call $0.12, a text reply $0.11 and a
@@ -199,3 +201,22 @@ def test_a_reply_without_usage_does_not_stop_a_run_with_no_budget(env: Env) -> N
 
     assert run.status is RunStatus.SUCCEEDED
     assert env.calls("LIST") == 4
+
+
+def test_ten_replies_of_ten_cents_reach_a_budget_of_one_dollar() -> None:
+    allowance = Allowance(1.00)
+    for _ in range(10):
+        allowance.add(0.10)
+
+    with pytest.raises(BudgetReachedError):
+        allowance.check()
+
+
+def test_the_reason_keeps_a_budget_under_a_hundredth_of_a_cent_readable() -> None:
+    allowance = Allowance(0.00001)
+    allowance.add(0.00012)
+
+    with pytest.raises(BudgetReachedError) as stopped:
+        allowance.check()
+
+    assert "budget of $0.00001 reached ($0.00012 spent)" in str(stopped.value)
