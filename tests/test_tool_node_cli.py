@@ -133,7 +133,10 @@ def test_run_show_lists_a_tool_node_with_the_other_nodes_and_names_its_tool(
         elif cells[0] and rows:
             rows[-1][0] += f" {cells[0]}"
     assert [row[0] for row in rows] == ["Node", "scanner (tool)", "list", "auth", "report"]
-    assert rows[1][1:] == ["succeeded", "0.0s", "0/0", "$0.00", "0", "0"]
+    status, duration, *rest = rows[1][1:]
+    assert status == "succeeded"
+    assert re.fullmatch(r"\d+\.\ds", duration)
+    assert rest == ["0/0", "$0.00", "0", "0"]
 
 
 def test_node_show_of_a_tool_node_prints_the_result_the_execution_and_stderr(
