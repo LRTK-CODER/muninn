@@ -7,6 +7,7 @@ from muninn.core.models import JsonObject
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price, TokenUsage
 from muninn.core.usage import Usage
+from muninn.flow.allowance import Allowance
 from muninn.flow.ports import NodeProgress, RunObserver, ignore_events, not_measured
 
 
@@ -30,6 +31,7 @@ class Transcript:
         self._run_id = run_id
         self._node_id = node_id
         self._price = price
+        self.allowance = Allowance()
         self.usage: Callable[[], Usage | None] = not_measured
         self.messages: list[BaseMessage] = []
         self.input_tokens = 0
@@ -82,6 +84,7 @@ class Transcript:
         metadata = message.usage_metadata
         if metadata is None:
             self.cost_usd = None
+            self.allowance.add(None)
             return {}
         usage = TokenUsage(
             input_tokens=metadata["input_tokens"],
@@ -98,6 +101,7 @@ class Transcript:
             recorded["cached_input_tokens"] = usage.cached_input_tokens
         cost = self._price.cost(usage)
         recorded["cost_usd"] = cost
+        self.allowance.add(cost)
         if self.cost_usd is not None:
             self.cost_usd += cost
         return recorded

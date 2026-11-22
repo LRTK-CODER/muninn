@@ -1,3 +1,4 @@
+import math
 import unicodedata
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
@@ -19,6 +20,24 @@ RepeatOption = Annotated[
         metavar="N",
         help="Passes (1 to 5) of every node whose results can be merged. "
         "Default: the flow file's value.",
+    ),
+]
+
+
+def _positive_budget(value: float | None) -> float | None:
+    if value is not None and not (math.isfinite(value) and value > 0):
+        raise typer.BadParameter("must be a number greater than 0")
+    return value
+
+
+BudgetOption = Annotated[
+    float | None,
+    typer.Option(
+        "--budget",
+        metavar="DOLLARS",
+        callback=_positive_budget,
+        help="Stop before the next model call once this command's model calls have cost "
+        "this much, at list price. Resume with `run resume`. Default: no limit.",
     ),
 ]
 
