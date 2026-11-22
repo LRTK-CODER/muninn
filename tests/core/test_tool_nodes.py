@@ -167,14 +167,14 @@ def test_a_tool_node_cannot_carry_the_keys_of_an_agent_node(
         FLOW.replace("    tool: noir\n", f"    tool: noir\n    {key}\n"), encoding="utf-8"
     )
 
-    with pytest.raises(FlowLoadError, match=rf"nodes\.0\.tool\.{name}: Extra inputs"):
+    with pytest.raises(FlowLoadError, match=rf"nodes\.0\.{name}: Extra inputs"):
         load_flow(flow_file, tools_dir=user_tools)
 
 
 def test_a_tool_node_without_a_tool_name_is_a_load_error(flow_file: Path, user_tools: Path) -> None:
     flow_file.write_text(FLOW.replace("    tool: noir\n", ""), encoding="utf-8")
 
-    with pytest.raises(FlowLoadError, match=r"nodes\.0\.tool\.tool: Field required"):
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.tool: Field required"):
         load_flow(flow_file, tools_dir=user_tools)
 
 

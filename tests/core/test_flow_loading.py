@@ -66,15 +66,15 @@ def test_a_valid_flow_loads_with_its_prompts_inlined(flow_file: Path) -> None:
         (
             "    kind: agent\n    prompt: prompts/endpoints.md\n    tools",
             "    kind: agent\n    pront: x\n    prompt: prompts/endpoints.md\n    tools",
-            "nodes.0.agent.pront",
+            "nodes.0.pront",
         ),
-        ("kind: agent", "kind: tool", "nodes.0.tool.tool"),
+        ("kind: agent", "kind: tool", "nodes.0.tool"),
         ("id: report", "id: endpoints", "duplicate node id 'endpoints'"),
-        ("id: report", "id: Report", "nodes.1.agent.id"),
+        ("id: report", "id: Report", "nodes.1.id"),
         ("codex:gpt-5.6-sol", "gpt-5.6-sol", "provider:model"),
         ("codex:gpt-5.6-sol", "gemini:pro", "provider:model"),
-        ("anthropic:claude-sonnet", "off", "nodes.1.agent.model"),
-        ("tools: [list_files, read_file, grep]", "tools: [rm]", "nodes.0.agent.tools.0"),
+        ("anthropic:claude-sonnet", "off", "nodes.1.model"),
+        ("tools: [list_files, read_file, grep]", "tools: [rm]", "nodes.0.tools.0"),
         ("output: summary", "output: nope", "unknown result schema 'nope'"),
         ("prompts/endpoints.md\n    model", "prompts/missing.md\n    model", "nodes.1.prompt"),
     ],
@@ -238,7 +238,7 @@ def test_a_repeat_outside_one_to_five_is_rejected(flow_file: Path, repeat: objec
         flow_file, "    output: endpoint-auth\n", f"    output: findings\n    repeat: {repeat}\n"
     )
 
-    with pytest.raises(FlowLoadError, match=r"nodes\.0\.agent\.repeat"):
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.repeat"):
         load_flow(flow_file, SCHEMAS)
 
 
@@ -282,7 +282,7 @@ def test_a_repeat_that_is_not_an_integer_is_rejected(flow_file: Path, repeat: st
         flow_file, "    output: endpoint-auth\n", f"    output: findings\n    repeat: {repeat}\n"
     )
 
-    with pytest.raises(FlowLoadError, match=r"nodes\.0\.agent\.repeat"):
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.repeat"):
         load_flow(flow_file, SCHEMAS)
 
 

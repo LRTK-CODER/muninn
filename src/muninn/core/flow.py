@@ -303,6 +303,13 @@ def _inline_tools(raw: Any, path: Path, tools_dir: Path | None) -> Any:
 def _describe(path: Path, error: ValidationError) -> str:
     lines = [f"invalid flow {path}"]
     for item in error.errors():
-        location = ".".join(str(part) for part in item["loc"]) or "(flow)"
+        location = ".".join(str(part) for part in _file_location(item["loc"])) or "(flow)"
         lines.append(f"  {location}: {item['msg']}")
     return "\n".join(lines)
+
+
+def _file_location(location: tuple[int | str, ...]) -> tuple[int | str, ...]:
+    """The place in the flow file, without the node kind that pydantic adds after the index."""
+    if len(location) > 2 and location[0] == "nodes" and location[2] in ("agent", "tool"):
+        return (*location[:2], *location[3:])
+    return location
