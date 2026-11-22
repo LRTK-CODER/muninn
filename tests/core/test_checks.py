@@ -93,6 +93,11 @@ def test_a_clean_endpoints_result_has_no_issues() -> None:
     assert check_result(result, {}, lines) == []
 
 
+def test_an_endpoints_result_without_endpoints_has_one_issue_at_the_list() -> None:
+    assert places(check_result(endpoints(), {}, lines)) == ["endpoints"]
+    assert check_result(endpoints(listed()), {}, lines) == []
+
+
 @pytest.mark.parametrize("method", ["get", "GET, DELETE", "FETCH", ""])
 def test_a_method_must_be_one_upper_case_http_method(method: str) -> None:
     issues = check_result(endpoints(listed(), listed(method, "/users", parameters=[])), {}, lines)

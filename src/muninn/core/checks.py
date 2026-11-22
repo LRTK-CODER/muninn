@@ -56,6 +56,15 @@ def _check_endpoints(
     result: Endpoints, earlier: Mapping[str, JsonObject], lines: SourceLines
 ) -> list[Issue]:
     issues: list[Issue] = []
+    if not result.endpoints:
+        issues.append(
+            Issue(
+                "endpoints",
+                "the result lists no endpoint; write every HTTP endpoint the service serves into "
+                "this structured answer itself, in full, because a list in an earlier message "
+                "does not count; if the service serves no HTTP endpoint, give the empty list again",
+            )
+        )
     seen: _Seen = {}
     for index, endpoint in enumerate(result.endpoints):
         at = f"endpoints[{index}]"
