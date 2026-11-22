@@ -16,6 +16,4 @@ class NoToolRunner:
 
 
 def _unavailable(tool: ToolDefinition) -> ToolUnavailableError:
-    return ToolUnavailableError(
-        f"tool {tool.name} cannot run: the engine was given no tool runner"
-    )
+    return ToolUnavailableError(f"tool {tool.name} cannot run: the engine was given no tool runner")
