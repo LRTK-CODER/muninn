@@ -12,6 +12,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from muninn.core.checks import SourceLines, check_result, is_in_source
 from muninn.core.errors import (
+    BudgetReachedError,
     FlowLoadError,
     ModelUnavailableError,
     RunNotResumableError,
@@ -42,6 +43,7 @@ from muninn.core.pricing import Price
 from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult
 from muninn.core.tool_execution import ToolExecution, tool_output
 from muninn.flow.agent import AgentAnswer, AgentTask, run_agent
+from muninn.flow.allowance import Allowance
 from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import (
     ChatModel,
@@ -120,6 +122,7 @@ class Engine:
     observer: RunObserver = ignore_events
     tool_runner: ToolRunner = field(default_factory=NoToolRunner)
     prices: Mapping[str, Price] = field(kw_only=True)
+    budget: float | None = field(default=None, kw_only=True)
 
     def start(self, project: Project, flow: Flow, note: str | None = None) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
@@ -173,7 +176,7 @@ class Engine:
             self._mark_pending(run.id, steps[index:])
             if not earlier:
                 return self._execute(run, steps, {"_results": {}, "_issues": {}}, config)
-            graph = self._graph(run.id, steps)
+            graph = self._graph(run.id, steps, Allowance())
             config = graph.update_state(config, {"_results": {}, "_issues": {}}, as_node=START)
             for kept in earlier:
                 node_id = kept.row.node_id
@@ -248,7 +251,7 @@ class Engine:
         run_id = run.id
         flow = Flow.model_validate_json(self.store.read_flow(run_id))
         unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
-        graph = self._graph(run_id, unresolved)
+        graph = self._graph(run_id, unresolved, Allowance())
         results = graph.get_state(_config(run_id)).values.get("_results", {})
         first = self._first_stale(unresolved, results)
         if first is None:
@@ -278,10 +281,11 @@ class Engine:
     ) -> Run:
         status, reason = RunStatus.SUCCEEDED, None
         try:
-            self._graph(run.id, steps).invoke(graph_input, config, durability="sync")
+            graph = self._graph(run.id, steps, Allowance(self.budget))
+            graph.invoke(graph_input, config, durability="sync")
         except KeyboardInterrupt:
             status, reason = RunStatus.STOPPED, "interrupted"
-        except UsageLimitError as error:
+        except (UsageLimitError, BudgetReachedError) as error:
             status, reason = RunStatus.STOPPED, str(error)
         except Exception as error:  # noqa: BLE001
             status, reason = RunStatus.FAILED, str(error)
@@ -351,23 +355,23 @@ class Engine:
             self.store.save_node_run(_pending(run_id, step))
 
     def _graph(
-        self, run_id: str, steps: Sequence[Step]
+        self, run_id: str, steps: Sequence[Step], allowance: Allowance
     ) -> CompiledStateGraph[FlowState, None, FlowState, FlowState]:
         builder = StateGraph(FlowState)
         previous = START
         for step in steps:
-            builder.add_node(step.node.id, self._node_function(run_id, step, len(steps)))
+            builder.add_node(step.node.id, self._node_function(run_id, step, len(steps), allowance))
             builder.add_edge(previous, step.node.id)
             previous = step.node.id
         builder.add_edge(previous, END)
         return builder.compile(checkpointer=self.checkpointer)
 
     def _node_function(
-        self, run_id: str, step: Step, total: int
+        self, run_id: str, step: Step, total: int, allowance: Allowance
     ) -> RunnableLambda[FlowState, dict[str, Any]]:
         match step:
             case AgentStep():
-                return self._agent_function(run_id, step, total)
+                return self._agent_function(run_id, step, total, allowance)
             case ToolStep():
                 return self._tool_function(run_id, step, total)
 
@@ -427,7 +431,7 @@ class Engine:
         return RunnableLambda(run_node, name=node.id)
 
     def _agent_function(
-        self, run_id: str, step: AgentStep, total: int
+        self, run_id: str, step: AgentStep, total: int, allowance: Allowance
     ) -> RunnableLambda[FlowState, dict[str, Any]]:
         node = step.node
         schema = self._schema(node)
@@ -440,6 +444,7 @@ class Engine:
             self.store.reset_node(run_id, node.id)
             transcript = Transcript(self.store, run_id, node.id, resolved.price, self.observer)
             transcript.usage = chat.usage
+            transcript.allowance = allowance
             started = _now()
 
             def record(status: NodeStatus, error: str | None = None, issues: int = 0) -> None:
@@ -493,7 +498,7 @@ class Engine:
             except KeyboardInterrupt:
                 record(NodeStatus.FAILED, "interrupted")
                 raise
-            except UsageLimitError as error:
+            except (UsageLimitError, BudgetReachedError) as error:
                 record(NodeStatus.FAILED, str(error))
                 raise
             except Exception as error:

@@ -79,6 +79,7 @@ def _use_tools(
     by_name = {tool.name: tool for tool in tools}
     caller = chat_model.bind_tools(list(tools)) if tools else chat_model
     for _ in range(MAX_MODEL_CALLS):
+        transcript.allowance.check()
         reply = caller.invoke(transcript.messages)
         if not isinstance(reply, AIMessage):
             raise AgentError(f"model returned {type(reply).__name__}, expected an AI message")
@@ -220,6 +221,7 @@ def _asker(
 
 
 def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
+    transcript.allowance.check()
     answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
     transcript.add("assistant", answer["raw"])
     return answer

@@ -130,7 +130,8 @@ def test_a_node_stopped_before_its_review_call_saves_nothing_and_resume_runs_it_
     run = env.start(budget=0.60)
 
     assert run.status is RunStatus.STOPPED
-    assert run.stop_reason is not None and run.stop_reason.startswith("budget of $0.60 reached")
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.60 reached")
     assert env.calls("AUTH") == 3
     assert env.statuses(run)["auth"] is NodeStatus.FAILED
     assert env.store.read_node_result(run.id, "auth") is None
@@ -184,7 +185,8 @@ def test_a_reply_without_usage_stops_a_run_that_has_a_budget(env: Env) -> None:
 
     assert run.status is RunStatus.STOPPED
     assert run.stop_reason is not None
-    assert "cost" in run.stop_reason and "unknown" in run.stop_reason
+    assert "cost" in run.stop_reason
+    assert "unknown" in run.stop_reason
     assert "100" in run.stop_reason
     assert env.calls("LIST") == 1
     assert env.statuses(run)["list"] is NodeStatus.FAILED
@@ -197,4 +199,3 @@ def test_a_reply_without_usage_does_not_stop_a_run_with_no_budget(env: Env) -> N
 
     assert run.status is RunStatus.SUCCEEDED
     assert env.calls("LIST") == 4
-

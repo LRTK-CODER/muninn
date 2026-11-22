@@ -9,6 +9,7 @@ from muninn.adapters.paths import muninn_home
 from muninn.adapters.providers import default_providers
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Billing, NodeRun, Run, RunStatus
+from muninn.core.pricing import dollars
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ModelProvider
 
@@ -71,7 +72,7 @@ def cost_text(cost: float | None, billings: Iterable[Billing | None]) -> str:
     if cost is None:
         return "unknown"
     kinds = sorted({BILLING_TEXT[billing] for billing in billings if billing})
-    amount = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
+    amount = dollars(cost)
     return f"{amount} ({'; '.join(kinds)})" if kinds else amount
 
 

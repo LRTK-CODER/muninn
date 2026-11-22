@@ -39,6 +39,10 @@ class UsageLimitError(Exception):
         self.resets_at = resets_at
 
 
+class BudgetReachedError(Exception):
+    pass
+
+
 class ModelCallError(Exception):
     pass
 
