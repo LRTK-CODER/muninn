@@ -340,11 +340,12 @@ def test_other_results_are_not_written_in_parts(
         earlier_issues={},
         source_lines=lines_of_app,
     )
-    run.script = lambda names, call: {"endpoints": []}
+    one = listed_endpoints(1)
+    run.script = lambda names, call: {"endpoints": one["endpoints"]}
 
     answer = run_agent(task, run.model, [], run.transcript, structured_output)
 
-    assert answer.result == {"schema": "endpoints/2", "endpoints": []}
+    assert answer.result == one
     assert len(run.sent) == 1
     assert "in parts" not in run.said(1)
 
