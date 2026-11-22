@@ -17,8 +17,8 @@ from sample_prices import sample_prices
 
 runner = CliRunner()
 
-DEFINITION = f"name: noir\nimage: noir:1@sha256:{'a' * 64}\nrun: [noir]\n"
-TOOL_NODE = "nodes:\n  - id: noir\n    kind: tool\n    tool: noir\n"
+DEFINITION = f"name: scanner\nimage: scanner:1@sha256:{'a' * 64}\nrun: [scanner]\n"
+TOOL_NODE = "nodes:\n  - id: scanner\n    kind: tool\n    tool: scanner\n"
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +41,7 @@ def test_a_run_with_a_tool_node_is_refused_without_a_container_runner_before_a_m
     store = LocalRunStore(muninn_home)
     create_project(store, tmp_path)
     (muninn_home / "tools").mkdir(parents=True)
-    (muninn_home / "tools" / "noir.yaml").write_text(DEFINITION, encoding="utf-8")
+    (muninn_home / "tools" / "scanner.yaml").write_text(DEFINITION, encoding="utf-8")
     model = demo_model()
 
     result = runner.invoke(
@@ -51,7 +51,7 @@ def test_a_run_with_a_tool_node_is_refused_without_a_container_runner_before_a_m
     )
 
     assert result.exit_code == 1
-    assert "tool noir cannot run: this build of muninn has no container runner yet" in " ".join(
+    assert "tool scanner cannot run: this build of muninn has no container runner yet" in " ".join(
         result.output.split()
     )
     assert "Traceback" not in result.output
@@ -69,14 +69,14 @@ def test_a_flow_naming_a_tool_nobody_defined_is_a_load_error(
     )
 
     assert result.exit_code == 1
-    assert "nodes.0.tool: unknown tool 'noir'" in " ".join(result.output.split())
+    assert "nodes.0.tool: unknown tool 'scanner'" in " ".join(result.output.split())
 
 
 def run_with_tool_node(muninn_home: Path, tmp_path: Path, tool_runner: FakeToolRunner) -> Run:
     store = LocalRunStore(muninn_home)
     project = create_project(store, tmp_path)
     (muninn_home / "tools").mkdir(parents=True)
-    (muninn_home / "tools" / "noir.yaml").write_text(DEFINITION, encoding="utf-8")
+    (muninn_home / "tools" / "scanner.yaml").write_text(DEFINITION, encoding="utf-8")
     flow = load_flow(flow_with_tool_node(tmp_path), SCHEMAS, tools_dir=muninn_home / "tools")
     with open_checkpointer(muninn_home) as saver:
         engine = Engine(
@@ -108,7 +108,7 @@ def test_run_show_lists_a_tool_node_with_the_other_nodes_and_names_its_tool(
             rows.append(cells)
         elif cells[0] and rows:
             rows[-1][0] += f" {cells[0]}"
-    assert [row[0] for row in rows] == ["Node", "noir (tool)", "list", "auth", "report"]
+    assert [row[0] for row in rows] == ["Node", "scanner (tool)", "list", "auth", "report"]
     assert rows[1][1:] == ["succeeded", "0.0s", "0/0", "$0.00", "0", "0"]
 
 
@@ -119,10 +119,10 @@ def test_node_show_of_a_tool_node_prints_the_result_the_execution_and_stderr(
         muninn_home, tmp_path, FakeToolRunner('{"endpoints": []}', stderr="a warning\n")
     )
 
-    shown = runner.invoke(app, ["node", "show", started.id, "noir"])
+    shown = runner.invoke(app, ["node", "show", started.id, "scanner"])
 
     assert shown.exit_code == 0, shown.output
-    assert f"Node noir of run {started.id}: succeeded (tool," in shown.output
+    assert f"Node scanner of run {started.id}: succeeded (tool," in shown.output
     assert '"schema": "tool-output/1"' in shown.output
     assert '"exit_code": 0' in shown.output
     assert f"sha256:{'b' * 64}" in shown.output
@@ -137,10 +137,10 @@ def test_node_show_of_a_failed_tool_node_shows_its_error_and_stderr(
         muninn_home, tmp_path, FakeToolRunner("", exit_code=3, stderr="no such folder\n")
     )
 
-    shown = runner.invoke(app, ["node", "show", failed.id, "noir"])
+    shown = runner.invoke(app, ["node", "show", failed.id, "scanner"])
 
     assert "failed" in shown.output
-    assert "Error: tool noir exited with code 3" in shown.output
+    assert "Error: tool scanner exited with code 3" in shown.output
     assert "no such folder" in shown.output
 
 
@@ -158,7 +158,7 @@ def test_rerun_from_a_tool_node_without_a_container_runner_is_an_error_and_start
             "rerun",
             started.id,
             "--from",
-            "noir",
+            "scanner",
             "--flow",
             str(tmp_path / "flow" / "flow.yaml"),
         ],
