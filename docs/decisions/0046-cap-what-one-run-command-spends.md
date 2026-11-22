@@ -15,5 +15,5 @@ The budget is an allowance for one command. It is not stored, so a resume with n
 
 - The design draft (section 3) asks for a cost cap that stops a run and keeps what it has. 0007 keeps `--budget` a CLI option.
 - A total over the whole run would need a stored budget, and a node that stops and runs again loses the cost of its first try in the record, so that total would be wrong.
-- The check comes before a call, so a node whose last call crosses the budget still keeps its result. The overshoot is one model call at most.
+- The check comes before a call, so a node that has no call left when it crosses the budget keeps its result. The overshoot is one model call at most. A node stopped before a later call loses its work, as it does on a usage limit, because keeping its best answer so far would record a result that skipped checks.
 - A cap that keeps running when the cost is unknown is not a cap.
