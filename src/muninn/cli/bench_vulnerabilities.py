@@ -10,6 +10,7 @@ from benchmarks.scoring.history import VulnerabilityRecord
 from benchmarks.scoring.vulnerabilities import Entry, VulnerabilityCase
 from benchmarks.scoring.vulnerability_score import (
     FindingOutcome,
+    ListScores,
     VulnerabilityCounts,
     VulnerabilityScore,
 )
@@ -114,6 +115,45 @@ def print_vulnerability_totals(scored: list[ScoredVulnerabilities]) -> None:
     table.add_section()
     table.add_row(*_totals_row("all", [entry.score.counts for entry in scored]))
     Console().print(table)
+
+
+def print_vulnerability_lists(scored: list[ScoredVulnerabilities]) -> None:
+    """The two lists of decision 0040, each scored against its own answers, over all runs."""
+    parts = [entry.score.lists for entry in scored if entry.score.lists is not None]
+    if not parts:
+        return
+    total = ListScores.total(parts)
+    table = _table(
+        "Vulnerabilities by list, all runs added",
+        "List",
+        "Runs",
+        "Findings",
+        "TP",
+        "FP (trap/unlisted)",
+        "FN",
+        "Recall",
+        "Precision",
+        "F3",
+    )
+    for column in table.columns:
+        column.overflow = "fold"
+    for name, counts in (("Findings list", total.findings), ("Hardening list", total.hardening)):
+        table.add_row(
+            name,
+            str(len(parts)),
+            str(counts.findings),
+            str(counts.tp),
+            _fp_text(counts),
+            str(counts.fn),
+            _percent_text(counts.recall),
+            _percent_text(counts.precision),
+            "-" if counts.f3 is None else f"{counts.f3:.3f}",
+        )
+    Console().print(table)
+
+
+def _percent_text(value: float | None) -> str:
+    return "-" if value is None else f"{value:.1%}"
 
 
 def print_vulnerability_repeats(
