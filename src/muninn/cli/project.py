@@ -148,6 +148,12 @@ def stdin_is_terminal() -> bool:
     return sys.stdin.isatty()
 
 
+def _refuse_while_held(store: LocalRunStore, removal: ProjectRemoval) -> None:
+    for run in removal.runs:
+        if store.is_run_held(run):
+            fail(f"run {run.id} is in progress in another process; nothing was deleted")
+
+
 def _confirm_removal(name: str, removal: ProjectRemoval, *, yes: bool) -> None:
     if removal.registered:
         typer.echo(f"This deletes project {name} for good.")
@@ -179,10 +185,9 @@ def delete(
         removal = store.plan_project_removal(name)
     except (InvalidIdentifierError, ProjectNotFoundError) as error:
         fail(str(error))
-    for run in removal.runs:
-        if store.is_run_held(run):
-            fail(f"run {run.id} is in progress in another process; nothing was deleted")
+    _refuse_while_held(store, removal)
     _confirm_removal(name, removal, yes=yes)
+    _refuse_while_held(store, removal)
     try:
         if removal.runs:
             with open_checkpointer(home) as saver:

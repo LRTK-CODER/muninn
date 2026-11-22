@@ -1,3 +1,4 @@
+import contextlib
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -208,6 +209,28 @@ def test_a_run_held_by_another_process_blocks_the_delete(two: Two) -> None:
 
     assert result.exit_code == 1
     assert f"run {held.id} is in progress" in result.output
+    assert project_names(two.home) == ["demo", "other"]
+    assert (records(two.home, two.demo.run_ids), files_of(two.home, "demo")) == before
+
+
+def test_a_run_that_starts_while_the_name_is_typed_blocks_the_delete(
+    two: Two, terminal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalRunStore(two.home)
+    resumed = store.get_run(two.demo.run_ids[0])
+    before = (records(two.home, two.demo.run_ids), files_of(two.home, "demo"))
+    holding = contextlib.ExitStack()
+
+    def type_the_name_while_a_run_resumes(*args: object, **kwargs: object) -> str:
+        holding.enter_context(store.hold_run(resumed))
+        return "demo"
+
+    monkeypatch.setattr("muninn.cli.project.typer.prompt", type_the_name_while_a_run_resumes)
+    with holding:
+        result = runner.invoke(app, ["project", "delete", "demo"])
+
+    assert result.exit_code == 1
+    assert f"run {resumed.id} is in progress" in result.output
     assert project_names(two.home) == ["demo", "other"]
     assert (records(two.home, two.demo.run_ids), files_of(two.home, "demo")) == before
 
