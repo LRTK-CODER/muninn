@@ -360,6 +360,42 @@ def test_the_message_after_a_partial_answer_that_still_has_an_issue_names_what_w
     assert issue["where"] == "endpoints[1].evidence[0]"
 
 
+def test_an_empty_endpoints_answer_goes_back_and_the_filled_one_is_saved(env: Env) -> None:
+    use_flow(env, ("endpoints", "endpoints"))
+    seen = script(env, "ENDPOINTS", {"endpoints": []}, {"endpoints": [listed("/users/v0")]})
+
+    run_id = run(env)
+
+    assert len(seen) == 2
+    assert env.store.read_node_result(run_id, "endpoints") == {
+        "schema": "endpoints/2",
+        "endpoints": [listed("/users/v0")],
+    }
+    assert env.store.read_node_issues(run_id, "endpoints") == []
+    reviews = [
+        m
+        for m in env.store.read_messages(run_id, "endpoints")
+        if m["role"] == "muninn" and "lists no endpoint" in m["content"]
+    ]
+    assert len(reviews) == 1
+
+
+def test_a_service_that_gives_the_empty_endpoints_list_every_time_still_succeeds(env: Env) -> None:
+    use_flow(env, ("endpoints", "endpoints"))
+    seen = script(env, "ENDPOINTS", {"endpoints": []})
+
+    run_id = run(env)
+
+    assert len(seen) == 3
+    assert env.store.read_node_result(run_id, "endpoints") == {
+        "schema": "endpoints/2",
+        "endpoints": [],
+    }
+    [issue] = env.store.read_node_issues(run_id, "endpoints")
+    assert issue["where"] == "endpoints"
+    assert "lists no endpoint" in issue["message"]
+
+
 def test_a_passing_endpoint_the_later_answer_repeats_reworded_is_not_duplicated(env: Env) -> None:
     use_flow(env, ("endpoints", "endpoints"))
     seen = script(
