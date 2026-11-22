@@ -16,6 +16,7 @@ from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import (
+    BudgetOption,
     RepeatOption,
     cost_text,
     fail,
@@ -59,6 +60,7 @@ def start(
     project: Annotated[str, typer.Argument(help="Project name.")],
     flow: Annotated[str, typer.Option(help="Flow file, or the name of a bundled flow.")],
     repeat: RepeatOption = None,
+    budget: BudgetOption = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -69,7 +71,7 @@ def start(
         loaded = load_flow(resolve_flow(flow), repeat=repeat, tools_dir=user_tools_dir())
     except FlowLoadError as error:
         fail(str(error))
-    with open_engine(store, model_provider(ctx)) as engine:
+    with open_engine(store, model_provider(ctx), budget) as engine:
         try:
             run = engine.start(found, loaded)
         except (FlowLoadError, ModelUnavailableError, ToolUnavailableError) as error:
@@ -78,9 +80,13 @@ def start(
 
 
 @run_app.command("resume")
-def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
+def resume(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(metavar="RUN")],
+    budget: BudgetOption = None,
+) -> None:
     store = LocalRunStore(muninn_home())
-    with open_engine(store, model_provider(ctx)) as engine:
+    with open_engine(store, model_provider(ctx), budget) as engine:
         try:
             run = engine.resume(run_id)
         except (
@@ -111,6 +117,7 @@ def rerun(  # noqa: PLR0913
         str | None, typer.Option(help="Note for the new run, instead of the default one.")
     ] = None,
     repeat: RepeatOption = None,
+    budget: BudgetOption = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -122,7 +129,7 @@ def rerun(  # noqa: PLR0913
         fail(str(error))
     typer.echo(f"Rerunning run {source.id} from node {from_node}.", err=True)
     echo_flow_changes(store, [source], loaded, from_node)
-    with open_engine(store, model_provider(ctx)) as engine:
+    with open_engine(store, model_provider(ctx), budget) as engine:
         try:
             run = engine.rerun(source.id, loaded, from_node, label)
         except (
@@ -230,7 +237,9 @@ def show_node(
 
 
 @contextmanager
-def open_engine(store: LocalRunStore, provider: ModelProvider) -> Iterator[Engine]:
+def open_engine(
+    store: LocalRunStore, provider: ModelProvider, budget: float | None = None
+) -> Iterator[Engine]:
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
         yield Engine(
@@ -240,6 +249,7 @@ def open_engine(store: LocalRunStore, provider: ModelProvider) -> Iterator[Engin
             observer=progress,
             tool_runner=DockerToolRunner(on_pull=_announce_pull),
             prices=prices,
+            budget=budget,
         )
 
 

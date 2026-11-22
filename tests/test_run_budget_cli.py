@@ -71,7 +71,8 @@ def test_start_with_a_budget_stops_the_run_before_the_call_that_would_follow_it(
     assert model.calls == ["LIST"] * 3
     run = store.get_run(run_id)
     assert run.status is RunStatus.STOPPED
-    assert run.stop_reason is not None and run.stop_reason.startswith("budget of $0.0003")
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.0003")
     nodes = {n.node_id: n for n in store.list_node_runs(run_id)}
     assert nodes["list"].status is NodeStatus.FAILED
     assert nodes["list"].error == run.stop_reason
@@ -121,7 +122,7 @@ def test_resume_and_rerun_reject_a_budget_of_zero(
     model.calls.clear()
 
     resumed = invoke(model, "resume", run_id, "--budget", "0")
-    rerun = invoke(model, "rerun", run_id, "--from", "list", "--budget", "0")
+    rerun = invoke(model, "rerun", run_id, "--from", "list", "--flow", str(flow), "--budget", "0")
 
     assert resumed.exit_code != 0
     assert rerun.exit_code != 0
@@ -137,7 +138,9 @@ def test_rerun_with_a_budget_stops_the_new_run(
     source = run_id_in(start(flow, model))
     model.calls.clear()
 
-    result = invoke(model, "rerun", source, "--from", "auth", "--budget", "0.0001")
+    result = invoke(
+        model, "rerun", source, "--from", "auth", "--flow", str(flow), "--budget", "0.0001"
+    )
 
     new = run_id_in(result)
     assert result.exit_code == 130
