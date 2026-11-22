@@ -1,7 +1,10 @@
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
+from fake_docker import FakeDocker, install_fake_docker
 from muninn.adapters import prices
 from sample_prices import sample_prices_text
 
@@ -44,3 +47,29 @@ def muninn_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture(autouse=True)
 def _offline_prices(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(prices, "fetch_litellm_prices", sample_prices_text)
+
+
+REAL_DOCKER_GUARD = """#!/bin/sh
+echo "a test reached the real docker command" >&2
+exit 97
+"""
+
+
+@pytest.fixture(autouse=True)
+def _never_reach_real_docker(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    if request.node.get_closest_marker("docker"):
+        return
+    directory = tmp_path_factory.mktemp("docker-guard")
+    guard = directory / "docker"
+    guard.write_text(REAL_DOCKER_GUARD)
+    guard.chmod(guard.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{directory}:{os.environ.get('PATH', '')}")
+
+
+@pytest.fixture
+def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
+    return install_fake_docker(tmp_path, monkeypatch)
