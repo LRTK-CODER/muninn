@@ -52,10 +52,6 @@ class Price:
         return self.rates.cost(usage)
 
 
-def dollars(amount: float) -> str:
-    return f"${amount:.4f}" if 0 < amount < 0.01 else f"${amount:.2f}"
-
-
 def parse_prices(data: object) -> dict[str, Price]:
     """Read LiteLLM's model price file, skipping entries that cannot be priced."""
     if not isinstance(data, dict):

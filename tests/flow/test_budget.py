@@ -93,7 +93,7 @@ def test_a_node_that_needs_no_call_after_crossing_the_budget_succeeds(env: Env) 
     run = env.start(budget=0.36)
 
     assert run.status is RunStatus.STOPPED
-    assert run.stop_reason == "budget of $0.36 reached ($0.36 spent)"
+    assert run.stop_reason == "budget of $0.36 reached ($0.363 spent)"
     assert env.statuses(run)["list"] is NodeStatus.SUCCEEDED
     assert env.store.read_node_result(run.id, "list") is not None
     assert env.calls("LIST") == 4

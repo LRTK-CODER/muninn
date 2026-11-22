@@ -64,7 +64,7 @@ def test_start_with_a_budget_stops_the_run_before_the_call_that_would_follow_it(
     assert result.exit_code == 130
     assert f"Run {run_id}: stopped" in result.output
     assert re.search(
-        r"Stopped because: budget of \$0\.0003 reached \(\$0\.000\d spent\)", result.output
+        r"Stopped because: budget of \$0\.0003 reached \(\$0\.00035 spent\)", result.output
     )
     assert "interrupted" not in result.output
     assert f"Resume with: muninn run resume {run_id}" in result.output
@@ -172,4 +172,4 @@ def test_a_budget_stops_a_repeating_node_before_its_next_pass(
 
     assert result.exit_code == 130
     assert model.calls == ["VULNERABILITIES"] * 2
-    assert "budget of $0.0001 reached" in result.output
+    assert "budget of $0.00012 reached" in result.output
