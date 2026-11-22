@@ -390,7 +390,6 @@ class Engine:
                         status=status,
                         started_at=started,
                         ended_at=ended,
-                        model=node.tool.name,
                         error=error,
                     )
                 )
@@ -524,7 +523,6 @@ def _pending(run_id: str, step: Step) -> NodeRun:
                 position=step.position,
                 kind=step.node.kind,
                 status=NodeStatus.PENDING,
-                model=step.node.tool.name,
             )
 
 

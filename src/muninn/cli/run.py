@@ -315,12 +315,12 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
 
 
 def _name(node: NodeRun) -> str:
-    return f"{node.node_id} (tool {node.model})" if node.kind == "tool" else node.node_id
+    return f"{node.node_id} (tool)" if node.kind == "tool" else node.node_id
 
 
 def _describe(node: NodeRun) -> str:
     if node.kind == "tool":
-        return f"tool {node.model}, {_duration(node)}"
+        return f"tool, {_duration(node)}"
     return (
         f"{node.model}, {node.billing}, {_duration(node)}, tokens "
         f"{node.input_tokens}/{node.output_tokens}, "

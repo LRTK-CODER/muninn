@@ -108,7 +108,7 @@ def test_run_show_lists_a_tool_node_with_the_other_nodes_and_names_its_tool(
             rows.append(cells)
         elif cells[0] and rows:
             rows[-1][0] += f" {cells[0]}"
-    assert [row[0] for row in rows] == ["Node", "noir (tool noir)", "list", "auth", "report"]
+    assert [row[0] for row in rows] == ["Node", "noir (tool)", "list", "auth", "report"]
     assert rows[1][1:] == ["succeeded", "0.0s", "0/0", "$0.00", "0", "0"]
 
 
@@ -122,7 +122,7 @@ def test_node_show_of_a_tool_node_prints_the_result_the_execution_and_stderr(
     shown = runner.invoke(app, ["node", "show", started.id, "noir"])
 
     assert shown.exit_code == 0, shown.output
-    assert f"Node noir of run {started.id}: succeeded (tool noir," in shown.output
+    assert f"Node noir of run {started.id}: succeeded (tool," in shown.output
     assert '"schema": "tool-output/1"' in shown.output
     assert '"exit_code": 0' in shown.output
     assert f"sha256:{'b' * 64}" in shown.output

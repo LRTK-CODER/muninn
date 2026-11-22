@@ -125,7 +125,7 @@ def test_a_tool_node_has_no_model_no_tokens_no_cost_and_no_issues(env: Env) -> N
 
     noir, agent = env.store.list_node_runs(run.id)
     assert (noir.kind, noir.position, noir.status) == ("tool", 0, NodeStatus.SUCCEEDED)
-    assert noir.model == "noir"
+    assert noir.model is None
     assert noir.billing is None
     assert (noir.input_tokens, noir.output_tokens, noir.tool_calls, noir.cost_usd) == (0, 0, 0, 0.0)
     assert noir.started_at is not None
