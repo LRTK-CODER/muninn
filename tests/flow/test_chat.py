@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -128,7 +128,9 @@ def record_of(env: Env, run_id: str) -> dict[str, Any]:
 
 def files_of(env: Env, run_id: str) -> dict[str, bytes]:
     root = env.home / "projects" / "demo" / "runs" / run_id
-    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
 
 
 def asking(env: Env, run: Run, node_id: str = "auth") -> Run:
@@ -308,7 +310,7 @@ def test_a_second_question_continues_the_conversation_of_the_first(env: Env) -> 
     second = env.engine.chat(first.id, "auth", "Is that the only guard?").run
 
     [messages] = sent
-    texts = [m.text for m in messages]
+    texts = [str(m.text) for m in messages]
     assert QUESTION in texts
     assert ANSWER in texts
     assert texts[-1] == "Is that the only guard?"
@@ -483,7 +485,12 @@ def test_a_node_that_ran_more_than_one_pass_is_refused(env: Env) -> None:
 
 
 def test_a_node_that_gives_its_result_in_parts_is_refused(env: Env) -> None:
-    controls = {"id": "controls", "kind": "agent", "prompt": "CONTROLS", "output": "endpoint-controls"}
+    controls = {
+        "id": "controls",
+        "kind": "agent",
+        "prompt": "CONTROLS",
+        "output": "endpoint-controls",
+    }
     old = env.start(flow_of(controls))
 
     assert "parts" in str(refusal(env, old.id, "controls"))

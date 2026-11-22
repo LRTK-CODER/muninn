@@ -72,6 +72,15 @@ def run_agent(
     return _answer(task, chat_model, transcript, structured_output, read_files)
 
 
+def continue_conversation(
+    chat_model: BaseChatModel, tools: Sequence[BaseTool], transcript: Transcript
+) -> str:
+    """Let the model answer the last message of the conversation, reading files as it likes, and
+    return the text of its reply."""
+    _use_tools(chat_model, tools, transcript)
+    return transcript.messages[-1].text
+
+
 def _use_tools(
     chat_model: BaseChatModel, tools: Sequence[BaseTool], transcript: Transcript
 ) -> set[str]:
