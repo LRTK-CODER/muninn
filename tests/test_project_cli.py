@@ -310,3 +310,55 @@ def test_show_of_an_unknown_project_fails_with_an_error(source: Path) -> None:
 
     assert result.exit_code == 1
     assert "error: project 'nope' does not exist" in result.output
+
+
+def test_show_prints_a_note_with_square_brackets_as_it_was_saved(
+    source: Path, muninn_home: Path
+) -> None:
+    runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+    add_run(LocalRunStore(muninn_home), 1, note="compare [baseline] with [/docs]")
+
+    result = runner.invoke(app, ["project", "show", "demo"], env=WIDE)
+
+    assert result.exit_code == 0
+    assert "compare [baseline] with [/docs]" in result.output
+
+
+def test_show_gives_a_run_the_same_status_in_the_count_and_in_the_table(
+    source: Path, muninn_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+    add_run(LocalRunStore(muninn_home), 1, RunStatus.RUNNING)
+    held = iter([True, False, False, False])
+    monkeypatch.setattr(LocalRunStore, "is_run_held", lambda self, run: next(held))
+
+    result = runner.invoke(app, ["project", "show", "demo"], env=WIDE)
+
+    assert "Runs: 1 (running 1)" in result.output
+    assert "(stale)" not in result.output
+
+
+def test_show_writes_out_a_control_character_of_the_source_path(
+    tmp_path: Path, muninn_home: Path
+) -> None:
+    directory = tmp_path / "odd\rname"
+    directory.mkdir()
+    (directory / "app.py").write_text("x = 1\n")
+    runner.invoke(app, ["project", "create", "demo", "--source", str(directory)])
+
+    result = runner.invoke(app, ["project", "show", "demo"])
+
+    assert "\r" not in result.output
+    assert "odd\\rname" in result.output
+
+
+def test_show_in_a_very_narrow_terminal_keeps_the_run_id_whole(
+    source: Path, muninn_home: Path
+) -> None:
+    runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+    run_id = add_run(LocalRunStore(muninn_home), 1, RunStatus.RUNNING)
+
+    result = runner.invoke(app, ["project", "show", "demo"], env={"COLUMNS": "40"})
+
+    assert "running (stale)" in " ".join(result.output.split())
+    assert run_id in result.output
