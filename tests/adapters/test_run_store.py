@@ -10,6 +10,7 @@ from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.errors import (
     InvalidIdentifierError,
+    ProjectChangedError,
     ProjectExistsError,
     ProjectNotFoundError,
     RunInProgressError,
@@ -375,3 +376,71 @@ def test_a_reader_does_not_make_the_run_count_as_held(started: LocalRunStore) ->
 
     with started.hold_run(run()):
         assert started.is_run_held(run())
+
+
+def test_a_table_that_references_runs_is_counted_and_emptied_without_being_named(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    store = started
+    store.add_project(project("other"))
+    store.save_run(run(id="20261114-153012-0000", project="other"))
+    with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn, conn:
+        conn.execute(
+            'CREATE TABLE "odd scores" (a TEXT, "run id" TEXT REFERENCES runs(id), b TEXT)'
+        )
+        conn.executemany(
+            'INSERT INTO "odd scores" VALUES (?, ?, ?)',
+            [("x", RUN_ID, "y"), ("x", RUN_ID, "z"), ("x", "20261114-153012-0000", "y")],
+        )
+        conn.execute("CREATE TABLE notes (run_id TEXT, text TEXT)")
+        conn.execute("INSERT INTO notes VALUES (?, 'unrelated')", (RUN_ID,))
+
+    removal = store.plan_project_removal("demo")
+    store.delete_project_rows(removal)
+
+    assert removal.score_records == 2
+    with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM "odd scores"').fetchone() == (1,)
+        assert conn.execute("SELECT COUNT(*) FROM notes").fetchone() == (1,)
+    assert [saved.name for saved in store.list_projects()] == ["other"]
+
+
+def test_a_run_added_after_the_plan_stops_the_row_delete_and_changes_nothing(
+    started: LocalRunStore,
+) -> None:
+    removal = started.plan_project_removal("demo")
+    started.save_run(run(id="20261114-153012-9999"))
+
+    with pytest.raises(ProjectChangedError, match="new run"):
+        started.delete_project_rows(removal)
+
+    assert [saved.id for saved in started.list_runs("demo")] == [RUN_ID, "20261114-153012-9999"]
+    assert [saved.name for saved in started.list_projects()] == ["demo"]
+
+
+def test_the_plan_of_a_removal_lists_the_runs_the_score_records_and_the_folder(
+    started: LocalRunStore,
+) -> None:
+    started.project_dir("demo").mkdir(parents=True)
+
+    removal = started.plan_project_removal("demo")
+
+    assert removal.registered
+    assert removal.run_ids == (RUN_ID,)
+    assert removal.score_records == 0
+    assert removal.directory == started.project_dir("demo")
+
+
+def test_the_plan_for_a_folder_without_a_row_says_so_and_an_unknown_name_is_an_error(
+    store: LocalRunStore,
+) -> None:
+    store.project_dir("ghost").mkdir(parents=True)
+
+    leftover = store.plan_project_removal("ghost")
+
+    assert not leftover.registered
+    assert leftover.runs == ()
+    with pytest.raises(ProjectNotFoundError):
+        store.plan_project_removal("nope")
+    with pytest.raises(InvalidIdentifierError):
+        store.plan_project_removal("../ghost")
