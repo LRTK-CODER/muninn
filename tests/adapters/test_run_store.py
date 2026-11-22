@@ -405,6 +405,21 @@ def test_a_table_that_references_runs_is_counted_and_emptied_without_being_named
     assert [saved.name for saved in store.list_projects()] == ["other"]
 
 
+def test_a_reference_to_runs_written_in_another_case_is_found(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn, conn:
+        conn.execute("CREATE TABLE shouted (run_id TEXT REFERENCES RUNS(ID))")
+        conn.execute("INSERT INTO shouted VALUES (?)", (RUN_ID,))
+
+    removal = started.plan_project_removal("demo")
+    started.delete_project_rows(removal)
+
+    assert removal.score_records == 1
+    with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM shouted").fetchone() == (0,)
+
+
 def test_a_run_added_after_the_plan_stops_the_row_delete_and_changes_nothing(
     started: LocalRunStore,
 ) -> None:

@@ -1,5 +1,7 @@
 import contextlib
+import os
 import sqlite3
+import stat
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -391,3 +393,92 @@ def test_a_folder_that_is_half_removed_is_finished_by_running_it_again(two: Two)
 
     assert again.exit_code == 0, again.output
     assert not folder.exists()
+
+
+def test_a_name_that_differs_only_in_case_from_a_project_deletes_nothing(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    made = make_project(muninn_home, tmp_path, "Demo", runs=1)
+    before = (records(muninn_home, made.run_ids), files_of(muninn_home, "Demo"))
+
+    output = delete("demo", "--yes")
+
+    assert output.startswith("1\n")
+    assert "project 'demo' does not exist" in output
+    assert project_names(muninn_home) == ["Demo"]
+    assert (records(muninn_home, made.run_ids), files_of(muninn_home, "Demo")) == before
+
+
+def test_a_run_added_while_the_name_is_typed_stops_the_delete_before_anything_goes(
+    two: Two, terminal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalRunStore(two.home)
+    first = store.get_run(two.demo.run_ids[0])
+    before = (records(two.home, two.demo.run_ids), files_of(two.home, "demo"))
+
+    def type_the_name_while_a_run_is_added(*args: object, **kwargs: object) -> str:
+        store.save_run(
+            Run(
+                id="20270101-000000-abcd",
+                project="demo",
+                flow_name=first.flow_name,
+                flow_sha256=first.flow_sha256,
+                source_snapshot=first.source_snapshot,
+                status=RunStatus.SUCCEEDED,
+                started_at=datetime(2027, 1, 1, tzinfo=UTC),
+            )
+        )
+        return "demo"
+
+    monkeypatch.setattr("muninn.cli.project.typer.prompt", type_the_name_while_a_run_is_added)
+    result = runner.invoke(app, ["project", "delete", "demo"])
+
+    assert result.exit_code == 1
+    assert "changed" in result.output
+    assert "demo" in project_names(two.home)
+    assert (records(two.home, two.demo.run_ids), files_of(two.home, "demo")) == before
+
+
+def test_a_project_replaced_while_the_name_is_typed_is_not_deleted(
+    muninn_home: Path, tmp_path: Path, terminal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_project(muninn_home, tmp_path, "demo", runs=0)
+
+    def type_the_name_while_the_project_is_replaced(*args: object, **kwargs: object) -> str:
+        with closing(sqlite3.connect(muninn_home / "muninn.db")) as conn, conn:
+            conn.execute("UPDATE projects SET created_at = '2027-01-01T00:00:00+00:00'")
+        return "demo"
+
+    monkeypatch.setattr(
+        "muninn.cli.project.typer.prompt", type_the_name_while_the_project_is_replaced
+    )
+    result = runner.invoke(app, ["project", "delete", "demo"])
+
+    assert result.exit_code == 1
+    assert "changed" in result.output
+    assert project_names(muninn_home) == ["demo"]
+    assert (muninn_home / "projects" / "demo" / "source").is_dir()
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="needs BSD file flags")
+def test_a_file_the_user_locked_in_the_source_is_deleted_with_the_snapshot(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    locked = source / "locked.py"
+    locked.write_text("x = 1\n")
+    os.chflags(locked, stat.UF_IMMUTABLE)
+    try:
+        created = runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+        assert created.exit_code == 0, created.output
+
+        output = delete("demo", "--yes")
+    finally:
+        os.chflags(locked, 0)
+        leftover = muninn_home / "projects" / "demo" / "source" / "locked.py"
+        if leftover.exists():
+            os.chflags(leftover, 0)
+
+    assert output.startswith("0\n"), output
+    assert not (muninn_home / "projects" / "demo").exists()
