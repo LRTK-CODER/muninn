@@ -1,13 +1,19 @@
+import re
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fakes import provider_for
+from fakes import FakeToolRunner, provider_for
+from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
+from muninn.core.flow import load_flow
+from muninn.core.models import Run
 from muninn.core.results import RESULT_SCHEMAS
+from muninn.flow.runner import Engine
+from sample_prices import sample_prices
 
 runner = CliRunner()
 
@@ -29,7 +35,7 @@ def flow_with_tool_node(tmp_path: Path) -> Path:
     return flow
 
 
-def test_a_tool_in_the_muninn_home_is_found_and_the_run_is_refused_before_a_model_is_called(
+def test_a_run_with_a_tool_node_is_refused_without_a_container_runner_before_a_model_is_called(
     muninn_home: Path, tmp_path: Path
 ) -> None:
     store = LocalRunStore(muninn_home)
@@ -45,9 +51,10 @@ def test_a_tool_in_the_muninn_home_is_found_and_the_run_is_refused_before_a_mode
     )
 
     assert result.exit_code == 1
-    assert "node noir: this version of muninn cannot run tool nodes yet" in " ".join(
+    assert "tool noir cannot run: this build of muninn has no container runner yet" in " ".join(
         result.output.split()
     )
+    assert "Traceback" not in result.output
     assert model.calls == []
     assert store.list_runs() == []
 
@@ -63,3 +70,103 @@ def test_a_flow_naming_a_tool_nobody_defined_is_a_load_error(
 
     assert result.exit_code == 1
     assert "nodes.0.tool: unknown tool 'noir'" in " ".join(result.output.split())
+
+
+def run_with_tool_node(muninn_home: Path, tmp_path: Path, tool_runner: FakeToolRunner) -> Run:
+    store = LocalRunStore(muninn_home)
+    project = create_project(store, tmp_path)
+    (muninn_home / "tools").mkdir(parents=True)
+    (muninn_home / "tools" / "noir.yaml").write_text(DEFINITION, encoding="utf-8")
+    flow = load_flow(flow_with_tool_node(tmp_path), SCHEMAS, tools_dir=muninn_home / "tools")
+    with open_checkpointer(muninn_home) as saver:
+        engine = Engine(
+            store,
+            provider_for(demo_model()),
+            saver,
+            SCHEMAS,
+            tool_runner=tool_runner,
+            prices=sample_prices(),
+        )
+        return engine.start(project, flow)
+
+
+def test_run_show_lists_a_tool_node_with_the_other_nodes_and_names_its_tool(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = run_with_tool_node(muninn_home, tmp_path, FakeToolRunner('{"endpoints": []}'))
+
+    shown = runner.invoke(app, ["run", "show", started.id])
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Run {started.id}: succeeded" in shown.output
+    rows: list[list[str]] = []
+    for line in shown.output.splitlines():
+        if not re.match("[│┃]", line):
+            continue
+        cells = [cell.strip() for cell in re.split("[│┃]", line)[1:-1]]
+        if cells[1]:
+            rows.append(cells)
+        elif cells[0] and rows:
+            rows[-1][0] += f" {cells[0]}"
+    assert [row[0] for row in rows] == ["Node", "noir (tool)", "list", "auth", "report"]
+    assert rows[1][1:] == ["succeeded", "0.0s", "0/0", "$0.00", "0", "0"]
+
+
+def test_node_show_of_a_tool_node_prints_the_result_the_execution_and_stderr(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = run_with_tool_node(
+        muninn_home, tmp_path, FakeToolRunner('{"endpoints": []}', stderr="a warning\n")
+    )
+
+    shown = runner.invoke(app, ["node", "show", started.id, "noir"])
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Node noir of run {started.id}: succeeded (tool," in shown.output
+    assert '"schema": "tool-output/1"' in shown.output
+    assert '"exit_code": 0' in shown.output
+    assert f"sha256:{'b' * 64}" in shown.output
+    assert "Stderr:\na warning" in shown.output
+    assert "Conversation:" not in shown.output
+
+
+def test_node_show_of_a_failed_tool_node_shows_its_error_and_stderr(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    failed = run_with_tool_node(
+        muninn_home, tmp_path, FakeToolRunner("", exit_code=3, stderr="no such folder\n")
+    )
+
+    shown = runner.invoke(app, ["node", "show", failed.id, "noir"])
+
+    assert "failed" in shown.output
+    assert "Error: tool noir exited with code 3" in shown.output
+    assert "no such folder" in shown.output
+
+
+def test_rerun_from_a_tool_node_without_a_container_runner_is_an_error_and_starts_no_run(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = run_with_tool_node(muninn_home, tmp_path, FakeToolRunner('{"endpoints": []}'))
+    store = LocalRunStore(muninn_home)
+    model = demo_model()
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "rerun",
+            started.id,
+            "--from",
+            "noir",
+            "--flow",
+            str(tmp_path / "flow" / "flow.yaml"),
+        ],
+        obj={"model_provider": provider_for(model)},
+    )
+
+    assert result.exit_code == 1
+    assert "no container runner yet" in " ".join(result.output.split())
+    assert "Traceback" not in result.output
+    assert model.calls == []
+    assert store.list_runs() == [started]

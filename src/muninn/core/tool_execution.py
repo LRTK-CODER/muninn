@@ -25,6 +25,11 @@ class ToolExecution:
     problem: str | None = None
 
 
+# LangGraph checkpoints a result as MessagePack, which holds integers of 64 bits at most.
+_SMALLEST_INTEGER = -(2**63)
+_LARGEST_INTEGER = 2**64 - 1
+
+
 def _not_json(constant: str) -> object:
     raise ValueError(f"{constant} is not a JSON value")
 
@@ -36,6 +41,13 @@ def _finite(text: str) -> float:
     return value
 
 
+def _storable(text: str) -> int:
+    value = int(text)
+    if not _SMALLEST_INTEGER <= value <= _LARGEST_INTEGER:
+        raise ValueError(f"the integer {text[:24]} is too large for a number muninn can store")
+    return value
+
+
 def tool_output(tool: ToolDefinition, execution: ToolExecution) -> ToolOutput:
     """The result a tool run gives later nodes, or ToolFailedError with the reason it has none."""
     if execution.problem is not None:
@@ -43,7 +55,9 @@ def tool_output(tool: ToolDefinition, execution: ToolExecution) -> ToolOutput:
     if execution.exit_code != 0:
         raise ToolFailedError(f"tool {tool.name} exited with code {execution.exit_code}")
     try:
-        value = json.loads(execution.stdout, parse_constant=_not_json, parse_float=_finite)
+        value = json.loads(
+            execution.stdout, parse_constant=_not_json, parse_float=_finite, parse_int=_storable
+        )
     except RecursionError as error:
         raise ToolFailedError(_cannot_store(tool, "it is nested too deeply")) from error
     except ValueError as error:

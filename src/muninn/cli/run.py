@@ -1,4 +1,5 @@
 import json
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import StrEnum
@@ -30,12 +31,14 @@ from muninn.core.errors import (
     ProjectNotFoundError,
     RunNotFoundError,
     RunNotResumableError,
+    ToolUnavailableError,
 )
 from muninn.core.flow import load_flow, resolve_flow
 from muninn.core.models import NodeRun, Run, RunStatus
 from muninn.core.pricing import Price
 from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
+from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import ModelProvider
 from muninn.flow.runner import Engine
 
@@ -68,7 +71,7 @@ def start(
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.start(found, loaded)
-        except (FlowLoadError, ModelUnavailableError) as error:
+        except (FlowLoadError, ModelUnavailableError, ToolUnavailableError) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -79,7 +82,12 @@ def resume(ctx: typer.Context, run_id: Annotated[str, typer.Argument(metavar="RU
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.resume(run_id)
-        except (RunNotFoundError, RunNotResumableError, ModelUnavailableError) as error:
+        except (
+            RunNotFoundError,
+            RunNotResumableError,
+            ModelUnavailableError,
+            ToolUnavailableError,
+        ) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -116,7 +124,12 @@ def rerun(  # noqa: PLR0913
     with open_engine(store, model_provider(ctx)) as engine:
         try:
             run = engine.rerun(source.id, loaded, from_node, label)
-        except (FlowLoadError, RunNotResumableError, ModelUnavailableError) as error:
+        except (
+            FlowLoadError,
+            RunNotResumableError,
+            ModelUnavailableError,
+            ToolUnavailableError,
+        ) as error:
             fail(str(error))
     _finish(store, run)
 
@@ -203,6 +216,13 @@ def show_node(
         typer.echo("\nIssues left after review:")
         for issue in issues:
             typer.echo(f"- {issue['where']}: {issue['message']}")
+    if node.kind == "tool":
+        execution = store.read_node_exec(run_id, node_id)
+        typer.echo("\nExecution:")
+        typer.echo("(none)" if execution is None else json.dumps(execution, indent=2))
+        typer.echo("\nStderr:")
+        typer.echo(_visible(store.read_node_stderr(run_id, node_id) or "(none)"))
+        return
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
         typer.echo(_format_message(message))
@@ -212,7 +232,9 @@ def show_node(
 def open_engine(store: LocalRunStore, provider: ModelProvider) -> Iterator[Engine]:
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
-        yield Engine(store, provider, saver, observer=progress, prices=prices)
+        yield Engine(
+            store, provider, saver, observer=progress, tool_runner=NoToolRunner(), prices=prices
+        )
 
 
 def _prices() -> dict[str, Price]:
@@ -247,7 +269,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     table = Table("Node", "Status", "Time", "Tokens in/out", "Cost", "Tool calls", "Issues")
     for node in nodes:
         table.add_row(
-            node.node_id,
+            _name(node),
             node.status,
             _duration(node),
             f"{node.input_tokens}/{node.output_tokens}",
@@ -293,7 +315,21 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
         typer.echo(f"   {finding.reason}")
 
 
+def _visible(text: str) -> str:
+    """The text with its control characters written out, so they do not act on the terminal."""
+    return "".join(
+        char if char in "\n\t" or unicodedata.category(char) != "Cc" else repr(char)[1:-1]
+        for char in text
+    )
+
+
+def _name(node: NodeRun) -> str:
+    return f"{node.node_id} (tool)" if node.kind == "tool" else node.node_id
+
+
 def _describe(node: NodeRun) -> str:
+    if node.kind == "tool":
+        return f"tool, {_duration(node)}"
     return (
         f"{node.model}, {node.billing}, {_duration(node)}, tokens "
         f"{node.input_tokens}/{node.output_tokens}, "
