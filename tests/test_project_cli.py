@@ -245,7 +245,7 @@ def test_show_lists_only_the_five_latest_runs_newest_first(source: Path, muninn_
     result = runner.invoke(app, ["project", "show", "demo"], env=WIDE)
 
     assert "Runs: 7 (succeeded 7)" in result.output
-    assert "Latest 5 runs:" in result.output
+    assert "Latest 5 runs" in result.output
     shown = [line.split()[1] for line in result.output.splitlines() if "20261101-" in line]
     assert shown == list(reversed(ids[2:]))
     assert ids[0] not in result.output
@@ -266,6 +266,18 @@ def test_show_prints_flow_cost_and_note_of_each_run(source: Path, muninn_home: P
     assert "baseline" in priced
     [free] = [line for line in result.output.splitlines() if "20261101-000002" in line]
     assert "scan" in free
+
+
+def test_show_in_a_narrow_terminal_cuts_no_cell(source: Path, muninn_home: Path) -> None:
+    runner.invoke(app, ["project", "create", "demo", "--source", str(source)])
+    store = LocalRunStore(muninn_home)
+    run_id = add_run(store, 1, cost=0.0432, note="a-label-with-a-long-name", flow="detect-controls")
+
+    result = runner.invoke(app, ["project", "show", "demo"], env={"COLUMNS": "60"})
+
+    assert "…" not in result.output
+    for cell in (run_id, "succeeded", "detect-controls", "$0.04 (api)", "a-label-with-a-long-name"):
+        assert cell in result.output
 
 
 def test_show_only_counts_the_runs_of_that_project(source: Path, muninn_home: Path) -> None:

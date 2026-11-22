@@ -12,6 +12,7 @@ from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
 from muninn.cli.common import fail, local_time, run_cost_text, run_status_text
+from muninn.cli.history_table import print_history
 from muninn.core.errors import (
     InvalidIdentifierError,
     ProjectExistsError,
@@ -117,16 +118,21 @@ def show(name: Annotated[str, typer.Argument(help="Project name.")]) -> None:
     statuses = Counter(run_status_text(store, run) for run in runs)
     counts = ", ".join(f"{status} {count}" for status, count in sorted(statuses.items()))
     typer.echo(f"\nRuns: {len(runs)} ({counts})")
-    table = Table("Run", "Flow", "Status", "Started", "Cost", "Note")
-    table.columns[0].overflow = "fold"
-    for run in reversed(runs[-LATEST_RUNS:]):
-        table.add_row(
+    rows = [
+        (
             run.id,
-            run.flow_name,
             run_status_text(store, run),
+            run.flow_name,
             local_time(run.started_at),
             run_cost_text(store.list_node_runs(run.id)),
             run.note or "",
         )
-    typer.echo(f"Latest {min(len(runs), LATEST_RUNS)} runs:")
-    Console().print(table)
+        for run in reversed(runs[-LATEST_RUNS:])
+    ]
+    print_history(
+        Console(),
+        f"Latest {len(rows)} runs",
+        ("Run", "Status", "Flow", "Started", "Cost", "Note"),
+        rows,
+        keys=("Run", "Status"),
+    )
