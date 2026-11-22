@@ -1,4 +1,5 @@
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,7 @@ def old_run(store: LocalRunStore, model: ScriptedChatModel, tmp_path: Path) -> s
 def answers_with(model: ScriptedChatModel, *replies: AIMessage) -> None:
     queue = list(replies)
 
-    def respond(messages: list[BaseMessage]) -> AIMessage:
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
         return queue.pop(0)
 
     model.respond = respond
@@ -60,9 +61,7 @@ def answers_with(model: ScriptedChatModel, *replies: AIMessage) -> None:
 
 
 def chat(model: ScriptedChatModel, *args: str) -> Result:
-    return runner.invoke(
-        app, ["node", "chat", *args], obj={"model_provider": provider_for(model)}
-    )
+    return runner.invoke(app, ["node", "chat", *args], obj={"model_provider": provider_for(model)})
 
 
 def new_run_id(result: Result) -> str:
@@ -151,7 +150,7 @@ def test_a_refusal_prints_an_error_and_makes_no_run(
 
     assert result.exit_code == 1
     assert result.stdout == ""
-    assert f"error: " in result.stderr
+    assert "error: " in result.stderr
     assert complaint in result.stderr
     assert [run.id for run in store.list_runs()] == [old_run]
     assert model.calls == []

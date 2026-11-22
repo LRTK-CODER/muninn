@@ -260,6 +260,41 @@ def show_node(
         typer.echo(_format_message(message))
 
 
+@node_app.command("chat")
+def chat_node(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(metavar="RUN")],
+    node_id: Annotated[str, typer.Argument(metavar="NODE")],
+    message: Annotated[
+        str, typer.Option("--message", help="What to ask or tell the node, in its own session.")
+    ],
+    budget: BudgetOption = None,
+) -> None:
+    """Ask a finished agent node a question. The answer goes to standard output.
+
+    This makes a new run that copies the old one and adds the exchange to the node's
+    conversation. The old run does not change and no other node runs again.
+    """
+    store = LocalRunStore(muninn_home())
+    with open_engine(store, model_provider(ctx), budget) as engine:
+        try:
+            answered = engine.chat(run_id, node_id, message)
+        except (
+            RunNotFoundError,
+            RunNotResumableError,
+            FlowLoadError,
+            ModelUnavailableError,
+        ) as error:
+            fail(str(error))
+    run = answered.run
+    typer.echo(f"New run {run.id}: chat with {node_id} of {run_id}", err=True)
+    if run.status is RunStatus.SUCCEEDED and answered.text is not None:
+        typer.echo(visible(answered.text))
+        return
+    typer.echo(f"Run {run.id}: {run.status}. {run.stop_reason}", err=True)
+    raise typer.Exit(1 if run.status is RunStatus.FAILED else INTERRUPTED_EXIT_CODE)
+
+
 @contextmanager
 def open_engine(
     store: LocalRunStore, provider: ModelProvider, budget: float | None = None
