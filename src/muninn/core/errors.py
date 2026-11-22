@@ -17,6 +17,10 @@ class RunNotFoundError(Exception):
     pass
 
 
+class ProjectChangedError(Exception):
+    pass
+
+
 class FlowLoadError(Exception):
     pass
 

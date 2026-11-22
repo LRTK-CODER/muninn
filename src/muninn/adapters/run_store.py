@@ -4,11 +4,13 @@ import os
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from muninn.core.errors import (
+    ProjectChangedError,
     ProjectExistsError,
     ProjectNotFoundError,
     RunInProgressError,
@@ -64,6 +66,27 @@ COMMIT;
 )
 
 LOCK_FILE = "run.lock"
+
+RUN_REFERENCES = """
+SELECT m.name AS "table", f."from" AS "column"
+FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+WHERE m.type = 'table' AND lower(f."table") = 'runs' AND coalesce(f."to", 'id') = 'id'
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectRemoval:
+    """What deleting a project removes. `registered` is False for a leftover folder only."""
+
+    name: str
+    registered: bool
+    runs: tuple[Run, ...]
+    score_records: int
+    directory: Path
+
+    @property
+    def run_ids(self) -> tuple[str, ...]:
+        return tuple(run.id for run in self.runs)
 
 
 def _text(value: datetime | None) -> str | None:
@@ -122,6 +145,47 @@ class LocalRunStore:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM projects ORDER BY name").fetchall()
         return [_project(row) for row in rows]
+
+    def plan_project_removal(self, name: str) -> ProjectRemoval:
+        directory = self.project_dir(name)
+        with self._connect() as conn:
+            registered = conn.execute("SELECT 1 FROM projects WHERE name = ?", (name,)).fetchone()
+            runs = tuple(
+                _run(row)
+                for row in conn.execute(
+                    "SELECT * FROM runs WHERE project = ? ORDER BY started_at, id", (name,)
+                )
+            )
+            score_records = sum(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM {_quoted(table)} "  # noqa: S608
+                    f"WHERE {_quoted(column)} IN (SELECT id FROM runs WHERE project = ?)",
+                    (name,),
+                ).fetchone()[0]
+                for table, column in _run_references(conn)
+                if table != "node_runs"
+            )
+        if registered is None and not directory.exists() and not directory.is_symlink():
+            raise ProjectNotFoundError(f"project {name!r} does not exist")
+        return ProjectRemoval(name, registered is not None, runs, score_records, directory)
+
+    def delete_project_rows(self, removal: ProjectRemoval) -> None:
+        try:
+            with self._connect() as conn:
+                for table, column in _run_references(conn):
+                    conn.executemany(
+                        f"DELETE FROM {_quoted(table)} WHERE {_quoted(column)} = ?",  # noqa: S608
+                        [(run_id,) for run_id in removal.run_ids],
+                    )
+                conn.executemany("DELETE FROM runs WHERE id = ?", [(i,) for i in removal.run_ids])
+                conn.execute("DELETE FROM projects WHERE name = ?", (removal.name,))
+        except sqlite3.IntegrityError as error:
+            raise ProjectChangedError(
+                f"project {removal.name!r} got a new run while it was being deleted"
+            ) from error
+
+    def delete_project_directory(self, removal: ProjectRemoval) -> None:
+        _remove_tree(removal.directory)
 
     def save_run(self, run: Run) -> None:
         with self._connect() as conn:
@@ -322,6 +386,24 @@ class LocalRunStore:
 
     def _node_path(self, run_id: str, node_id: str) -> Path:
         return self._run_path(run_id) / "nodes" / validate_identifier(node_id, "node id")
+
+
+def _quoted(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _run_references(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    return [(row["table"], row["column"]) for row in conn.execute(RUN_REFERENCES)]
+
+
+def _remove_tree(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+        return
+    path.chmod(0o700)
+    for child in path.iterdir():
+        _remove_tree(child)
+    path.rmdir()
 
 
 def _project(row: sqlite3.Row) -> Project:
