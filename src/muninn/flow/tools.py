@@ -16,15 +16,20 @@ class SandboxError(Exception):
 
 
 class SourceSandbox:
-    """Read-only file access confined to one directory tree."""
+    """Read-only file access confined to one directory tree.
 
-    def __init__(self, root: Path) -> None:
+    `mount` is the path the tree is shown at: replies name a file as `mount/<path in the tree>`.
+    With no mount they name it by its path in the tree.
+    """
+
+    def __init__(self, root: Path, mount: str = "") -> None:
         self._root = root.resolve()
+        self._mount = mount
 
     def list_files(self, path: str = ".") -> str:
         directory = self._resolve(path)
         if not directory.is_dir():
-            raise SandboxError(f"{path!r} is not a directory")
+            raise SandboxError(f"{self._shown(path)!r} is not a directory")
         entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
         lines = [
             entry.name + "/" if entry.is_dir() else entry.name
@@ -37,12 +42,12 @@ class SourceSandbox:
     def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
         file = self._resolve(path)
         if not file.is_file():
-            raise SandboxError(f"{path!r} is not a file")
+            raise SandboxError(f"{self._shown(path)!r} is not a file")
         if start_line < 1 or (end_line is not None and end_line < start_line):
             raise SandboxError("line range must satisfy 1 <= start_line <= end_line")
         lines = _read_lines(file)
         if lines is None:
-            raise SandboxError(f"{path!r} is not a UTF-8 text file")
+            raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file")
         last = min(end_line or len(lines), start_line + MAX_READ_LINES - 1, len(lines))
         out: list[str] = []
         size = 0
@@ -53,7 +58,7 @@ class SourceSandbox:
                 out.append(f"... output cut at line {number - 1}; read the next range")
                 break
             out.append(line)
-        header = f"{path} ({len(lines)} lines)"
+        header = f"{self._shown(path)} ({len(lines)} lines)"
         return "\n".join([header, *out]) if out else f"{header}\n(no lines in range)"
 
     def grep(self, pattern: str, path: str = ".") -> str:
@@ -70,11 +75,22 @@ class SourceSandbox:
                 continue
             for number, line in enumerate(lines, start=1):
                 if expression.search(line):
-                    matches.append(f"{file.relative_to(self._root).as_posix()}:{number}:{line}")
+                    shown = self._shown(file.relative_to(self._root).as_posix())
+                    matches.append(f"{shown}:{number}:{line}")
                     if len(matches) >= MAX_GREP_MATCHES:
                         matches.append(f"... stopped after {MAX_GREP_MATCHES} matches")
                         return "\n".join(matches)
         return "\n".join(matches) or "(no matches)"
+
+    def text(self, path: str) -> str:
+        """The whole text of a UTF-8 file, unchanged."""
+        file = self._resolve(path)
+        if not file.is_file():
+            raise SandboxError(f"{self._shown(path)!r} is not a file")
+        try:
+            return file.read_text(encoding="utf-8", newline="")
+        except UnicodeDecodeError:
+            raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file") from None
 
     def line_count(self, path: str) -> int | None:
         try:
@@ -87,10 +103,18 @@ class SourceSandbox:
     def _resolve(self, path: str) -> Path:
         candidate = (self._root / path).resolve()
         if not candidate.is_relative_to(self._root):
-            raise SandboxError(f"{path!r} is outside the project source")
+            raise SandboxError(
+                f"{self._shown(path)!r} is outside {self._mount or 'the project source'}"
+            )
         if not candidate.exists():
-            raise SandboxError(f"{path!r} does not exist")
+            raise SandboxError(f"{self._shown(path)!r} does not exist")
         return candidate
+
+    def _shown(self, path: str) -> str:
+        if not self._mount:
+            return path
+        inside = path.strip("/")
+        return self._mount if inside in ("", ".") else f"{self._mount}/{inside}"
 
     def _walk(self, directory: Path) -> list[Path]:
         found: list[Path] = []
