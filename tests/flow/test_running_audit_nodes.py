@@ -32,7 +32,12 @@ from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
 from muninn.core import skills
-from muninn.core.errors import FlowLoadError, RunNotResumableError, UsageLimitError
+from muninn.core.errors import (
+    FlowLoadError,
+    ModelCallError,
+    RunNotResumableError,
+    UsageLimitError,
+)
 from muninn.core.flow import Flow
 from muninn.core.models import NodeRun, NodeStatus, Project, Run, RunStatus
 from muninn.core.pricing import Price, Rates
@@ -665,3 +670,53 @@ def test_a_budget_stop_keeps_the_tool_results_of_the_last_main_turn(env: Env) ->
     lines = env.store.read_messages(run.id, "audit")
     assert [line["role"] for line in lines] == ["system", "muninn", "assistant", "tool"]
     assert lines[-1]["tool_call_id"] == lines[-2]["tool_calls"][0]["id"]
+
+
+def fail_unit_two(error: Exception) -> Turn:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if messages[1].text.startswith("UNIT-2"):
+            raise error
+        return sub_answer(messages)
+
+    return answer
+
+
+def test_a_model_call_error_in_one_sub_agent_is_a_reply_and_the_audit_goes_on(env: Env) -> None:
+    long_line = "x" * 600
+    env.script.sub = fail_unit_two(ModelCallError(f"API call failed: {long_line}\nsecond line"))
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    replies = [output.text for output in tool_outputs(env.requests("main")[1].messages)]
+    assert replies == [
+        "answer to UNIT-1 check the router",
+        f"error: the sub-agent failed: {('API call failed: ' + long_line)[:500]}",
+        "answer to UNIT-3 check the parser",
+    ]
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert AuditOutput.from_json(saved).subagents == 3
+
+
+def test_a_model_call_error_in_the_main_conversation_fails_the_node(env: Env) -> None:
+    def refused(messages: Sequence[BaseMessage]) -> AIMessage:
+        raise ModelCallError("API call failed: main")
+
+    env.script.main = [refused]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).error == "API call failed: main"
+
+
+def test_an_unexpected_error_in_a_sub_agent_still_fails_the_node(env: Env) -> None:
+    env.script.sub = fail_unit_two(RuntimeError("bug in muninn"))
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).error == "bug in muninn"

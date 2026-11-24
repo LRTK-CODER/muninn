@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
-from muninn.core.errors import BudgetReachedError, UsageLimitError
+from muninn.core.errors import BudgetReachedError, ModelCallError, UsageLimitError
 from muninn.core.flow import AuditNode
 from muninn.core.results import AuditOutput
 from muninn.flow.audit_check import check_audit_output
@@ -26,6 +26,7 @@ from muninn.flow.transcript import Transcript
 
 MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
+MAX_ERROR_CHARACTERS = 500
 
 type Role = Literal["research", "general"]
 
@@ -236,6 +237,9 @@ class _Subagents:
             conversation = self._engine.open(spec, self._meter)
             try:
                 return conversation.send(message)
+            except ModelCallError as error:
+                first_line = (str(error).splitlines() or [""])[0]
+                return f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
             except BaseException as error:
                 self._meter.fail(error)
                 raise
