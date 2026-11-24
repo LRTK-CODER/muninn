@@ -492,6 +492,85 @@ def test_export_audit_refuses_a_destination_inside_the_output_folder(audited: Au
     assert not (audited.output_folder / "copy").exists()
 
 
+def other_export_appears_in(
+    monkeypatch: pytest.MonkeyPatch, destination: Path, *, then_fail: bool
+) -> None:
+    original = shutil.copyfile
+    seen: list[bool] = []
+
+    def copyfile(source: Any, target: Any, **options: Any) -> Any:
+        if not seen:
+            seen.append(True)
+            destination.mkdir(exist_ok=True)
+            (destination / REPORT_NAME).write_text("OTHER", encoding="utf-8")
+            (destination / "only-theirs.txt").write_text("theirs", encoding="utf-8")
+            if then_fail:
+                raise PermissionError(13, "injected failure", str(source))
+        return original(source, target, **options)
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+
+
+@needs_node
+def test_export_audit_does_not_merge_into_an_export_another_command_finished_meanwhile(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "exported"
+    other_export_appears_in(monkeypatch, destination, then_fail=False)
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert "is not an empty folder" in " ".join(result.output.split())
+    assert tree(destination) == {REPORT_NAME: "OTHER", "only-theirs.txt": "theirs"}
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".muninn-export-")]
+
+
+@needs_node
+def test_a_failed_export_does_not_delete_what_another_command_wrote_meanwhile(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "exported"
+    other_export_appears_in(monkeypatch, destination, then_fail=True)
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert tree(destination) == {REPORT_NAME: "OTHER", "only-theirs.txt": "theirs"}
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".muninn-export-")]
+
+
+def respelled(folder: Path) -> Path:
+    parts = list(folder.parts)
+    for index in range(len(parts) - 1, 0, -1):
+        if parts[index].swapcase() != parts[index]:
+            parts[index] = parts[index].swapcase()
+            return Path(*parts)
+    raise AssertionError(f"no letter to respell in {folder}")
+
+
+@needs_node
+def test_export_audit_refuses_a_destination_inside_the_output_folder_spelled_in_other_case(
+    audited: Audited, tmp_path: Path
+) -> None:
+    probe = tmp_path / "Probe"
+    probe.mkdir()
+    if not (tmp_path / "pROBE").exists():
+        pytest.skip("this filesystem tells upper case from lower case")
+    folder = audited.output_folder
+    before = tree(folder)
+    destination = respelled(folder) / "copy"
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1, result.output
+    assert "is inside the output folder" in result.output
+    assert tree(folder) == before
+    assert not (folder / "copy").exists()
+
+
 @needs_node
 def test_export_audit_refuses_a_destination_that_is_a_symbolic_link_to_an_empty_folder(
     audited: Audited, tmp_path: Path
