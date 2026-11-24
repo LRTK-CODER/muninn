@@ -13,6 +13,7 @@ from audit_fixtures import (
     ROUTER_REFS,
     confirmed_record,
     ledger_unit,
+    needs_validation_record,
     valid_ledger,
     valid_records,
     write_output,
@@ -264,6 +265,38 @@ def test_a_record_that_no_unit_lists_is_a_problem(tmp_path: Path) -> None:
 
     assert len(check.problems) == 1
     assert "orphan" in check.problems[0]
+
+
+def test_a_confirmed_record_is_a_problem_naming_its_fingerprint(tmp_path: Path) -> None:
+    check = check_audit_output(folder_with(tmp_path), FakeScripts())
+
+    assert len(check.problems) == 1
+    assert "src-handler-missing-check" in check.problems[0]
+    assert "needs_validation" in check.problems[0]
+
+
+def test_every_confirmed_record_is_named_and_the_others_are_not(tmp_path: Path) -> None:
+    folder = folder_with(
+        tmp_path,
+        records=[confirmed_record(), confirmed_record("second"), needs_validation_record("third")],
+        units=[ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check", "second", "third"))],
+    )
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(check.problems) == 2
+    assert "src-handler-missing-check" in check.problems[0]
+    assert "second" in check.problems[1]
+    assert not [problem for problem in check.problems if "third" in problem]
+
+
+def test_a_confirmed_record_of_an_incomplete_run_is_a_problem(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(check.problems) == 1
+    assert "src-handler-missing-check" in check.problems[0]
 
 
 def test_a_unit_fingerprint_without_a_record_is_a_problem_when_complete(tmp_path: Path) -> None:
