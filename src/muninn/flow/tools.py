@@ -1,7 +1,10 @@
 import functools
 import re
+import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from langchain_core.tools import BaseTool, StructuredTool
 
@@ -9,10 +12,26 @@ MAX_LIST_ENTRIES = 500
 MAX_READ_LINES = 2000
 MAX_READ_CHARS = 100_000
 MAX_GREP_MATCHES = 200
+EXCERPT_CHUNK_CHARACTERS = 65_536
 
 
 class SandboxError(Exception):
     pass
+
+
+class ExcerptTooLongError(SandboxError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Excerpt:
+    """The wanted lines of a file, unchanged.
+
+    `line_count` is the number of lines in the file.
+    """
+
+    text: str
+    line_count: int
 
 
 class SourceSandbox:
@@ -82,13 +101,21 @@ class SourceSandbox:
                         return "\n".join(matches)
         return "\n".join(matches) or "(no matches)"
 
-    def text(self, path: str) -> str:
-        """The whole text of a UTF-8 file, unchanged."""
+    def excerpt(self, path: str, start: int, end: int | None, room: int) -> Excerpt:
+        """Lines `start` to `end` (to the last line when `end` is None) of a UTF-8 file.
+
+        Lines break where `str.splitlines` breaks them, as in `read_file`. The file is read in
+        chunks to its end, so a file with bytes that are not UTF-8 anywhere is refused for every
+        range, and the text of lines outside the range is not kept. Raises ExcerptTooLongError as
+        soon as the wanted text is longer than `room` characters. A range that is not within the
+        file gives no text and the file's line count.
+        """
         file = self._resolve(path)
         if not file.is_file():
             raise SandboxError(f"{self._shown(path)!r} is not a file")
         try:
-            return file.read_text(encoding="utf-8", newline="")
+            with file.open(encoding="utf-8", newline="") as handle:
+                return _excerpt(handle, start, end, room)
         except UnicodeDecodeError:
             raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file") from None
 
@@ -127,6 +154,36 @@ class SourceSandbox:
             if resolved.is_file() and resolved.is_relative_to(self._root):
                 found.append(entry)
         return found
+
+
+def _excerpt(handle: TextIO, start: int, end: int | None, room: int) -> Excerpt:
+    wanted = start >= 1 and (end is None or end >= start)
+    first = start if wanted else 1
+    last = (sys.maxsize if end is None else end) if wanted else 0
+    kept: list[str] = []
+    size = 0
+    number = 1
+    unfinished = ""
+    while True:
+        chunk = handle.read(EXCERPT_CHUNK_CHARACTERS)
+        finished = (unfinished + chunk).splitlines(keepends=True)
+        unfinished = finished.pop() if finished and chunk else ""
+        low = max(first, number)
+        high = min(last, number + len(finished) - 1)
+        if low <= high:
+            taken = finished[low - number : high - number + 1]
+            kept.extend(taken)
+            size += sum(map(len, taken))
+        number += len(finished)
+        if not chunk:
+            return Excerpt("".join(kept), number - 1)
+        if first <= number <= last:
+            held = size + len(unfinished)
+        else:
+            unfinished = unfinished[-1:]
+            held = size
+        if held > room:
+            raise ExcerptTooLongError
 
 
 def _read_lines(file: Path) -> list[str] | None:
