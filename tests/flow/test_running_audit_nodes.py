@@ -328,7 +328,10 @@ def test_the_main_conversation_is_recorded_each_message_once_in_order(env: Env) 
         3,
         0,
     ]
-    assert lines[3]["content"] == "answer to UNIT-1 check the router"
+    asked = {call["id"]: call["args"]["prompt"] for call in lines[2]["tool_calls"]}
+    assert {line["tool_call_id"]: line["content"] for line in lines[3:6]} == {
+        call_id: f"answer to {prompt}" for call_id, prompt in asked.items()
+    }
     assert env.node(run).tool_calls == 6
 
 

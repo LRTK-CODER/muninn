@@ -1,13 +1,15 @@
 import contextvars
+from collections.abc import Callable
 from typing import Any, override
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import SummarizationMiddleware
+from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware, ToolCallRequest
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import Runnable, RunnableConfig
+from langgraph.types import Command
 
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ModelCalls
 
@@ -44,9 +46,32 @@ class LangChainAgentEngine:
             model,
             list(spec.tools),
             system_prompt=spec.instructions,
-            middleware=[summarizer],
+            middleware=[summarizer, _ToolReplies(spec.name, calls)],
         )
         return _Conversation(graph, _ModelCallBridge(spec.name, calls))
+
+
+class _ToolReplies(AgentMiddleware):
+    """Reports each tool reply to `ModelCalls` when its tool call ends, not when the next model
+    call sends it. The reply gets an id if it has none, and goes on to the agent as it is."""
+
+    def __init__(self, conversation: str, calls: ModelCalls) -> None:
+        super().__init__()
+        self._conversation = conversation
+        self._calls = calls
+
+    @override
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        result = handler(request)
+        if isinstance(result, ToolMessage):
+            if result.id is None:
+                result.id = str(uuid4())
+            self._calls.replied(self._conversation, result)
+        return result
 
 
 class _Conversation:

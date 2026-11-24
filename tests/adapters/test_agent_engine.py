@@ -43,6 +43,10 @@ class Recorder:
         with self.lock:
             self.heard.append(Heard(conversation, source, "finished", [received]))
 
+    def replied(self, conversation: str, reply: ToolMessage) -> None:
+        with self.lock:
+            self.heard.append(Heard(conversation, CallSource.AGENT, "replied", [reply]))
+
     def count(self, event: str, source: CallSource = CallSource.AGENT) -> int:
         return sum(1 for each in self.heard if each.event == event and each.source is source)
 
@@ -195,6 +199,7 @@ def test_a_conversation_opened_inside_a_tool_reports_only_to_its_own_name() -> N
         ("main", "finished"),
         ("sub-1", "starting"),
         ("sub-1", "finished"),
+        ("main", "replied"),
         ("main", "starting"),
         ("main", "finished"),
     ]
@@ -341,3 +346,34 @@ def test_a_long_conversation_keeps_about_as_much_memory_as_its_history() -> None
     assert reply == "done"
     assert history > turns * reply_characters
     assert kept < 8 * history, f"kept {kept:,} bytes for a history of {history:,} characters"
+
+
+def test_a_tool_reply_is_reported_when_its_tool_ends_and_the_model_gets_the_same_message() -> None:
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if tool_results(messages):
+            return text("done")
+        return tool_call("echo", {"word": "one"})
+
+    model = ScriptedChatModel(respond=respond, answer=unused)
+    recorder = Recorder()
+    spec = AgentSpec("main", chat(model), INSTRUCTIONS, [echo_tool()])
+
+    LangChainAgentEngine().open(spec, recorder).send("Start.")
+
+    assert [each.event for each in recorder.heard] == [
+        "starting",
+        "finished",
+        "replied",
+        "starting",
+        "finished",
+    ]
+    [reported] = recorder.heard[2].messages
+    sent = [m for m in recorder.heard[3].messages if isinstance(m, ToolMessage)]
+    assert reported.id is not None
+    assert [(m.id, m.text) for m in sent] == [(reported.id, "echo one")]
+    assert [type(m) for m in model.requests[-1].messages] == [
+        SystemMessage,
+        HumanMessage,
+        AIMessage,
+        ToolMessage,
+    ]
