@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import tracemalloc
@@ -438,6 +439,53 @@ def test_export_audit_copies_the_output_folder_file_for_file(
     assert result.exit_code == 0, result.output
     assert tree(destination) == tree(audited.output_folder)
     assert sorted(tree(destination)) == OUTPUT_FILES
+
+
+@needs_node
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+def test_export_audit_fills_an_existing_empty_folder_under_a_read_only_parent(
+    audited: Audited, tmp_path: Path
+) -> None:
+    parent = tmp_path / "locked"
+    destination = parent / "exported"
+    destination.mkdir(parents=True)
+    parent.chmod(0o555)
+    try:
+        result = export_audit(audited, destination)
+    finally:
+        parent.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert tree(destination) == tree(audited.output_folder)
+
+
+@needs_node
+def test_export_audit_fills_the_current_folder_when_it_is_empty_and_the_destination_is_a_dot(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    result = export_audit(audited, Path("."))
+
+    assert result.exit_code == 0, result.output
+    assert tree(here) == tree(audited.output_folder)
+
+
+@needs_node
+def test_export_audit_fills_an_existing_empty_folder_in_place(
+    audited: Audited, tmp_path: Path
+) -> None:
+    destination = tmp_path / "exported"
+    destination.mkdir()
+    before = destination.stat().st_ino
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert destination.stat().st_ino == before
+    assert tree(destination) == tree(audited.output_folder)
 
 
 @needs_node
