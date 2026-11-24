@@ -1,7 +1,10 @@
 import json
+import math
 import shutil
 import stat
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +16,7 @@ from audit_fixtures import (
     valid_ledger,
     valid_records,
 )
-from muninn.adapters.node_scripts import NodeSkillScripts
+from muninn.adapters.node_scripts import _HELPER_SOURCE, NodeSkillScripts
 from muninn.core.errors import ToolUnavailableError
 from muninn.core.skills import skill_path
 
@@ -262,3 +265,82 @@ def test_the_validators_report_a_missing_file_as_a_failed_run(
 
     assert not result.passed
     assert "Failed to read findings JSON" in result.output
+
+
+@needs_node
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, object()])
+def test_a_value_json_cannot_carry_is_a_value_error_not_an_unavailable_node(
+    scripts: NodeSkillScripts, value: object
+) -> None:
+    with pytest.raises(ValueError, match="JSON"):
+        scripts.coverage_id({**ROUTER_REFS, "surface": value})  # type: ignore[dict-item]
+    broken: Any = value
+    with pytest.raises(ValueError, match="JSON"):
+        scripts.sorted_ledger(broken)
+
+
+@pytest.mark.parametrize("value", [math.nan, object()])
+def test_node_is_not_started_for_a_value_json_cannot_carry(
+    scripts: NodeSkillScripts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    marker = tmp_path / "started"
+    fake_node(tmp_path / "bin", f"touch {marker}\necho '{{}}'")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    with pytest.raises(ValueError, match="JSON"):
+        scripts.coverage_id({**ROUTER_REFS, "surface": value})  # type: ignore[dict-item]
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("refs", [None, 3, "surface", ["surface", "boundary"], [("surface", "a")]])
+def test_coverage_id_needs_a_mapping(
+    scripts: NodeSkillScripts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refs: object
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    argument: Any = refs
+
+    with pytest.raises(ValueError, match="mapping"):
+        scripts.coverage_id(argument)
+
+
+@needs_node
+def test_the_helper_answers_with_an_error_for_a_request_that_is_not_json() -> None:
+    done = subprocess.run(  # noqa: S603
+        ["node", "-e", _HELPER_SOURCE],  # noqa: S607
+        input="not json",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "error" in json.loads(done.stdout)
+
+
+def test_the_reason_is_the_first_stderr_line_with_error_not_the_node_banner(
+    scripts: NodeSkillScripts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_node(
+        tmp_path / "bin",
+        "printf 'file.js:1\\nSyntaxError: Unexpected token\\n    at x\\n' >&2\n"
+        "printf '\\nNode.js v18.0.0\\n' >&2\n"
+        "exit 1",
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    with pytest.raises(ToolUnavailableError) as raised:
+        scripts.coverage_id(ROUTER_REFS)
+
+    assert "SyntaxError: Unexpected token" in str(raised.value)
+    assert "v18" not in str(raised.value)
+
+
+def test_the_reason_falls_back_to_the_last_stderr_line(
+    scripts: NodeSkillScripts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_node(tmp_path / "bin", "printf 'first\\nlast words\\n' >&2\nexit 1")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    with pytest.raises(ToolUnavailableError, match="last words"):
+        scripts.coverage_id(ROUTER_REFS)

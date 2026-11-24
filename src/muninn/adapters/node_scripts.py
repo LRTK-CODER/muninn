@@ -18,7 +18,7 @@ NOT_RUN = -1
 _HELPER_SOURCE = """
 const fs = require("node:fs");
 const path = require("node:path");
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
+let input;
 const load = (name) => require(path.join(input.skill_folder, name));
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const operations = {
@@ -50,6 +50,7 @@ const operations = {
 };
 let answer;
 try {
+  input = JSON.parse(fs.readFileSync(0, "utf8"));
   answer = { value: operations[input.operation]() };
 } catch (error) {
   answer = { error: String(error && error.message ? error.message : error) };
@@ -91,6 +92,10 @@ class NodeSkillScripts:
         return self._validator(FINDINGS_VALIDATOR, path)
 
     def coverage_id(self, canonical_refs: Mapping[str, str]) -> str:
+        if not isinstance(canonical_refs, Mapping):
+            raise ValueError(  # noqa: TRY004
+                "coverage_id needs a mapping of reference names to strings"
+            )
         answer = self._helper("coverage_id", dict(canonical_refs))
         if "error" in answer:
             raise ValueError(answer["error"])
@@ -125,12 +130,18 @@ class NodeSkillScripts:
         return ScriptRun.capture(done.returncode, done.stdout, done.stderr)
 
     def _helper(self, operation: str, data: object) -> dict[str, Any]:
+        try:
+            request = json.dumps(
+                {"skill_folder": str(self._folder), "operation": operation, "data": data},
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, RecursionError) as error:
+            raise ValueError(
+                f"The argument cannot be sent to the skill as JSON: {error}"
+            ) from error
         node = _find_node()
         if node is None:
             raise ToolUnavailableError(_NODE_MISSING)
-        request = json.dumps(
-            {"skill_folder": str(self._folder), "operation": operation, "data": data}
-        )
         try:
             done = subprocess.run(  # noqa: S603
                 [node, "-e", _HELPER_SOURCE],
@@ -158,7 +169,7 @@ class NodeSkillScripts:
             or ("value" in answer) == ("error" in answer)
         ):
             raise ToolUnavailableError(
-                f"Node.js could not run the skill's scripts: {_last_line(done.stderr)}"
+                f"Node.js could not run the skill's scripts: {_error_line(done.stderr)}"
             )
         return answer
 
@@ -182,6 +193,9 @@ def _first_line(text: str) -> str:
     return lines[0] if lines else "no reason given"
 
 
-def _last_line(text: str) -> str:
+def _error_line(text: str) -> str:
     lines = text.strip().splitlines()
+    for line in lines:
+        if "Error" in line:
+            return line
     return lines[-1] if lines else "no reason given"
