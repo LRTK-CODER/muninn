@@ -8,7 +8,6 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import Runnable, RunnableConfig
-from langgraph.checkpoint.memory import InMemorySaver
 
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ModelCalls
 
@@ -20,8 +19,10 @@ RECURSION_LIMIT = 1_000_000
 class LangChainAgentEngine:
     """Runs each conversation as its own LangChain `create_agent` graph.
 
-    Every conversation keeps its history in memory and is shortened by LangChain's summarizer once
-    it passes `summary_trigger_tokens`, keeping the last `summary_kept_messages` messages.
+    Every conversation keeps the messages its graph last returned and sends them, followed by the
+    next user message, with the next `send`. The summarizer shortens them once they pass
+    `summary_trigger_tokens`, keeping the last `summary_kept_messages` messages. Only the latest
+    messages are kept, so a `send` that raises leaves the conversation as it was before it.
     """
 
     def __init__(
@@ -44,20 +45,18 @@ class LangChainAgentEngine:
             list(spec.tools),
             system_prompt=spec.instructions,
             middleware=[summarizer],
-            checkpointer=InMemorySaver(),
         )
-        return _Conversation(graph, spec.name, _ModelCallBridge(spec.name, calls))
+        return _Conversation(graph, _ModelCallBridge(spec.name, calls))
 
 
 class _Conversation:
-    def __init__(self, graph: Runnable[Any, Any], name: str, bridge: "_ModelCallBridge") -> None:
+    def __init__(self, graph: Runnable[Any, Any], bridge: "_ModelCallBridge") -> None:
         self._graph = graph
-        self._name = name
         self._bridge = bridge
+        self._messages: list[BaseMessage] = []
 
     def send(self, message: str) -> str:
         config: RunnableConfig = {
-            "configurable": {"thread_id": self._name},
             "callbacks": [self._bridge],
             "recursion_limit": RECURSION_LIMIT,
         }
@@ -65,9 +64,10 @@ class _Conversation:
         # context, such as the tool call of a main agent that opened this sub-agent. An empty
         # context makes every conversation a run of its own that reports only to its own bridge.
         state = contextvars.Context().run(
-            self._graph.invoke, {"messages": [HumanMessage(message)]}, config
+            self._graph.invoke, {"messages": [*self._messages, HumanMessage(message)]}, config
         )
-        last = state["messages"][-1]
+        self._messages = state["messages"]
+        last = self._messages[-1]
         return last.text if isinstance(last, AIMessage) else ""
 
 
