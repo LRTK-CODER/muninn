@@ -599,6 +599,46 @@ def test_an_output_the_check_refuses_fails_the_node_and_stays(env: Env) -> None:
     assert (output / "REPORT.md").read_text(encoding="utf-8") == "# Report\n"
 
 
+class NoNode(NodeSkillScripts):
+    def prepare(self) -> None:
+        raise ToolUnavailableError("The audit flow needs Node.js, and it is not installed.")
+
+
+def test_a_start_without_node_ends_before_any_model_call_and_records_no_run(env: Env) -> None:
+    with pytest.raises(ToolUnavailableError, match=r"needs Node\.js"):
+        env.engine(scripts=NoNode).start(env.project, env.flow())
+
+    assert env.model.requests == []
+    assert env.store.list_runs() == []
+
+
+def test_a_resume_and_a_rerun_without_node_end_before_any_model_call(env: Env) -> None:
+    run = env.start()
+    assert run.status is RunStatus.FAILED
+    made = len(env.model.requests)
+
+    with pytest.raises(ToolUnavailableError, match=r"needs Node\.js"):
+        env.engine(scripts=NoNode).resume(run.id)
+    with pytest.raises(ToolUnavailableError, match=r"needs Node\.js"):
+        env.engine(scripts=NoNode).rerun(run.id, env.flow(), "audit")
+
+    assert len(env.model.requests) == made
+    assert [row.id for row in env.store.list_runs()] == [run.id]
+    assert env.store.get_run(run.id).status is RunStatus.FAILED
+
+
+def test_a_rerun_that_keeps_the_audit_node_needs_no_node(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+    env.model.answer = lambda messages: {"findings": []}
+    flow = env.flow(4, None, REPORT_NODE)
+    run = env.engine().start(env.project, flow)
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+
+    again = env.engine(scripts=NoNode).rerun(run.id, flow, "report")
+
+    assert again.status is RunStatus.SUCCEEDED, again.stop_reason
+
+
 def test_a_second_start_of_the_node_begins_with_an_empty_output_folder(env: Env) -> None:
     seen: list[list[str]] = []
 

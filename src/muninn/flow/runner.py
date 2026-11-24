@@ -400,7 +400,8 @@ class Engine:
                 f"audit node {node.id} cannot run: the engine was given no skill scripts"
             )
         try:
-            bundled = skill_digest(skill_path(node.skill.name))
+            folder = skill_path(node.skill.name)
+            bundled = skill_digest(folder)
         except SkillNotFoundError as error:
             raise FlowLoadError(f"audit node {node.id} cannot run: {error}") from error
         if bundled != node.skill.digest:
@@ -409,6 +410,7 @@ class Engine:
                 f"{node.skill.digest[:12]}, but the bundled skill is now at {bundled[:12]}. "
                 "Start a new run with the current flow."
             )
+        self.skill_scripts(folder).prepare()
 
     def _resolve(self, node: AgentNode | AuditNode, model: ModelSpec) -> Resolved:
         price = self.prices.get(model.name)
