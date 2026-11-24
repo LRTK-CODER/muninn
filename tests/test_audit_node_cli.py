@@ -319,3 +319,26 @@ def test_the_cost_label_is_unchanged_when_main_and_sub_agents_are_on_a_subscript
     assert match is not None, shown.output
     assert re.fullmatch(r"\$[\d.]+ \(subscription, API list price\)", match.group(1))
     assert match.group(1) in project.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_writes_out_a_control_character_in_a_tool_call_name(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    call = {"id": "c1", "name": "read\x1b[2Jfile", "args": {}}
+    line = {"role": "assistant", "content": "", "tool_calls": [call]}
+    store.append_message(run.id, "audit", line)
+    store.append_subagent_message(run.id, "audit", 1, line)
+
+    for command in (
+        ["node", "show", run.id, "audit"],
+        ["node", "show", run.id, "audit", "--subagent", "1"],
+    ):
+        shown = runner.invoke(app, command)
+
+        assert shown.exit_code == 0, shown.output
+        assert "\x1b" not in shown.output
+        assert "call read\\x1b[2Jfile(" in shown.output

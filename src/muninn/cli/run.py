@@ -448,5 +448,5 @@ def _span(record: SubagentRun) -> str:
 def _format_message(message: dict[str, Any]) -> str:
     lines = [visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
-        lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
+        lines.append(f"  call {visible(call['name'])}({json.dumps(call['args'])})")
     return "\n".join(lines)
