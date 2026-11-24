@@ -8,6 +8,7 @@ from muninn.core.audit import (
     VERDICTS,
     AuditCheck,
     ScriptRun,
+    confirmed_problems,
     fingerprint_problems,
     unfinished_unit_problems,
 )
@@ -49,6 +50,8 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
     )
     units = _read_json(output_dir / LEDGER_FILE)
     records = _read_json(output_dir / FINDINGS_FILE)
+    if records is not _UNREADABLE:
+        problems += confirmed_problems(records)
     if units is not _UNREADABLE and records is not _UNREADABLE:
         problems += fingerprint_problems(records, units, complete=run_status == "complete")
     if units is not _UNREADABLE and run_status == "complete":

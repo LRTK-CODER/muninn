@@ -110,14 +110,14 @@ def test_validate_findings_passes_valid_records_and_reports_a_broken_one(setup: 
     records = valid_records()
     setup.write(FINDINGS, json.dumps(records))
     passed = setup.call("validate_findings")
-    del records[0]["root_cause"]
+    del records[0]["claimed_root_cause"]
     setup.write(FINDINGS, json.dumps(records))
 
     failed = setup.call("validate_findings")
 
     assert passed.startswith("exit code 0\n")
     assert failed.startswith("exit code 1\n")
-    assert "root_cause" in failed
+    assert "claimed_root_cause" in failed
 
 
 @pytest.mark.parametrize("tool", ["validate_coverage_ledger", "validate_findings"])

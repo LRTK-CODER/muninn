@@ -289,7 +289,7 @@ def test_an_audit_run_succeeds_with_the_counts_of_its_output(env: Env) -> None:
     result = AuditOutput.from_json(saved)
     assert result.schema_id() == "audit-output/1"
     assert (result.run_status, result.incomplete_reason, result.subagents) == ("complete", None, 3)
-    assert result.records == {"confirmed": 1, "needs_validation": 1, "rejected": 1}
+    assert result.records == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
     assert result.ledger is not None
     assert result.ledger.passed
     assert result.findings is not None

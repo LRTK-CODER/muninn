@@ -86,13 +86,13 @@ def test_a_valid_findings_file_passes_and_a_broken_record_fails(
 ) -> None:
     records = valid_records()
     good = write_file(tmp_path, "good.json", json.dumps(records))
-    del records[0]["root_cause"]
+    del records[0]["claimed_root_cause"]
     bad = write_file(tmp_path, "bad.json", json.dumps(records))
 
     assert scripts.validate_findings(good).passed
     broken = scripts.validate_findings(bad)
     assert not broken.passed
-    assert "root_cause" in broken.output
+    assert "claimed_root_cause" in broken.output
 
 
 @needs_node
