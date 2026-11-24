@@ -1,4 +1,5 @@
 import shutil
+import stat
 from pathlib import Path
 
 import typer
@@ -53,10 +54,38 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
     nodes = _audit_nodes(store, run)
     if not nodes:
         fail(f"run {run.id} has no audit node, so there is no audit output to export")
-    node = nodes[-1]
+    if len(nodes) > 1:
+        names = ", ".join(node.node_id for node in nodes)
+        fail(
+            f"run {run.id} has {len(nodes)} audit nodes ({names}); this version exports a run "
+            "with one audit node"
+        )
+    [node] = nodes
     folder = store.node_output(run.id, node.node_id)
+    if node.status is not NodeStatus.SUCCEEDED:
+        kept = (
+            "it has no output folder"
+            if folder is None
+            else f"its output folder is kept in the run record at {folder}"
+        )
+        fail(
+            f"audit node {node.node_id} of run {run.id} is {node.status}, not succeeded, so "
+            f"there is no finished audit to export; {kept}"
+        )
     if folder is None:
         fail(f"audit node {node.node_id} of run {run.id} has no output folder")
+    try:
+        files, irregular = _scan(folder)
+    except OSError as error:
+        fail(f"cannot read the output folder {folder}: {error}")
+    if irregular is not None:
+        entry = irregular.relative_to(folder)
+        fail(
+            visible(
+                f"the output folder holds {entry}, which is not a regular file or folder; "
+                "nothing was copied"
+            )
+        )
     if destination.is_symlink() or (destination.exists() and not _is_empty_folder(destination)):
         fail(f"{destination} exists and is not an empty folder; export never overwrites or merges")
     if destination.resolve().is_relative_to(folder.resolve()):
@@ -65,9 +94,47 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
     try:
         shutil.copytree(folder, destination, symlinks=True, dirs_exist_ok=True)
     except OSError as error:
-        if created:
-            shutil.rmtree(destination, ignore_errors=True)
-        fail(f"cannot copy the output folder to {destination}: {error}")
+        clean = _clear(destination, remove=created)
+        left = (
+            f"nothing was left in {destination}"
+            if clean
+            else f"some files could not be removed from {destination}"
+        )
+        fail(f"cannot copy the output folder to {destination}: {error}; {left}")
+    noun = "file" if files == 1 else "files"
+    typer.echo(visible(f"Exported {files} {noun} to {destination}"))
+
+
+def _scan(folder: Path) -> tuple[int, Path | None]:
+    """The number of regular files under the folder, and the first entry that is neither a
+    regular file nor a folder, a symbolic link included."""
+    files = 0
+    pending = [folder]
+    while pending:
+        for entry in sorted(pending.pop().iterdir()):
+            mode = entry.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                pending.append(entry)
+            elif stat.S_ISREG(mode):
+                files += 1
+            else:
+                return files, entry
+    return files, None
+
+
+def _clear(destination: Path, *, remove: bool) -> bool:
+    if remove:
+        shutil.rmtree(destination, ignore_errors=True)
+        return not destination.exists()
+    try:
+        for child in destination.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+        return not any(destination.iterdir())
+    except OSError:
+        return False
 
 
 def _is_empty_folder(path: Path) -> bool:

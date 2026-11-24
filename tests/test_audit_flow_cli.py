@@ -2,7 +2,7 @@ import json
 import re
 import shutil
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -435,27 +435,160 @@ def test_export_audit_of_a_node_with_no_output_folder_is_an_error(
     assert not destination.exists()
 
 
+def in_status(audited: Audited, status: NodeStatus) -> None:
+    [node] = audited.store.list_node_runs(audited.run.id)
+    audited.store.save_node_run(replace(node, status=status))
+
+
+def assert_refused(result: Result, destination: Path) -> None:
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert not destination.exists()
+
+
 @needs_node
-def test_export_audit_does_not_follow_a_symbolic_link_in_the_output_folder(
+def test_export_audit_refuses_a_run_with_two_audit_nodes_and_names_them(
     audited: Audited, tmp_path: Path
 ) -> None:
-    secret = tmp_path / "outside" / "secret.txt"
-    secret.parent.mkdir()
-    secret.write_text("TOP-SECRET", encoding="utf-8")
-    (audited.output_folder / "leak.txt").symlink_to(secret)
-    (audited.output_folder / "leak-folder").symlink_to(secret.parent, target_is_directory=True)
+    [first] = audited.store.list_node_runs(audited.run.id)
+    audited.store.save_node_run(replace(first, node_id="second", position=1))
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert_refused(result, destination)
+    assert "2 audit nodes (audit, second)" in result.output
+    assert "exports a run with one audit node" in " ".join(result.output.split())
+
+
+@needs_node
+def test_export_audit_refuses_a_failed_node_and_says_where_its_folder_is_kept(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    audited = run_audit_flow(server, muninn_home, tmp_path, {REPORT_NAME: REPORT})
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert audited.run.status is RunStatus.FAILED
+    assert_refused(result, destination)
+    text = " ".join(result.output.split())
+    assert "audit node audit of run" in text
+    assert "failed" in text
+    assert "kept in the run record" in text
+    assert str(audited.output_folder) in text
+
+
+@needs_node
+def test_export_audit_refuses_a_node_that_is_still_running(
+    audited: Audited, tmp_path: Path
+) -> None:
+    in_status(audited, NodeStatus.RUNNING)
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert_refused(result, destination)
+    assert "running" in result.output
+    assert str(audited.output_folder) in " ".join(result.output.split())
+
+
+@needs_node
+@pytest.mark.parametrize("planted", ["file-link", "folder-link", "nested-link"])
+def test_export_audit_refuses_an_output_folder_with_a_symbolic_link_and_copies_nothing(
+    audited: Audited, tmp_path: Path, planted: str
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("TOP-SECRET", encoding="utf-8")
+    folder = audited.output_folder
+    if planted == "file-link":
+        (folder / "leak.txt").symlink_to(outside / "secret.txt")
+    elif planted == "folder-link":
+        (folder / "leak-folder").symlink_to(outside, target_is_directory=True)
+    else:
+        (folder / "notes").mkdir()
+        (folder / "notes" / "leak.txt").symlink_to(outside / "secret.txt")
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert_refused(result, destination)
+    expected = {
+        "file-link": "leak.txt",
+        "folder-link": "leak-folder",
+        "nested-link": "notes/leak.txt",
+    }
+    assert f"'{expected[planted]}'" in result.output or expected[planted] in result.output
+    assert "TOP-SECRET" not in result.output
+
+
+@needs_node
+def test_export_audit_writes_out_a_control_character_in_the_name_of_a_refused_entry(
+    audited: Audited, tmp_path: Path
+) -> None:
+    (audited.output_folder / "bad\x1b[2Jname").symlink_to(tmp_path)
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert_refused(result, destination)
+    assert "\x1b" not in result.output
+    assert "bad\\x1b[2Jname" in result.output
+
+
+@needs_node
+@pytest.mark.parametrize("existing", ["absent", "empty"])
+def test_a_copy_that_fails_leaves_nothing_in_the_destination(
+    audited: Audited, tmp_path: Path, existing: str
+) -> None:
+    unreadable = audited.output_folder / "run-metadata.json"
+    unreadable.chmod(0)
+    destination = tmp_path / "exported"
+    if existing == "empty":
+        destination.mkdir()
+    try:
+        result = export_audit(audited, destination)
+    finally:
+        unreadable.chmod(0o644)
+
+    assert result.exit_code == 1, result.output
+    assert destination.exists() is (existing == "empty")
+    assert list(destination.rglob("*")) == []
+    assert "Traceback" not in result.output
+    text = " ".join(result.output.split())
+    assert "cannot copy the output folder" in text
+    assert "nothing was left" in text
+
+
+@needs_node
+def test_export_audit_prints_one_line_with_the_number_of_files_and_the_destination(
+    audited: Audited, tmp_path: Path
+) -> None:
+    (audited.output_folder / "notes").mkdir()
+    (audited.output_folder / "notes" / "extra.md").write_text("x", encoding="utf-8")
     destination = tmp_path / "exported"
 
     result = export_audit(audited, destination)
 
     assert result.exit_code == 0, result.output
-    assert (destination / "leak.txt").is_symlink()
-    assert (destination / "leak-folder").is_symlink()
-    assert "TOP-SECRET" not in {
-        path.read_text(encoding="utf-8")
-        for path in destination.rglob("*")
-        if path.is_file(follow_symlinks=False)
-    }
+    assert result.stdout == f"Exported 5 files to {destination}\n"
+
+
+@needs_node
+def test_export_audit_says_file_in_the_singular_for_one_file(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    audited = run_audit_flow(server, muninn_home, tmp_path)
+    for path in audited.output_folder.iterdir():
+        if path.name != REPORT_NAME:
+            path.unlink()
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"Exported 1 file to {destination}\n"
 
 
 @needs_node
