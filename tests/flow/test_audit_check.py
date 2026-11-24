@@ -313,6 +313,15 @@ def test_unreadable_json_gives_problems_and_no_exception(tmp_path: Path) -> None
     assert [problem for problem in check.problems if "run-metadata.json" in problem]
 
 
+def test_json_nested_too_deep_to_parse_gives_no_exception(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path)
+    (folder / "findings.json").write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+
+
 def test_records_are_counted_per_verdict(tmp_path: Path) -> None:
     folder = folder_with(tmp_path, records=valid_records(), units=[])
 

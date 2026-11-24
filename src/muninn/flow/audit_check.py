@@ -113,7 +113,7 @@ def _read_json(path: Path) -> object:
         if len(data) > MAX_READ_BYTES:
             return _UNREADABLE
         return json.loads(data.decode("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return _UNREADABLE
 
 
