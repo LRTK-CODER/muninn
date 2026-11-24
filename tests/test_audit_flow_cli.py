@@ -26,7 +26,7 @@ from muninn.adapters.codex import CodexProvider, auth_path
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
-from muninn.cli.audit_output import MAX_REPORT_CHARACTERS
+from muninn.cli.audit_output import MAX_REPORT_CHARACTERS, STAGING_PREFIX
 from muninn.core.flow import BUNDLED_FLOWS
 from muninn.core.models import NodeStatus, Run, RunStatus, SubagentStatus
 from muninn.core.results import RESULT_SCHEMAS, AuditOutput
@@ -441,6 +441,19 @@ def test_export_audit_copies_the_output_folder_file_for_file(
 
 
 @needs_node
+def test_export_audit_gives_the_exported_folder_the_mode_of_the_output_folder(
+    audited: Audited, tmp_path: Path
+) -> None:
+    audited.output_folder.chmod(0o750)
+    destination = tmp_path / "deep" / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert destination.stat().st_mode & 0o7777 == 0o750
+
+
+@needs_node
 def test_export_audit_accepts_the_longer_option_name(audited: Audited, tmp_path: Path) -> None:
     destination = tmp_path / "exported"
 
@@ -524,7 +537,7 @@ def test_export_audit_does_not_merge_into_an_export_another_command_finished_mea
     assert "Traceback" not in result.output
     assert "is not an empty folder" in " ".join(result.output.split())
     assert tree(destination) == {REPORT_NAME: "OTHER", "only-theirs.txt": "theirs"}
-    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".muninn-export-")]
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(STAGING_PREFIX)]
 
 
 @needs_node
@@ -539,7 +552,7 @@ def test_a_failed_export_does_not_delete_what_another_command_wrote_meanwhile(
     assert result.exit_code == 1, result.output
     assert "Traceback" not in result.output
     assert tree(destination) == {REPORT_NAME: "OTHER", "only-theirs.txt": "theirs"}
-    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".muninn-export-")]
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(STAGING_PREFIX)]
 
 
 def respelled(folder: Path) -> Path:
@@ -771,7 +784,7 @@ def test_a_copy_that_fails_leaves_nothing_in_the_destination(
     assert "Traceback" not in result.output
     text = " ".join(result.output.split())
     assert "cannot copy the output folder" in text
-    assert "nothing was left" in text
+    assert "nothing was left behind" in text
 
 
 @needs_node

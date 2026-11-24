@@ -1,5 +1,6 @@
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 
 import typer
@@ -13,6 +14,7 @@ from muninn.core.results import AuditOutput, Findings, parse_result
 
 REPORT_FILE = "REPORT.md"
 MAX_REPORT_CHARACTERS = 100_000
+STAGING_PREFIX = ".muninn-export-"
 
 
 def _audit_nodes(store: LocalRunStore, run: Run) -> list[NodeRun]:
@@ -99,19 +101,32 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
         fail(f"{destination} exists and is not an empty folder; export never overwrites or merges")
     if _is_inside(destination, folder):
         fail(f"{destination} is inside the output folder it would copy")
-    created = not destination.exists()
-    try:
-        shutil.copytree(folder, destination, symlinks=True, dirs_exist_ok=True)
-    except OSError as error:
-        clean = _clear(destination, remove=created)
-        left = (
-            f"nothing was left in {destination}"
-            if clean
-            else f"some files could not be removed from {destination}"
-        )
-        fail(f"cannot copy the output folder to {destination}: {error}; {left}")
+    _publish(folder, destination)
     noun = "file" if files == 1 else "files"
     typer.echo(visible(f"Exported {files} {noun} to {destination}"))
+
+
+def _publish(folder: Path, destination: Path) -> None:
+    staged: Path | None = None
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        staged = Path(tempfile.mkdtemp(dir=destination.parent, prefix=STAGING_PREFIX))
+        shutil.copytree(folder, staged, symlinks=True, dirs_exist_ok=True)
+        # rename(2) replaces an empty folder and fails on a folder that has files, so of two
+        # exports to one destination exactly one is published whole.
+        staged.rename(destination)
+    except OSError as error:
+        left = "nothing was left behind"
+        if staged is not None:
+            shutil.rmtree(staged, ignore_errors=True)
+            if staged.exists():
+                left = f"some files could not be removed from {staged}"
+        if destination.is_symlink() or (destination.exists() and not _is_empty_folder(destination)):
+            fail(
+                f"{destination} exists and is not an empty folder; export never overwrites or "
+                f"merges; {left}"
+            )
+        fail(f"cannot copy the output folder to {destination}: {error}; {left}")
 
 
 def _scan(folder: Path) -> tuple[int, Path | None]:
@@ -129,21 +144,6 @@ def _scan(folder: Path) -> tuple[int, Path | None]:
             else:
                 return files, entry
     return files, None
-
-
-def _clear(destination: Path, *, remove: bool) -> bool:
-    if remove:
-        shutil.rmtree(destination, ignore_errors=True)
-        return not destination.exists()
-    try:
-        for child in destination.iterdir():
-            if child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child, ignore_errors=True)
-            else:
-                child.unlink(missing_ok=True)
-        return not any(destination.iterdir())
-    except OSError:
-        return False
 
 
 def _is_inside(destination: Path, folder: Path) -> bool:
