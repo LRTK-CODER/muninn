@@ -5,6 +5,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
@@ -42,7 +43,8 @@ class Folders:
 
     Reads never leave the root a path names. Writes go only to a writable root, never to the root
     itself, never through `..`, and never to a place that resolves outside the root. The tool
-    calls of one reply run at the same time, so writes and edits take turns.
+    calls of one reply run at the same time, so writes and edits take turns. A file is replaced
+    whole: a reader sees the old text or the new one, and a write that fails leaves the old one.
     """
 
     def __init__(self, roots: Sequence[Root]) -> None:
@@ -132,9 +134,15 @@ class Folders:
 
 
 def _write(target: Path, content: str) -> None:
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
-        handle.write(content)
+    temporary = target.with_name(f".muninn-write-{uuid4().hex}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _listed(prefixes: Sequence[str]) -> str:
