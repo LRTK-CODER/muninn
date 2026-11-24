@@ -225,10 +225,11 @@ def _checked(output: Path, scripts: SkillScripts) -> AuditCheck:
 
 
 class _Meter:
-    """The node's ModelCalls. It records each conversation in its own transcript, each message
-    once and in order. Before every call it records the messages the call sends, then refuses the
-    call if a sub-agent has failed or the allowance is spent. A summarizer's reply is counted in
-    the conversation it shortens.
+    """The node's ModelCalls. It records each conversation in its own transcript, in order. Before
+    every call it records the messages the call sends, each once, then refuses the call if a
+    sub-agent has failed or the allowance is spent. Every reply is recorded and counted when its
+    call finishes, whatever its id. A summarizer's reply is counted in the conversation it
+    shortens.
 
     Sub-agents call it from their own threads, so one lock guards all of it, the progress events
     the transcripts emit included. Once a sub-agent has failed, it refuses every later call of the
@@ -260,10 +261,11 @@ class _Meter:
 
     def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
         with self._lock:
+            transcript = self._conversations[conversation]
             if source is CallSource.AGENT:
-                self._record(conversation, received)
+                transcript.add(_role(received, conversation), received)
             else:
-                self._conversations[conversation].count(received)
+                transcript.count(received)
 
     def fail(self, error: BaseException) -> None:
         with self._lock:
