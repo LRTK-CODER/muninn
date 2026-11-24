@@ -51,6 +51,26 @@ def test_a_record_that_no_unit_lists_is_a_problem_in_every_run() -> None:
         assert "result_fingerprints" in problems[0]
 
 
+def test_a_record_listed_only_in_an_archived_attempt_is_not_a_problem() -> None:
+    reopened = {
+        "coverage_id": "u1",
+        "result_fingerprints": [],
+        "attempts": [{"result_fingerprints": ["earlier"]}, "not an attempt", {"wave": 1}],
+    }
+
+    assert fingerprint_problems([record("earlier")], [reopened], complete=True) == []
+
+
+def test_an_archived_fingerprint_needs_no_record() -> None:
+    reopened = {
+        "coverage_id": "u1",
+        "result_fingerprints": [],
+        "attempts": [{"result_fingerprints": ["dropped"]}],
+    }
+
+    assert fingerprint_problems([], [reopened], complete=True) == []
+
+
 def test_a_unit_fingerprint_without_a_record_is_a_problem_only_when_complete() -> None:
     units = [unit("u1", "a"), unit("u2", "unvalidated")]
 

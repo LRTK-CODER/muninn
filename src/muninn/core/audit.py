@@ -40,18 +40,19 @@ class AuditCheck(BaseModel):
 def fingerprint_problems(records: object, ledger_units: object, *, complete: bool) -> list[str]:
     """Where the fingerprints of findings.json and of the coverage ledger disagree.
 
-    Every record needs a ledger unit that lists its fingerprint. A complete run also needs a record
-    for every fingerprint a unit lists. An incomplete run keeps unvalidated candidates in the ledger
-    only, so that direction is not checked for it. Malformed shapes are skipped: the validators
-    report them.
+    Every record needs a ledger unit that lists its fingerprint, in its live state or in one of its
+    archived attempts. A complete run also needs a record for every fingerprint a live unit lists.
+    An incomplete run keeps unvalidated candidates in the ledger only, so that direction is not
+    checked for it. Malformed shapes are skipped: the validators report them.
     """
     recorded = _recorded_fingerprints(records)
     listed = _listed_fingerprints(ledger_units)
+    archived = _archived_fingerprints(ledger_units)
     problems = [
         f"findings.json has a record with fingerprint {fingerprint}, but no coverage ledger unit "
         "lists it in result_fingerprints; list it in the unit that produced it."
         for fingerprint in recorded
-        if fingerprint not in listed
+        if fingerprint not in listed and fingerprint not in archived
     ]
     if complete:
         problems += [
@@ -86,4 +87,17 @@ def _listed_fingerprints(ledger_units: object) -> dict[str, str]:
         for fingerprint in unit["result_fingerprints"]:
             if isinstance(fingerprint, str):
                 found.setdefault(fingerprint, name)
+    return found
+
+
+def _archived_fingerprints(ledger_units: object) -> set[str]:
+    found: set[str] = set()
+    if not isinstance(ledger_units, list):
+        return found
+    for unit in ledger_units:
+        attempts = unit.get("attempts") if isinstance(unit, dict) else None
+        for attempt in attempts if isinstance(attempts, list) else []:
+            fingerprints = attempt.get("result_fingerprints") if isinstance(attempt, dict) else None
+            if isinstance(fingerprints, list):
+                found.update(entry for entry in fingerprints if isinstance(entry, str))
     return found

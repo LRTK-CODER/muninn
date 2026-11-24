@@ -15,7 +15,6 @@ LEDGER_VALIDATOR = "validate-coverage-ledger.cjs"
 FINDINGS_VALIDATOR = "validate-findings.cjs"
 NOT_RUN = -1
 
-# Fixed source: the caller's data and the skill folder arrive on stdin, never in the code.
 _HELPER_SOURCE = """
 const fs = require("node:fs");
 const path = require("node:path");
