@@ -18,6 +18,7 @@ from folder_cases import (
     write_target,
 )
 from muninn.flow.folders import (
+    MAX_ATTACHED_CHARACTERS,
     Attachment,
     Folders,
     Root,
@@ -217,3 +218,31 @@ def test_a_bad_attachment_is_refused(layout: Layout, attachment: Attachment) -> 
         attached_text(layout.folders(output_writable=False), [attachment])
 
     assert SECRET not in str(refused.value)
+
+
+def test_attached_text_up_to_the_cap_is_appended(layout: Layout) -> None:
+    folders = layout.folders(output_writable=False)
+    (layout.target / "big.txt").write_text("", encoding="utf-8")
+    overhead = len(attached_text(folders, [Attachment(path="/target/big.txt")]))
+    (layout.target / "big.txt").write_text(
+        "x" * (MAX_ATTACHED_CHARACTERS - overhead), encoding="utf-8"
+    )
+
+    text = attached_text(folders, [Attachment(path="/target/big.txt")])
+
+    assert len(text) == MAX_ATTACHED_CHARACTERS
+
+
+def test_attached_text_above_the_cap_is_refused_with_the_numbers(layout: Layout) -> None:
+    folders = layout.folders(output_writable=False)
+    (layout.target / "big.txt").write_text("x" * 150_000, encoding="utf-8")
+    attachments = [Attachment(path="/target/big.txt")] * 2
+    asked = len(attached_text(folders, attachments[:1])) * 2
+
+    with pytest.raises(SandboxError) as refused:
+        attached_text(folders, attachments)
+
+    message = str(refused.value)
+    assert f"{asked:,}" in message
+    assert f"{MAX_ATTACHED_CHARACTERS:,}" in message
+    assert "line range" in message

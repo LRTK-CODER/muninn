@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from muninn.flow.tools import SandboxError, SourceSandbox
 
+MAX_ATTACHED_CHARACTERS = 200_000
+
 
 @dataclass(frozen=True, slots=True)
 class Root:
@@ -126,7 +128,7 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
     """The text to append to a prompt: each attached file, or its line range, unchanged.
 
     Each one sits inside a marker that names its path and range. Raises SandboxError for a path the
-    folders refuse or a range the file does not have.
+    folders refuse, a range the file does not have, or a total above MAX_ATTACHED_CHARACTERS.
     """
     parts: list[str] = []
     for attachment in attachments:
@@ -144,7 +146,13 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
             text = "".join(lines[start - 1 : end])
             marker += f' lines="{start}-{end}"'
         parts.append(f"\n\n<attached {marker}>\n{text}\n</attached>")
-    return "".join(parts)
+    appended = "".join(parts)
+    if len(appended) > MAX_ATTACHED_CHARACTERS:
+        raise SandboxError(
+            f"the attachments are {len(appended):,} characters, and one spawn_subagent call may "
+            f"attach at most {MAX_ATTACHED_CHARACTERS:,}; attach a line range of the file instead"
+        )
+    return appended
 
 
 def read_tools(folders: Folders) -> list[BaseTool]:

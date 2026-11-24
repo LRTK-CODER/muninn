@@ -720,3 +720,27 @@ def test_an_unexpected_error_in_a_sub_agent_still_fails_the_node(env: Env) -> No
 
     assert run.status is RunStatus.FAILED
     assert env.node(run).error == "bug in muninn"
+
+
+def test_attachments_above_the_cap_start_no_sub_agent(env: Env) -> None:
+    source = env.store.source_dir("demo")
+    (source / "big.txt").write_text("x" * 150_000, encoding="utf-8")
+    env.script.main = [
+        lambda messages: calls(
+            spawn("UNIT-1", attachments=[{"path": "/target/big.txt"}] * 2),
+            spawn("UNIT-2"),
+        ),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    replies = [output.text for output in tool_outputs(env.requests("main")[1].messages)]
+    assert replies[0].startswith("error: no sub-agent started")
+    assert "line range" in replies[0]
+    assert replies[1] == "answer to UNIT-2"
+    assert len(env.requests("research")) == 1
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert AuditOutput.from_json(saved).subagents == 1
