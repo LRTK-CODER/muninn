@@ -144,3 +144,18 @@ def test_a_finished_node_shows_how_many_issues_are_left_after_review() -> None:
 
     assert out.getvalue().splitlines()[1].endswith("tokens 210k/9.4k  2 issues left")
     assert out.getvalue().splitlines()[3].endswith("tokens 210k/9.4k  1 issue left")
+
+
+def test_the_live_status_line_writes_out_a_control_character_of_a_tool_name() -> None:
+    out = StringIO()
+    console = Console(file=out, force_terminal=True, width=100, color_system=None)
+    progress = RunProgress(console)
+    progress(NodeStarted("audit", 0, 1))
+    progress(NodeProgress("audit", "evil\x1b[2J‮name", 1, 1, 1))
+
+    console.print(progress)
+
+    shown = out.getvalue()
+    assert "\x1b[2J" not in shown
+    assert "‮" not in shown
+    assert "last: evil\\x1b[2J\\u202ename" in shown
