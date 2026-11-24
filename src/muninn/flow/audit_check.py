@@ -64,7 +64,7 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
         run_status=run_status,
         incomplete_reason=incomplete_reason,
         records=_count_verdicts(records),
-        problems=problems,
+        problems=[_encodable(problem) for problem in problems],
     )
 
 
@@ -76,6 +76,10 @@ def _unreadable_problems(name: str, validated: ScriptRun | None, parsed: object)
         f"the other files. Rewrite it as plain UTF-8 JSON of at most {MAX_READ_BYTES} bytes, with "
         "each property appearing once in an object and numbers of ordinary size."
     ]
+
+
+def _encodable(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _validated(
