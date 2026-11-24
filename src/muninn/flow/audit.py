@@ -30,6 +30,7 @@ from muninn.flow.transcript import Transcript
 MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
 MAX_ERROR_CHARACTERS = 500
+MAX_CHECK_ROUNDS = 2
 
 ROLE_WORK: Mapping[SubagentRole, str] = {
     "research": "you explore the source in focus and check facts",
@@ -123,6 +124,16 @@ def _listed(problems: Sequence[str]) -> str:
     return "\n".join(f"- {problem}" for problem in problems)
 
 
+def _correction(problems: Sequence[str], round_number: int) -> str:
+    return (
+        "muninn checked the output folder after you stopped, and it did not pass:\n"
+        f"{_listed(problems)}\n\n"
+        f"Fix every problem in {OUTPUT}, then finish again. muninn checks again after you stop. "
+        f"This is correction {round_number} of {MAX_CHECK_ROUNDS}; a result that still has "
+        "problems after the last one fails the audit."
+    )
+
+
 class SubagentFailedError(Exception):
     pass
 
@@ -148,6 +159,10 @@ def run_audit(
     save_subagent: Callable[[SubagentRun], None],
 ) -> AuditOutput:
     """Run the main agent until it stops, then check the output folder it wrote.
+
+    A check with problems goes back to the main conversation as a message, at most
+    MAX_CHECK_ROUNDS times. The node fails only when the last check still has problems.
+
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
     """
@@ -157,8 +172,14 @@ def run_audit(
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
     script_tools = AuditScriptTools(folders, task.output, scripts).tools()
     tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
-    engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter).send(task.node.task)
+    conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
+    conversation.send(task.node.task)
     check = check_audit_output(task.output, scripts)
+    for round_number in range(1, MAX_CHECK_ROUNDS + 1):
+        if not check.problems:
+            break
+        conversation.send(_correction(check.problems, round_number))
+        check = check_audit_output(task.output, scripts)
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
     return AuditOutput(
