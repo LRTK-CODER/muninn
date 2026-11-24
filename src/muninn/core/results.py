@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Literal, Self, get_args
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_core import to_jsonable_python
 
+from muninn.core.audit import ScriptRun
 from muninn.core.models import JsonObject
 
 _PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
@@ -719,6 +720,21 @@ class ToolOutput(NodeResult):
     output: Any
 
 
+class AuditOutput(NodeResult):
+    """A finished audit: how it ended, how many records it holds, and what the validators said."""
+
+    name: ClassVar[str] = "audit-output"
+    version: ClassVar[int] = 1
+
+    run_status: str
+    incomplete_reason: str | None
+    records: dict[str, int]
+    subagents: int = Field(ge=0)
+    ledger: ScriptRun
+    findings: ScriptRun
+    files: list[str]
+
+
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
     schema.name: schema
     for schema in (
@@ -729,6 +745,7 @@ RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
         Report,
         FindingReports,
         ToolOutput,
+        AuditOutput,
     )
 }
 
