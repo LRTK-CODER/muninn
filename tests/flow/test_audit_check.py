@@ -20,7 +20,7 @@ from audit_fixtures import (
     write_output,
 )
 from muninn.adapters.node_scripts import NodeSkillScripts
-from muninn.core.audit import ScriptRun
+from muninn.core.audit import AuditCheck, ScriptRun
 from muninn.core.skills import skill_path
 from muninn.flow.audit_check import check_audit_output
 
@@ -470,3 +470,97 @@ def test_a_broken_output_fails_the_real_validators(tmp_path: Path, real: NodeSki
     assert len(check.problems) == 1
     assert "findings.json" in check.problems[0]
     assert "claimed_root_cause" in check.problems[0]
+
+
+HUGE_NUMBER = "1" * 5000
+
+
+def unreadable_problems(check: AuditCheck, name: str) -> list[str]:
+    return [
+        problem for problem in check.problems if name in problem and "could not read" in problem
+    ]
+
+
+def test_a_findings_file_the_validator_passes_but_python_cannot_parse_is_a_problem(
+    tmp_path: Path, real: NodeSkillScripts
+) -> None:
+    folder = write_output(
+        tmp_path / "out",
+        ledger=valid_ledger(real, FINGERPRINTS),
+        records=[confirmed_record(), needs_validation_record(), rejected_record()],
+    )
+    text = (folder / "findings.json").read_text(encoding="utf-8")
+    earlier = f'"verdict": {HUGE_NUMBER}, "verdict": "confirmed"'
+    (folder / "findings.json").write_text(
+        text.replace('"verdict": "confirmed"', earlier, 1), encoding="utf-8"
+    )
+
+    check = check_audit_output(folder, real)
+
+    assert check.findings is not None
+    assert check.findings.passed
+    assert len(unreadable_problems(check, "findings.json")) == 1
+
+
+def test_a_ledger_file_the_validator_passes_but_python_cannot_parse_is_a_problem(
+    tmp_path: Path, real: NodeSkillScripts
+) -> None:
+    folder = write_output(
+        tmp_path / "out", ledger=valid_ledger(real, FINGERPRINTS), records=valid_records()
+    )
+    text = (folder / "coverage-ledger.json").read_text(encoding="utf-8")
+    earlier = f'"status": {HUGE_NUMBER}, "status": "candidate"'
+    (folder / "coverage-ledger.json").write_text(
+        text.replace('"status": "candidate"', earlier, 1), encoding="utf-8"
+    )
+
+    check = check_audit_output(folder, real)
+
+    assert check.ledger is not None
+    assert check.ledger.passed
+    assert len(unreadable_problems(check, "coverage-ledger.json")) == 1
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_a_file_over_the_read_limit_that_a_validator_passed_is_a_problem(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path)
+    with (folder / name).open("a", encoding="utf-8") as handle:
+        handle.write(" " * (5 * 1024 * 1024))
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(unreadable_problems(check, name)) == 1
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_an_unreadable_file_that_the_validator_rejected_gets_only_the_validators_problem(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path)
+    (folder / name).write_text("{not json", encoding="utf-8")
+    failed = ScriptRun(exit_code=1, output="ERROR: not json\n")
+    scripts = (
+        FakeScripts(ledger=failed)
+        if name == "coverage-ledger.json"
+        else FakeScripts(findings=failed)
+    )
+
+    check = check_audit_output(folder, scripts)
+
+    assert len(check.problems) == 1
+    assert "did not pass" in check.problems[0]
+    assert name in check.problems[0]
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_an_unreadable_file_that_an_incomplete_run_never_wrote_is_no_problem(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+    (folder / name).unlink()
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert unreadable_problems(check, name) == []
