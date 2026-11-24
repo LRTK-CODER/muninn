@@ -1,6 +1,5 @@
 import json
 import math
-import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -13,6 +12,7 @@ from audit_fixtures import (
     ROUTER_REFS,
     UNUSUAL_REFS,
     ledger_unit,
+    needs_node,
     valid_ledger,
     valid_records,
 )
@@ -20,7 +20,6 @@ from muninn.adapters.node_scripts import _HELPER_SOURCE, NodeSkillScripts
 from muninn.core.errors import ToolUnavailableError
 from muninn.core.skills import skill_path
 
-needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js on PATH")
 FINGERPRINTS = ("src-handler-missing-check", "src-parser-size-hypothesis", "src-router-auth-bypass")
 
 

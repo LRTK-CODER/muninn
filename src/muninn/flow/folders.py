@@ -81,18 +81,30 @@ class Folders:
         return f"wrote {len(content)} characters to {path}"
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> str:
-        target = self._writable(path)
-        with self._writing:
-            if not target.is_file():
-                raise SandboxError(f"{path!r} is not an existing file")
-            text = target.read_text(encoding="utf-8", newline="")
+        def replace(text: str) -> str:
             found = text.count(old_string) if old_string else 0
             if found != 1:
                 raise SandboxError(
                     f"old_string occurs {found} times in {path!r}; it must occur exactly once"
                 )
-            _write(target, text.replace(old_string, new_string, 1))
+            return text.replace(old_string, new_string, 1)
+
+        self.rewrite_file(path, replace)
         return f"edited {path}"
+
+    def rewrite_file(self, path: str, transform: Callable[[str], str]) -> str:
+        """Replace an existing file's text with `transform` of it, and return the new text.
+
+        The file is read and written under the same lock as every other write, so no write lands
+        between the two. When `transform` raises, the file is unchanged.
+        """
+        target = self._writable(path)
+        with self._writing:
+            if not target.is_file():
+                raise SandboxError(f"{path!r} is not an existing file")
+            rewritten = transform(target.read_text(encoding="utf-8", newline=""))
+            _write(target, rewritten)
+        return rewritten
 
     def _split(self, path: str) -> tuple[Root, SourceSandbox, str]:
         for prefix, (root, sandbox) in self._roots.items():
@@ -163,16 +175,16 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
 def read_tools(folders: Folders) -> list[BaseTool]:
     where = _listed(folders.prefixes)
     return [
-        _tool(
+        reply_tool(
             folders.list_files,
             f"List the entries of a directory under {where}. Directories end with a slash.",
         ),
-        _tool(
+        reply_tool(
             folders.read_file,
             f"Read a text file under {where}, with 1-based line numbers. "
             "Use start_line and end_line to read a range.",
         ),
-        _tool(
+        reply_tool(
             folders.grep,
             f"Search a file, or the files under a directory, under {where} with a Python regular "
             "expression. Returns path:line:text for each match.",
@@ -183,12 +195,12 @@ def read_tools(folders: Folders) -> list[BaseTool]:
 def write_tools(folders: Folders) -> list[BaseTool]:
     where = _listed(folders.writable_prefixes)
     return [
-        _tool(
+        reply_tool(
             folders.write_file,
             f"Write a whole text file under {where}, replacing it if it exists. "
             "Missing parent folders are created.",
         ),
-        _tool(
+        reply_tool(
             folders.edit_file,
             f"In a text file under {where}, replace the one exact occurrence of old_string with "
             "new_string. old_string must occur exactly once.",
@@ -196,7 +208,9 @@ def write_tools(folders: Folders) -> list[BaseTool]:
     ]
 
 
-def _tool(function: Callable[..., str], description: str) -> BaseTool:
+def reply_tool(function: Callable[..., str], description: str) -> BaseTool:
+    """A tool for `function`. A refusal or a failed file operation comes back as `error: ...`."""
+
     @functools.wraps(function)
     def replying(**kwargs: object) -> str:
         try:

@@ -14,6 +14,7 @@ from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
 from muninn.core.results import AuditOutput
 from muninn.flow.audit_check import check_audit_output
+from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
 from muninn.flow.folders import (
     Attachment,
     Folders,
@@ -44,7 +45,7 @@ You see three folders, and no other path exists:
 - {skill} holds the skill. It is read-only.
 - /output is your output folder. Only you can write there.
 
-You have no shell, and no code runs. Your tools:
+You have no shell. Your tools:
 - list_files, read_file and grep read the three folders.
 - write_file writes a whole file under /output, and edit_file replaces one exact text in a file \
 under /output.
@@ -52,7 +53,15 @@ under /output.
 or line ranges to it, and muninn appends their text to the prompt unchanged. A sub-agent starts \
 with no other context, can only read the three folders, cannot write files or start sub-agents, \
 and returns its result as text. The spawn_subagent calls of one reply run at the same time, at \
-most {limit} at once."""
+most {limit} at once.
+
+The skill tells you to run two Node.js validators and to keep a sorted coverage ledger. You have \
+no shell, so muninn runs them for you. validate_coverage_ledger runs \
+`node {skill}/validate-coverage-ledger.cjs /output/coverage-ledger.json` and validate_findings \
+runs `node {skill}/validate-findings.cjs /output/findings.json`; both return the exit code and \
+output. coverage_id returns the coverage ID of a unit's canonical_refs by the skill's rule. \
+sort_coverage_ledger puts the units of /output/coverage-ledger.json in the order the validator \
+requires. No other code runs."""
 
 SUBAGENT_INSTRUCTIONS = """\
 You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
@@ -97,7 +106,7 @@ class AuditTask:
             [
                 Root("/target", self.source, writable=False),
                 Root(self.skill_root, self.skill, writable=False),
-                Root("/output", self.output, writable=output_writable),
+                Root(OUTPUT, self.output, writable=output_writable),
             ]
         )
 
@@ -107,8 +116,11 @@ class AuditOutputRefusedError(Exception):
 
     def __init__(self, problems: Sequence[str]) -> None:
         self.problems = list(problems)
-        listed = "\n".join(f"- {problem}" for problem in self.problems)
-        super().__init__(f"the audit output did not pass muninn's check:\n{listed}")
+        super().__init__(f"the audit output did not pass muninn's check:\n{_listed(problems)}")
+
+
+def _listed(problems: Sequence[str]) -> str:
+    return "\n".join(f"- {problem}" for problem in problems)
 
 
 class SubagentFailedError(Exception):
@@ -136,7 +148,6 @@ def run_audit(
     save_subagent: Callable[[SubagentRun], None],
 ) -> AuditOutput:
     """Run the main agent until it stops, then check the output folder it wrote.
-
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
     """
@@ -144,7 +155,8 @@ def run_audit(
     subagents = _Subagents(task, engine, meter, save_subagent)
     folders = task.folders(output_writable=True)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
-    tools = [*read_tools(folders), *write_tools(folders), subagents.tool()]
+    script_tools = AuditScriptTools(folders, task.output, scripts).tools()
+    tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
     engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter).send(task.node.task)
     check = check_audit_output(task.output, scripts)
     if check.problems or check.run_status is None:

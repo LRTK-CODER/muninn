@@ -93,15 +93,24 @@ def _kind(path: Path) -> _Kind:
     return _Kind.REGULAR if stat.S_ISREG(mode) else _Kind.OTHER
 
 
+def file_problem(path: Path) -> str | None:
+    """Why the output file cannot be judged, or None when it is a regular file."""
+    match _kind(path):
+        case _Kind.MISSING:
+            return f"{path.name} is missing from the output folder; write it there."
+        case _Kind.OTHER:
+            return (
+                f"{path.name} in the output folder is not a regular file; write it as a plain file."
+            )
+        case _Kind.REGULAR:
+            return None
+
+
 def _present(path: Path, problems: list[str]) -> bool:
-    kind = _kind(path)
-    if kind is _Kind.MISSING:
-        problems.append(f"{path.name} is missing from the output folder; write it there.")
-    elif kind is _Kind.OTHER:
-        problems.append(
-            f"{path.name} in the output folder is not a regular file; write it as a plain file."
-        )
-    return kind is _Kind.REGULAR
+    problem = file_problem(path)
+    if problem is not None:
+        problems.append(problem)
+    return problem is None
 
 
 def _read_json(path: Path) -> object:

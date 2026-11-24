@@ -37,6 +37,7 @@ from muninn.core.errors import (
     ModelCallError,
     ModelUnavailableError,
     RunNotResumableError,
+    ToolUnavailableError,
     UsageLimitError,
 )
 from muninn.core.flow import Flow
@@ -46,7 +47,14 @@ from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, SUBAGENT_INSTRUCTIONS
-from muninn.flow.ports import ModelProvider, NodeProgress, RunEvent, RunObserver, ignore_events
+from muninn.flow.ports import (
+    ModelProvider,
+    NodeProgress,
+    RunEvent,
+    RunObserver,
+    SkillScripts,
+    ignore_events,
+)
 from muninn.flow.runner import Engine
 
 TASK = "Run a full audit of /target with the standard profile."
@@ -57,7 +65,13 @@ PRICES = {
 }
 FINGERPRINTS = ("src-handler-missing-check", "src-parser-size-hypothesis", "src-router-auth-bypass")
 READ_TOOLS = ("list_files", "read_file", "grep")
-MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", "spawn_subagent")
+SCRIPT_TOOLS = (
+    "validate_coverage_ledger",
+    "validate_findings",
+    "coverage_id",
+    "sort_coverage_ledger",
+)
+MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", *SCRIPT_TOOLS, "spawn_subagent")
 KEPT = 2
 REPORT_PROMPT = "REPORT"
 REPORT_NODE = {"id": "report", "kind": "agent", "prompt": REPORT_PROMPT, "output": "findings"}
@@ -139,6 +153,7 @@ class Env:
         summary_trigger_tokens: int | None = None,
         observer: RunObserver = ignore_events,
         provider: ModelProvider | None = None,
+        scripts: Callable[[Path], SkillScripts] = NodeSkillScripts,
     ) -> Engine:
         agent_engine = (
             LangChainAgentEngine()
@@ -153,7 +168,7 @@ class Env:
             budget=budget,
             observer=observer,
             agent_engine=agent_engine,
-            skill_scripts=NodeSkillScripts,
+            skill_scripts=scripts,
         )
 
     def flow(
@@ -386,6 +401,53 @@ def test_each_agent_gets_exactly_muninns_tools_and_instructions(env: Env) -> Non
             assert [m.text for m in system] == [instructions]
             assert request.messages[0] is system[0]
     assert research[0].messages[1].text == "UNIT-1 research"
+
+
+def test_the_main_agent_runs_the_skill_scripts_through_its_tools(env: Env) -> None:
+    ledger_refs = {
+        "surface": "src/router.ts#POST /users/:id",
+        "boundary": "src/authz.ts#requireOwner",
+        "subsystem": "packages/api",
+        "attack_class": "ATTACK-CLASSES.md#Access control",
+    }
+    env.script.main = [
+        lambda messages: valid_output_writes(),
+        lambda messages: calls(
+            ("validate_coverage_ledger", {}),
+            ("validate_findings", {}),
+            ("coverage_id", {"canonical_refs": ledger_refs}),
+            ("sort_coverage_ledger", {}),
+        ),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ledger, findings, identifier, sorted_reply = [
+        output.text for output in tool_outputs(env.requests("main")[2].messages)[-4:]
+    ]
+    assert ledger.startswith("exit code 0\n")
+    assert "PASS: 3 coverage units valid" in ledger
+    assert findings.startswith("exit code 0\n")
+    assert identifier == NodeSkillScripts(env.skill).coverage_id(ledger_refs)
+    assert sorted_reply == "sorted 3 coverage units in /output/coverage-ledger.json"
+
+
+def test_a_script_that_cannot_run_during_the_node_fails_it(env: Env) -> None:
+    class Stopped(NodeSkillScripts):
+        def sorted_ledger(self, ledger_json: str) -> str:
+            raise ToolUnavailableError("Node.js stopped answering")
+
+    env.script.main = [
+        lambda messages: valid_output_writes(),
+        lambda messages: calls(("sort_coverage_ledger", {})),
+    ]
+
+    run = env.engine(scripts=Stopped).start(env.project, env.flow())
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).status is NodeStatus.FAILED
+    assert env.node(run).error == "Node.js stopped answering"
 
 
 def test_attachments_reach_the_sub_agent_byte_for_byte(env: Env) -> None:
