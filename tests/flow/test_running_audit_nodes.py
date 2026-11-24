@@ -674,6 +674,28 @@ def test_an_output_that_is_still_refused_after_two_rounds_fails_the_node(env: En
     assert (output / "REPORT.md").read_text(encoding="utf-8") == "# Report\n"
 
 
+def test_an_output_fixed_in_the_second_round_ends_the_node_with_two_corrections(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: refused_output(),
+        stop,
+        stop,
+        lambda m: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.node(run).status is NodeStatus.SUCCEEDED
+    [task, first, second] = muninn_messages(env, run)
+    assert task == TASK
+    assert "correction 1 of 2" in first
+    assert "correction 2 of 2" in second
+    assert len(env.requests("main")) == 5
+    assert env.store.read_node_result(run.id, "audit") is not None
+
+
 def test_a_budget_reached_in_a_round_stops_the_run(env: Env) -> None:
     env.script.main = [lambda messages: refused_output(), stop]
 
@@ -685,6 +707,9 @@ def test_a_budget_reached_in_a_round_stops_the_run(env: Env) -> None:
     assert env.node(run).error == run.stop_reason
     assert len(env.requests("main")) == 2
     assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "REPORT.md").read_text(encoding="utf-8") == "# Report\n"
 
 
 class NoNode(NodeSkillScripts):
