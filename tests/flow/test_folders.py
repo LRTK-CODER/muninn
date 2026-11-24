@@ -1,5 +1,8 @@
 import threading
 import time
+import tracemalloc
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -291,3 +294,62 @@ def test_attached_text_above_the_cap_is_refused_with_the_numbers(layout: Layout)
     assert f"{asked:,}" in message
     assert f"{MAX_ATTACHED_CHARACTERS:,}" in message
     assert "line range" in message
+
+
+BIG_FILE_LINES = 200_000
+MEMORY_MARGIN = 2_000_000
+
+
+def numbered_line(number: int) -> str:
+    return f"{number:09d} " + "x" * 89 + "\n"
+
+
+@contextmanager
+def traced_peak() -> Iterator[Callable[[], int]]:
+    tracemalloc.start()
+    try:
+        yield lambda: tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.fixture
+def big_file(layout: Layout) -> Path:
+    file = layout.target / "big.txt"
+    file.write_text(
+        "".join(numbered_line(number) for number in range(1, BIG_FILE_LINES + 1)),
+        encoding="utf-8",
+    )
+    assert file.stat().st_size >= 10 * MEMORY_MARGIN
+    return file
+
+
+@pytest.mark.parametrize(("start", "end"), [(1, 1), (100_000, 100_001)])
+def test_attaching_a_line_range_of_a_big_file_does_not_load_the_file(
+    layout: Layout, big_file: Path, start: int, end: int
+) -> None:
+    folders = layout.folders(output_writable=False)
+    attachment = Attachment(path="/target/big.txt", start_line=start, end_line=end)
+
+    with traced_peak() as peak:
+        text = attached_text(folders, [attachment])
+        used = peak()
+
+    wanted = "".join(numbered_line(number) for number in range(start, end + 1))
+    assert (
+        text
+        == f'\n\n<attached path="/target/big.txt" lines="{start}-{end}">\n{wanted}\n</attached>'
+    )
+    assert used < MEMORY_MARGIN
+
+
+def test_refusing_a_big_file_does_not_load_the_file(layout: Layout, big_file: Path) -> None:
+    folders = layout.folders(output_writable=False)
+
+    with traced_peak() as peak:
+        with pytest.raises(SandboxError) as refused:
+            attached_text(folders, [Attachment(path="/target/big.txt")])
+        used = peak()
+
+    assert "line range" in str(refused.value)
+    assert used < MEMORY_MARGIN
