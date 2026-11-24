@@ -594,6 +594,30 @@ def test_a_second_export_to_a_folder_being_written_is_refused_and_writes_nothing
 
 
 @needs_node
+def test_an_export_that_reports_its_files_keeps_them_when_another_export_to_the_folder_fails(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "exported"
+    second: list[Result] = []
+
+    def export_again_then_fail() -> None:
+        second.append(export_audit(audited, destination))
+        raise PermissionError(13, "injected failure")
+
+    during_the_copy(monkeypatch, export_again_then_fail)
+
+    first = export_audit(audited, destination)
+
+    assert first.exit_code == 1, first.output
+    assert "Traceback" not in first.output
+    [other] = second
+    kept = tree(destination) if destination.is_dir() else {}
+    reported = "Exported" in other.output
+    assert not reported or kept == tree(audited.output_folder), other.output
+    assert reported or kept == {}, other.output
+
+
+@needs_node
 def test_export_audit_does_not_merge_into_files_that_appear_before_it_locks_the_folder(
     audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
