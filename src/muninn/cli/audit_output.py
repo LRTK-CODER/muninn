@@ -12,6 +12,7 @@ from muninn.core.models import NodeRun, NodeStatus, Run
 from muninn.core.results import AuditOutput, Findings, parse_result
 
 REPORT_FILE = "REPORT.md"
+MAX_REPORT_CHARACTERS = 100_000
 
 
 def _audit_nodes(store: LocalRunStore, run: Run) -> list[NodeRun]:
@@ -37,7 +38,15 @@ def print_reports(store: LocalRunStore, run: Run) -> None:
             typer.echo(f"\nAudit node {node.node_id} wrote no {REPORT_FILE}.")
             continue
         typer.echo(f"\nReport of audit node {node.node_id} ({REPORT_FILE}):\n")
-        typer.echo(visible(report.read_text(encoding="utf-8", errors="replace")).rstrip("\n"))
+        with report.open(encoding="utf-8", errors="replace") as stream:
+            text = stream.read(MAX_REPORT_CHARACTERS + 1)
+        typer.echo(visible(text[:MAX_REPORT_CHARACTERS]).rstrip("\n"))
+        if len(text) > MAX_REPORT_CHARACTERS:
+            typer.echo(
+                f"\nReport cut: it is {report.stat().st_size} bytes and only the first "
+                f"{MAX_REPORT_CHARACTERS:,} characters are shown. To get all of it: "
+                f"muninn run export {run.id} --format audit --out <folder>"
+            )
 
 
 def audit_without_findings(store: LocalRunStore, run: Run) -> bool:

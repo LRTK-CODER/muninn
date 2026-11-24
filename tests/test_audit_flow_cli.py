@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import tracemalloc
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,7 @@ from muninn.adapters.codex import CodexProvider, auth_path
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
+from muninn.cli.audit_output import MAX_REPORT_CHARACTERS
 from muninn.core.flow import BUNDLED_FLOWS
 from muninn.core.models import NodeStatus, Run, RunStatus, SubagentStatus
 from muninn.core.results import RESULT_SCHEMAS, AuditOutput
@@ -225,6 +227,54 @@ def test_run_show_prints_the_report_after_the_tables_under_a_heading_naming_the_
     heading = lines.index("Report of audit node audit (REPORT.md):")
     assert heading > max(n for n, line in enumerate(lines) if "Sub-agents of audit" in line)
     assert lines[heading + 1 :] == ["", "# Audit report", "", "One unit was checked."]
+
+
+def with_report(audited: Audited, text: str) -> None:
+    (audited.output_folder / REPORT_NAME).write_text(text, encoding="utf-8")
+
+
+@needs_node
+def test_run_show_prints_a_report_of_exactly_the_limit_whole(audited: Audited) -> None:
+    body = "x" * (MAX_REPORT_CHARACTERS - len("# Big\n\n"))
+    with_report(audited, f"# Big\n\n{body}")
+
+    shown = audited.show()
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.rstrip("\n").endswith(body)
+    assert "only the first" not in shown.output
+
+
+@needs_node
+def test_run_show_cuts_a_longer_report_and_says_how_to_get_all_of_it(audited: Audited) -> None:
+    body = "x" * 300_000
+    with_report(audited, f"# Big\n\n{body}")
+
+    shown = audited.show()
+
+    assert shown.exit_code == 0, shown.output
+    printed = shown.output.partition("Report cut")[0]
+    assert printed.count("x") == MAX_REPORT_CHARACTERS - len("# Big\n\n")
+    size = len(f"# Big\n\n{body}")
+    assert " ".join(shown.output.splitlines()[-1].split()) == (
+        f"Report cut: it is {size} bytes and only the first 100,000 characters are shown. "
+        f"To get all of it: muninn run export {audited.run.id} --format audit --out <folder>"
+    )
+
+
+@needs_node
+def test_run_show_does_not_read_the_rest_of_a_huge_report_into_memory(audited: Audited) -> None:
+    with_report(audited, "# Big\n" + "y" * 20_000_000)
+
+    tracemalloc.start()
+    try:
+        shown = audited.show()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert shown.exit_code == 0, shown.output
+    assert peak < 10_000_000
 
 
 @needs_node
