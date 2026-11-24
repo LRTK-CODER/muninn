@@ -50,6 +50,8 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
     )
     units = _read_json(output_dir / LEDGER_FILE)
     records = _read_json(output_dir / FINDINGS_FILE)
+    problems += _unreadable_problems(LEDGER_FILE, ledger, units)
+    problems += _unreadable_problems(FINDINGS_FILE, findings, records)
     if records is not _UNREADABLE:
         problems += confirmed_problems(records)
     if units is not _UNREADABLE and records is not _UNREADABLE:
@@ -64,6 +66,16 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
         records=_count_verdicts(records),
         problems=problems,
     )
+
+
+def _unreadable_problems(name: str, validated: ScriptRun | None, parsed: object) -> list[str]:
+    if validated is None or not validated.passed or parsed is not _UNREADABLE:
+        return []
+    return [
+        f"muninn could not read {name} as JSON within its limits, so it cannot check it against "
+        f"the other files. Rewrite it as plain UTF-8 JSON of at most {MAX_READ_BYTES} bytes, with "
+        "each property appearing once in an object and numbers of ordinary size."
+    ]
 
 
 def _validated(

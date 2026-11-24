@@ -421,7 +421,7 @@ def test_a_directory_with_a_file_name_is_a_problem(tmp_path: Path) -> None:
     assert "findings.json" not in scripts.checked
 
 
-def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts(
+def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts_and_is_a_problem(
     tmp_path: Path,
 ) -> None:
     folder = folder_with(tmp_path)
@@ -433,7 +433,8 @@ def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts(
 
     assert "findings.json" in scripts.checked
     assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
-    assert check.problems == []
+    assert len(unreadable_problems(check, "findings.json")) == 1
+    assert len(check.problems) == 1
 
 
 @pytest.fixture
