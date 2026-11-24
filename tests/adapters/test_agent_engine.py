@@ -1,4 +1,5 @@
 import threading
+import tracemalloc
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -246,3 +247,97 @@ def test_a_refused_summarizer_call_is_retried_without_a_request_and_then_stops()
     assert not any(is_summary_request(request.messages) for request in model.requests)
     assert recorder.count("starting", CallSource.SUMMARIZATION) == 3
     assert recorder.count("finished", CallSource.SUMMARIZATION) == 0
+
+
+def test_a_second_send_after_summarizing_sends_the_summary_and_the_kept_messages() -> None:
+    calls: list[int] = []
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if is_summary_request(messages):
+            return text("SUMMARY of the echoes")
+        if messages[-1].text == "Second.":
+            return text("second done")
+        calls.append(len(calls))
+        done = len(calls) - 1
+        return text("first done") if done >= 3 else tool_call("echo", {"word": "w"}, f"c{done}")
+
+    model = ScriptedChatModel(respond=respond, answer=unused)
+    engine = LangChainAgentEngine(summary_trigger_tokens=1, summary_kept_messages=2)
+    conversation = engine.open(
+        AgentSpec("main", chat(model), INSTRUCTIONS, [echo_tool()]), Recorder()
+    )
+
+    first = conversation.send("First.")
+    before = len(model.requests)
+    second = conversation.send("Second.")
+
+    assert (first, second) == ("first done", "second done")
+    summary_request, agent_request = (request.messages for request in model.requests[before:])
+    assert is_summary_request(summary_request)
+    assert "echo w" in summary_request[0].text
+    assert [(type(message), message.text) for message in agent_request[2:]] == [
+        (AIMessage, "first done"),
+        (HumanMessage, "Second."),
+    ]
+    assert isinstance(agent_request[0], SystemMessage)
+    assert "SUMMARY of the echoes" in agent_request[1].text
+    assert tool_results(agent_request) == []
+
+
+def test_a_send_that_fails_leaves_the_conversation_as_it_was() -> None:
+    failing = {"on": False}
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if failing["on"] and messages[-1].text == "Broken.":
+            raise RuntimeError("model unavailable")
+        return text(f"reply to {messages[-1].text}")
+
+    model = ScriptedChatModel(respond=respond, answer=unused)
+    conversation = LangChainAgentEngine().open(
+        AgentSpec("main", chat(model), INSTRUCTIONS, []), Recorder()
+    )
+    conversation.send("First.")
+    failing["on"] = True
+
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        conversation.send("Broken.")
+    failing["on"] = False
+    conversation.send("Third.")
+
+    assert [message.text for message in model.requests[-1].messages[1:]] == [
+        "First.",
+        "reply to First.",
+        "Third.",
+    ]
+
+
+def test_a_long_conversation_keeps_about_as_much_memory_as_its_history() -> None:
+    turns = 30
+    reply_characters = 10_000
+
+    def padded_echo(word: str) -> str:
+        return word + "x" * reply_characters
+
+    tool = StructuredTool.from_function(func=padded_echo, name="echo", description="Echo.")
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        done = len(tool_results(messages))
+        return text("done") if done == turns else tool_call("echo", {"word": str(done)}, f"c{done}")
+
+    model = ScriptedChatModel(respond=respond, answer=unused)
+    conversation = LangChainAgentEngine().open(
+        AgentSpec("main", chat(model), INSTRUCTIONS, [tool]), Recorder()
+    )
+
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        reply = conversation.send("Echo thirty words.")
+        kept = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+
+    history = sum(len(message.text) for message in model.requests[-1].messages)
+    assert reply == "done"
+    assert history > turns * reply_characters
+    assert kept < 8 * history, f"kept {kept:,} bytes for a history of {history:,} characters"
