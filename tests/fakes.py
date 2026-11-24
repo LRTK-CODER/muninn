@@ -135,7 +135,7 @@ class FakeProvider:
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         if self._model is None or spec.provider not in self._providers:
             raise ModelUnavailableError(self._unavailable or f"no provider for {spec}")
-        return self._named.get(spec.name, self._model)
+        return self._named.get(str(spec), self._model)
 
 
 def chat_for(

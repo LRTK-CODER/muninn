@@ -10,12 +10,12 @@ from typer.testing import CliRunner, Result
 
 from audit_fixtures import valid_ledger, valid_records
 from demo import create_project
-from fakes import ScriptedChatModel, provider_for, text
+from fakes import FakeProvider, ScriptedChatModel, chat_for, provider_for, text
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core import skills
-from muninn.core.models import RunStatus
+from muninn.core.models import Billing, RunStatus
 from muninn.core.pricing import TokenUsage
 from muninn.core.skills import skill_path
 from sample_prices import sample_price
@@ -44,11 +44,12 @@ def skill_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return bundled / "security-audit"
 
 
-def flow_file(tmp_path: Path) -> Path:
+def flow_file(tmp_path: Path, subagent_model: str | None = None) -> Path:
     folder = tmp_path / "flow"
     folder.mkdir()
     (folder / "task.md").write_text(TASK, encoding="utf-8")
-    (folder / "flow.yaml").write_text(FLOW, encoding="utf-8")
+    flow = FLOW if subagent_model is None else FLOW + f"    subagent_model: {subagent_model}\n"
+    (folder / "flow.yaml").write_text(flow, encoding="utf-8")
     return folder / "flow.yaml"
 
 
@@ -83,12 +84,18 @@ def auditor(*, writes_output: bool) -> ScriptedChatModel:
     return ScriptedChatModel(respond=respond, answer=lambda messages: {})
 
 
-def start(muninn_home: Path, tmp_path: Path, model: ScriptedChatModel) -> Result:
+def start(
+    muninn_home: Path,
+    tmp_path: Path,
+    model: ScriptedChatModel,
+    provider: FakeProvider | None = None,
+    subagent_model: str | None = None,
+) -> Result:
     create_project(LocalRunStore(muninn_home), tmp_path)
     return runner.invoke(
         app,
-        ["run", "start", "demo", "--flow", str(flow_file(tmp_path))],
-        obj={"model_provider": provider_for(model)},
+        ["run", "start", "demo", "--flow", str(flow_file(tmp_path, subagent_model))],
+        obj={"model_provider": provider or provider_for(model)},
     )
 
 
@@ -256,3 +263,59 @@ def test_node_show_of_an_unknown_sub_agent_is_an_error(muninn_home: Path, tmp_pa
     assert shown.exit_code == 1
     assert "has no sub-agent 9; sub-agents: 1, 2, 3" in shown.output
     assert "Traceback" not in shown.output
+
+
+COST_LINE = re.compile(r"Cost: (\$[\d.]+ \([^)]*\))\.")
+
+
+def sub_agent_on(billing: Billing, model: ScriptedChatModel) -> FakeProvider:
+    return FakeProvider(
+        chat_for(model),
+        providers=frozenset({"codex", "openai"}),
+        named={"openai:scripted": chat_for(model, billing)},
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_the_cost_of_a_run_names_the_billing_of_its_sub_agents_too(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    model = spawning_auditor()
+    started = start(
+        muninn_home, tmp_path, model, sub_agent_on(Billing.API, model), "openai:scripted"
+    )
+    assert started.exit_code == 0, started.output
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+    project = runner.invoke(app, ["project", "show", "demo"], env={"COLUMNS": "200"})
+
+    assert shown.exit_code == 0, shown.output
+    match = COST_LINE.search(shown.output)
+    assert match is not None, shown.output
+    assert match.group(1).endswith("(api; subscription, API list price)")
+    assert match.group(1) in project.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_the_cost_label_is_unchanged_when_main_and_sub_agents_are_on_a_subscription(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    model = spawning_auditor()
+    started = start(
+        muninn_home,
+        tmp_path,
+        model,
+        sub_agent_on(Billing.SUBSCRIPTION, model),
+        "openai:scripted",
+    )
+    assert started.exit_code == 0, started.output
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+    project = runner.invoke(app, ["project", "show", "demo"], env={"COLUMNS": "200"})
+
+    match = COST_LINE.search(shown.output)
+    assert match is not None, shown.output
+    assert re.fullmatch(r"\$[\d.]+ \(subscription, API list price\)", match.group(1))
+    assert match.group(1) in project.output

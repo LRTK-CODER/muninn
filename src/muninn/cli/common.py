@@ -9,7 +9,7 @@ import typer
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.providers import default_providers
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.models import Billing, NodeRun, Run, RunStatus
+from muninn.core.models import Billing, Run, RunStatus
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ModelProvider
 
@@ -104,9 +104,15 @@ def run_status_text(store: LocalRunStore, run: Run) -> str:
     return f"{run.status} (stale)" if stale else str(run.status)
 
 
-def run_cost_text(nodes: Iterable[NodeRun]) -> str:
-    found = list(nodes)
-    return cost_text(total_cost(n.cost_usd for n in found), (n.billing for n in found))
+def run_cost_text(store: LocalRunStore, run_id: str) -> str:
+    """The run's cost, labeled with the billing of every model that ran in it: the nodes' and the
+    sub-agents' of its audit nodes."""
+    nodes = store.list_node_runs(run_id)
+    billings = [node.billing for node in nodes]
+    for node in nodes:
+        if node.kind == "audit":
+            billings.extend(record.billing for record in store.list_subagents(run_id, node.node_id))
+    return cost_text(total_cost(n.cost_usd for n in nodes), billings)
 
 
 def visible(text: str) -> str:

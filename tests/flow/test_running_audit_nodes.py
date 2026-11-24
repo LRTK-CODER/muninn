@@ -1120,7 +1120,7 @@ def test_a_sub_agents_progress_shows_the_subscription_usage_of_its_own_model(env
             progress.append(event)
 
     sub_chat = chat_for(env.model, usage=reading(0.9))
-    provider = provider_for(env.model, usage=reading(0.1), named={"scripted-sub": sub_chat})
+    provider = provider_for(env.model, usage=reading(0.1), named={"codex:scripted-sub": sub_chat})
     env.script.sub = read_once_then_answer
     env.script.main = [
         lambda messages: calls(spawn("UNIT-1 check")),
@@ -1134,3 +1134,17 @@ def test_a_sub_agents_progress_shows_the_subscription_usage_of_its_own_model(env
     assert ratios.count(0.9) == 3
     assert ratios.count(0.1) == len(progress) - 3
     assert ratios[ratios.index(0.9) :][:3] == [0.9] * 3
+
+
+def test_each_sub_agent_record_has_the_billing_kind_of_the_model_that_ran_it(env: Env) -> None:
+    provider = provider_for(
+        env.model, named={"codex:scripted-sub": chat_for(env.model, Billing.API)}
+    )
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start(subagent_model="codex:scripted-sub", provider=provider)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.node(run).billing is Billing.SUBSCRIPTION
+    records = env.store.list_subagents(run.id, "audit")
+    assert [record.billing for record in records] == [Billing.API] * 3

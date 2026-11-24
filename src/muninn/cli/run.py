@@ -382,7 +382,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(
         f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
         f"{sum(n.output_tokens for n in nodes)}. "
-        f"Cost: {run_cost_text(nodes)}."
+        f"Cost: {run_cost_text(store, run.id)}."
     )
     for node in nodes:
         if node.kind == "audit":
