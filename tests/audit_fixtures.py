@@ -1,0 +1,172 @@
+import json
+from pathlib import Path
+from typing import Any
+
+from muninn.flow.ports import SkillScripts
+
+UNUSUAL_REFS = {
+    "surface": "src/café/routes.ts#GET /files/:name",
+    "boundary": "src/authz.ts#require Owner",
+    "subsystem": "packages/api",
+    "attack_class": "ATTACK-CLASSES.md#Access control",
+}
+ROUTER_REFS = {
+    "surface": "src/router.ts#POST /users/:id",
+    "boundary": "src/authz.ts#requireOwner",
+    "subsystem": "packages/api",
+    "attack_class": "ATTACK-CLASSES.md#Access control",
+}
+ADMIN_REFS = {
+    "surface": "src/admin.ts#DELETE /admin/users",
+    "boundary": "src/authz.ts#requireAdmin",
+    "subsystem": "packages/admin",
+    "attack_class": "ATTACK-CLASSES.md#Access control",
+}
+ALL_REFS = [UNUSUAL_REFS, ROUTER_REFS, ADMIN_REFS]
+
+
+def source_check(agent_id: str = "hunter-1") -> dict[str, Any]:
+    return {
+        "agent_id": agent_id,
+        "reviewed_paths": ["src/router.ts"],
+        "invariant": "The route checks object ownership.",
+        "method": "source",
+        "result": "The owner check applies before the update.",
+        "artifact": None,
+    }
+
+
+def ledger_unit(
+    coverage_id: str, refs: dict[str, str], fingerprints: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    unit: dict[str, Any] = {
+        "coverage_id": coverage_id,
+        "canonical_refs": refs,
+        "surface": refs["surface"],
+        "boundary": refs["boundary"],
+        "subsystem": refs["subsystem"],
+        "attack_class": refs["attack_class"],
+        "starting_paths": ["src/router.ts", "src/authz.ts"],
+        "ordinary_attack_class_block": "ATTACK-CLASSES.md#Access control",
+        "selected_companion_blocks": [],
+        "excluded_blocks": [],
+        "prior_status": "new",
+        "attempts": [],
+        "wave": 1,
+        "status": "planned",
+        "agent_id": None,
+        "reviewed_paths": [],
+        "local_checks": [],
+        "result_fingerprints": [],
+        "unresolved": [],
+    }
+    if fingerprints:
+        unit.update(
+            status="candidate",
+            agent_id="hunter-1",
+            reviewed_paths=["src/router.ts"],
+            local_checks=[source_check()],
+            result_fingerprints=list(fingerprints),
+        )
+    return unit
+
+
+def source_point(
+    kind: str = "entrypoint", file: str = "src/handler.c", line: int = 10
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "file": file,
+        "line": line,
+        "scope": "handle",
+        "description": "Attacker data reaches the operation.",
+    }
+
+
+def evidence() -> dict[str, Any]:
+    return {
+        "file": "src/handler.c",
+        "line": 10,
+        "description": "The source performs the operation without the required check.",
+    }
+
+
+def confirmed_record(fingerprint: str = "src-handler-missing-check") -> dict[str, Any]:
+    return {
+        "verdict": "confirmed",
+        "fingerprint": fingerprint,
+        "title": "Missing ownership check",
+        "description": "An attacker can reach an operation without the intended ownership check.",
+        "root_cause": "handle omits the ownership check before changing the object.",
+        "intended_behavior": "Only the object's owner can change it.",
+        "trace": [source_point("entrypoint"), source_point("sink", "src/store.c", 30)],
+        "evidence": [evidence()],
+        "conditions": [],
+        "execution": {
+            "attacker_perspective": "An unprivileged remote user with their own account.",
+            "payloads": ["An object identifier owned by another user."],
+            "instructions": ["Submit the identifier through the public operation."],
+            "observed_result": "The other user's object changes.",
+        },
+        "remediation": {"strategy": "Check ownership before the state change."},
+        "severity": {
+            "likelihood": {"score": "medium", "reason": "The operation is directly reachable."},
+            "impact": {"score": "medium", "reason": "The attacker changes one protected object."},
+            "overall_severity": "medium",
+        },
+        "confidence": {"score": "high", "reason": "The source path and result were reproduced."},
+    }
+
+
+def needs_validation_record(fingerprint: str = "src-parser-size-hypothesis") -> dict[str, Any]:
+    return {
+        "verdict": "needs_validation",
+        "fingerprint": fingerprint,
+        "title": "Unchecked parsed size",
+        "description": "A parsed size may reach an allocation without a limit.",
+        "claimed_root_cause": "parse_size may pass an unbounded value to allocate.",
+        "trace": [source_point()],
+        "evidence": [evidence()],
+        "blockers": ["The generated parser source is absent from this checkout."],
+        "validation_plan": {"local": "Generate the parser and submit an oversized input."},
+    }
+
+
+def rejected_record(fingerprint: str = "src-router-auth-bypass") -> dict[str, Any]:
+    return {
+        "verdict": "rejected",
+        "fingerprint": fingerprint,
+        "title": "Authorization bypass in router",
+        "description": "The candidate claimed a route bypassed authorization.",
+        "claimed_root_cause": "dispatch was claimed to skip the authorization wrapper.",
+        "trace": [source_point("sink")],
+        "evidence": [evidence()],
+        "reason": "All routes pass through the authorization wrapper before dispatch.",
+    }
+
+
+def valid_ledger(scripts: SkillScripts, fingerprints: tuple[str, ...]) -> str:
+    units = [
+        ledger_unit(scripts.coverage_id(refs), refs, fingerprints[index : index + 1])
+        for index, refs in enumerate(ALL_REFS)
+    ]
+    return scripts.sorted_ledger(json.dumps(units))
+
+
+def valid_records() -> list[dict[str, Any]]:
+    return [confirmed_record(), needs_validation_record(), rejected_record()]
+
+
+def write_output(
+    folder: Path,
+    *,
+    ledger: str,
+    records: list[dict[str, Any]],
+    metadata: dict[str, Any] | None = None,
+) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "coverage-ledger.json").write_text(ledger, encoding="utf-8")
+    (folder / "findings.json").write_text(json.dumps(records), encoding="utf-8")
+    state = {"run_status": "complete"} if metadata is None else metadata
+    (folder / "run-metadata.json").write_text(json.dumps(state), encoding="utf-8")
+    return folder

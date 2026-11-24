@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -6,6 +6,7 @@ from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
 
+from muninn.core.audit import ScriptRun
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing, NodeStatus
 from muninn.core.tool_definition import ToolDefinition
@@ -55,6 +56,34 @@ class ToolRunner(Protocol):
 
     def run(self, tool: ToolDefinition, source: Path, run_id: str, node_id: str) -> ToolExecution:
         """Run the tool once on the project source and return what it did."""
+        ...
+
+
+class SkillScripts(Protocol):
+    def prepare(self) -> None:
+        """Check that the skill's scripts can run, or raise ToolUnavailableError saying why not.
+
+        This runs before any model is called.
+        """
+        ...
+
+    def validate_coverage_ledger(self, path: Path) -> ScriptRun:
+        """Run the skill's coverage ledger validator on the file."""
+        ...
+
+    def validate_findings(self, path: Path) -> ScriptRun:
+        """Run the skill's findings validator on the file."""
+        ...
+
+    def coverage_id(self, canonical_refs: Mapping[str, str]) -> str:
+        """The coverage ID of the references by the skill's rule, or ValueError with its message."""
+        ...
+
+    def sorted_ledger(self, ledger_json: str) -> str:
+        """The ledger's JSON array with its units in the order the validator requires.
+
+        Raises ValueError when the text is not a JSON array of objects with a string coverage_id.
+        """
         ...
 
 
