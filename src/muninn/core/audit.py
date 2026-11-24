@@ -4,6 +4,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 OUTPUT_CAP_BYTES = 64 * 1024
 VERDICTS = ("confirmed", "needs_validation", "rejected")
+MAX_PROBLEMS = 20
+UNFINISHED_STATUSES = ("planned", "in_progress")
 
 
 class ScriptRun(BaseModel):
@@ -62,7 +64,46 @@ def fingerprint_problems(records: object, ledger_units: object, *, complete: boo
             for fingerprint in listed
             if fingerprint not in recorded
         ]
-    return problems
+    return _capped(problems)
+
+
+def unfinished_unit_problems(ledger_units: object) -> list[str]:
+    """What stops a ledger from belonging to a complete run: no units, or units still unfinished.
+
+    The ledger validator does not know the run status, so it accepts both. Malformed shapes give
+    nothing: the validator reports them.
+    """
+    if not isinstance(ledger_units, list):
+        return []
+    if not ledger_units:
+        return [
+            "The coverage ledger has no units, but run_status is complete; a complete run needs "
+            "at least one coverage unit. If no audit pass ran, set run_status to incomplete with "
+            "an incomplete_reason."
+        ]
+    problems: list[str] = []
+    for index, unit in enumerate(ledger_units):
+        status = unit.get("status") if isinstance(unit, dict) else None
+        if status not in UNFINISHED_STATUSES:
+            continue
+        coverage_id = unit.get("coverage_id")
+        name = coverage_id if isinstance(coverage_id, str) else f"at position {index}"
+        problems.append(
+            f"Coverage ledger unit {name} has status {status}, but run_status is complete; mark "
+            "it deferred with its reason, or set run_status to incomplete with an "
+            "incomplete_reason."
+        )
+    return _capped(problems)
+
+
+def _capped(problems: list[str]) -> list[str]:
+    if len(problems) <= MAX_PROBLEMS:
+        return problems
+    left_out = len(problems) - MAX_PROBLEMS
+    return [
+        *problems[:MAX_PROBLEMS],
+        f"{left_out} more problems of this kind are not listed; fix these and check again.",
+    ]
 
 
 def _recorded_fingerprints(records: object) -> list[str]:

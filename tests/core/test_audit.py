@@ -1,6 +1,11 @@
 import pytest
 
-from muninn.core.audit import OUTPUT_CAP_BYTES, ScriptRun, fingerprint_problems
+from muninn.core.audit import (
+    OUTPUT_CAP_BYTES,
+    ScriptRun,
+    fingerprint_problems,
+    unfinished_unit_problems,
+)
 from muninn.core.results import RESULT_SCHEMAS, AuditOutput, parse_result
 
 
@@ -146,3 +151,78 @@ def test_audit_output_may_have_no_ledger_and_no_findings_run() -> None:
     )
 
     assert AuditOutput.from_json(result.to_json()) == result
+
+
+def status_unit(coverage_id: str, status: str) -> dict[str, object]:
+    return {"coverage_id": coverage_id, "status": status}
+
+
+def test_an_empty_ledger_is_a_problem_in_a_complete_run() -> None:
+    problems = unfinished_unit_problems([])
+
+    assert len(problems) == 1
+    assert "at least one coverage unit" in problems[0]
+    assert "incomplete_reason" in problems[0]
+
+
+def test_a_planned_or_in_progress_unit_is_named_with_what_to_do() -> None:
+    units = [
+        status_unit("u1", "planned"),
+        status_unit("u2", "in_progress"),
+        status_unit("u3", "candidate"),
+        status_unit("u4", "deferred"),
+        status_unit("u5", "complete"),
+    ]
+
+    problems = unfinished_unit_problems(units)
+
+    assert len(problems) == 2
+    assert "u1" in problems[0]
+    assert "planned" in problems[0]
+    assert "u2" in problems[1]
+    assert "in_progress" in problems[1]
+    for problem in problems:
+        assert "deferred" in problem
+        assert "incomplete_reason" in problem
+
+
+def test_an_unfinished_unit_without_a_coverage_id_is_named_by_position() -> None:
+    problems = unfinished_unit_problems([status_unit("u1", "candidate"), {"status": "planned"}])
+
+    assert len(problems) == 1
+    assert "position 1" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "units",
+    [None, "units", {}, {"status": "planned"}, [1, None, "x", {"status": 5}, {"coverage_id": 3}]],
+)
+def test_unfinished_unit_problems_never_raise_on_malformed_shapes(units: object) -> None:
+    assert isinstance(unfinished_unit_problems(units), list)
+
+
+def test_unfinished_unit_problems_are_capped_with_a_count_of_the_rest() -> None:
+    units = [status_unit(f"u{index}", "planned") for index in range(25)]
+
+    problems = unfinished_unit_problems(units)
+
+    assert len(problems) == 21
+    assert "u19" in problems[19]
+    assert "u20" not in " ".join(problems[:20])
+    assert "5 more" in problems[20]
+
+
+def test_fingerprint_problems_are_capped_with_a_count_of_the_rest() -> None:
+    records = [record(f"lost-{index}") for index in range(23)]
+
+    problems = fingerprint_problems(records, [], complete=True)
+
+    assert len(problems) == 21
+    assert "lost-19" in problems[19]
+    assert "3 more" in problems[20]
+
+
+def test_twenty_problems_have_no_count_sentence() -> None:
+    records = [record(f"lost-{index}") for index in range(20)]
+
+    assert len(fingerprint_problems(records, [], complete=True)) == 20

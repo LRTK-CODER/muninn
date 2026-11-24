@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from audit_fixtures import (
+    ADMIN_REFS,
     ROUTER_REFS,
     confirmed_record,
     ledger_unit,
@@ -272,6 +273,33 @@ def test_a_unit_fingerprint_without_a_record_is_a_problem_when_complete(tmp_path
 
     assert len(check.problems) == 1
     assert "unvalidated" in check.problems[0]
+
+
+def test_a_complete_run_with_an_unfinished_unit_is_a_problem(tmp_path: Path) -> None:
+    units = [
+        ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check",)),
+        ledger_unit("u2", ADMIN_REFS),
+    ]
+
+    check = check_audit_output(folder_with(tmp_path, units=units), FakeScripts())
+
+    assert len(check.problems) == 1
+    assert "u2" in check.problems[0]
+    assert "deferred" in check.problems[0]
+
+
+def test_a_complete_run_with_an_empty_ledger_is_a_problem(tmp_path: Path) -> None:
+    check = check_audit_output(folder_with(tmp_path, records=[], units=[]), FakeScripts())
+
+    assert len(check.problems) == 1
+    assert "at least one coverage unit" in check.problems[0]
+
+
+def test_an_incomplete_run_may_keep_unfinished_units_and_an_empty_ledger(tmp_path: Path) -> None:
+    for units in ([ledger_unit("u2", ADMIN_REFS)], []):
+        folder = folder_with(tmp_path, records=[], units=units, metadata=INCOMPLETE)
+
+        assert check_audit_output(folder, FakeScripts()).problems == []
 
 
 def test_unreadable_json_gives_problems_and_no_exception(tmp_path: Path) -> None:
