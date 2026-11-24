@@ -28,6 +28,27 @@ def tools(source: Path) -> dict[str, BaseTool]:
 
 def test_list_files_shows_directories_with_a_slash(tools: dict[str, BaseTool]) -> None:
     assert tools["list_files"].invoke({}) == "README.md\napi/\nimage.bin"
+
+
+def test_list_files_does_not_tell_whether_a_folder_outside_the_source_exists(
+    source: Path, tmp_path: Path, tools: dict[str, BaseTool]
+) -> None:
+    (tmp_path / "outside-folder").mkdir()
+    (source / "to-existing").symlink_to(tmp_path / "outside-folder")
+    (source / "to-missing").symlink_to(tmp_path / "no-such-folder")
+
+    listing = tools["list_files"].invoke({}).splitlines()
+
+    assert "to-existing" in listing
+    assert "to-missing" in listing
+
+
+def test_list_files_still_shows_a_link_to_a_folder_inside_the_source_with_a_slash(
+    source: Path, tools: dict[str, BaseTool]
+) -> None:
+    (source / "alias").symlink_to(source / "api")
+
+    assert "alias/" in tools["list_files"].invoke({}).splitlines()
     assert tools["list_files"].invoke({"path": "api"}) == "users.py"
 
 

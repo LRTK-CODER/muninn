@@ -32,7 +32,7 @@ class SourceSandbox:
             raise SandboxError(f"{self._shown(path)!r} is not a directory")
         entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
         lines = [
-            entry.name + "/" if entry.is_dir() else entry.name
+            entry.name + "/" if self._is_folder(entry) else entry.name
             for entry in entries[:MAX_LIST_ENTRIES]
         ]
         if len(entries) > MAX_LIST_ENTRIES:
@@ -115,6 +115,10 @@ class SourceSandbox:
             return path
         inside = path.strip("/")
         return self._mount if inside in ("", ".") else f"{self._mount}/{inside}"
+
+    def _is_folder(self, entry: Path) -> bool:
+        resolved = entry.resolve()
+        return resolved.is_relative_to(self._root) and resolved.is_dir()
 
     def _walk(self, directory: Path) -> list[Path]:
         found: list[Path] = []
