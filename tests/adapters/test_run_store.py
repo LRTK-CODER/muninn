@@ -16,7 +16,16 @@ from muninn.core.errors import (
     RunInProgressError,
     RunNotFoundError,
 )
-from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus
+from muninn.core.models import (
+    Billing,
+    NodeRun,
+    NodeStatus,
+    Project,
+    Run,
+    RunStatus,
+    SubagentRun,
+    SubagentStatus,
+)
 
 T0 = datetime(2026, 11, 14, 15, 30, 12, tzinfo=UTC)
 T1 = datetime(2026, 11, 14, 15, 31, 0, tzinfo=UTC)
@@ -510,3 +519,68 @@ def test_the_plan_for_a_folder_without_a_row_says_so_and_an_unknown_name_is_an_e
         store.plan_project_removal("nope")
     with pytest.raises(InvalidIdentifierError):
         store.plan_project_removal("../ghost")
+
+
+def subagent(number: int, **fields: object) -> SubagentRun:
+    base: dict[str, object] = {
+        "number": number,
+        "role": "research",
+        "model": "codex:gpt-6-luna",
+        "billing": Billing.SUBSCRIPTION,
+        "status": SubagentStatus.RUNNING,
+        "started_at": T0,
+    }
+    return SubagentRun(**{**base, **fields})  # type: ignore[arg-type]
+
+
+def test_sub_agent_records_replace_by_number_and_list_in_number_order(
+    started: LocalRunStore,
+) -> None:
+    done = subagent(
+        2,
+        role="general",
+        status=SubagentStatus.DONE,
+        finished_at=T0,
+        input_tokens=1_000,
+        output_tokens=50,
+        cached_input_tokens=600,
+        cost_usd=0.012,
+        model_calls=3,
+        tool_calls=2,
+    )
+    for record in (subagent(10), subagent(2), done, subagent(1, cost_usd=None, error="refused")):
+        started.save_subagent(RUN_ID, "audit", record)
+
+    assert started.list_subagents(RUN_ID, "audit") == [
+        subagent(1, cost_usd=None, error="refused"),
+        done,
+        subagent(10),
+    ]
+    assert started.list_subagents(RUN_ID, "other") == []
+
+
+def test_each_sub_agent_has_its_own_conversation(started: LocalRunStore) -> None:
+    started.append_message(RUN_ID, "audit", {"role": "muninn", "content": "task"})
+    started.append_subagent_message(RUN_ID, "audit", 1, {"role": "main", "content": "one"})
+    started.append_subagent_message(RUN_ID, "audit", 2, {"role": "main", "content": "two"})
+    started.append_subagent_message(RUN_ID, "audit", 1, {"role": "assistant", "content": "a"})
+
+    assert [m["content"] for m in started.read_subagent_messages(RUN_ID, "audit", 1)] == [
+        "one",
+        "a",
+    ]
+    assert [m["content"] for m in started.read_subagent_messages(RUN_ID, "audit", 2)] == ["two"]
+    assert started.read_subagent_messages(RUN_ID, "audit", 3) == []
+    assert [m["content"] for m in started.read_messages(RUN_ID, "audit")] == ["task"]
+
+
+def test_reset_node_drops_the_sub_agent_records_of_an_audit_node(started: LocalRunStore) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1))
+    started.append_subagent_message(RUN_ID, "audit", 1, {"role": "main", "content": "one"})
+    started.save_subagent(RUN_ID, "other", subagent(1))
+
+    started.reset_node(RUN_ID, "audit")
+
+    assert started.list_subagents(RUN_ID, "audit") == []
+    assert started.read_subagent_messages(RUN_ID, "audit", 1) == []
+    assert started.list_subagents(RUN_ID, "other") == [subagent(1)]
