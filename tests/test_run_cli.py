@@ -815,6 +815,29 @@ def test_issues_left_after_review_show_in_progress_run_show_and_node_show(
     )
 
 
+def test_node_show_writes_out_a_control_character_of_an_issue_left_after_review(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    demo_answer = model.answer
+
+    def answer(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+        found = demo_answer(messages)
+        if messages[0].text == "AUTH":
+            found["endpoints"][0]["evidence"].append({"file": "api\x07\u202eviews.py", "line": 99})
+        return found
+
+    model.answer = answer
+    (store.source_dir("demo") / "api\x07\u202eviews.py").write_text("one\n", encoding="utf-8")
+
+    run_id = run_id_in(start(flow, model))
+    node = runner.invoke(app, ["node", "show", run_id, "auth"])
+
+    assert "Issues left after review:" in node.output
+    assert "\x07" not in node.output
+    assert "\u202e" not in node.output
+    assert "api\\x07\\u202eviews.py" in node.output
+
+
 def test_rerun_with_a_label_uses_it_as_the_note_of_the_new_run(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
