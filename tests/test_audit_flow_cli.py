@@ -1,4 +1,6 @@
+import fcntl
 import json
+import os
 import re
 import shutil
 import tracemalloc
@@ -441,6 +443,70 @@ def test_export_audit_copies_the_output_folder_file_for_file(
 
 
 @needs_node
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+def test_export_audit_fills_an_existing_empty_folder_under_a_read_only_parent(
+    audited: Audited, tmp_path: Path
+) -> None:
+    parent = tmp_path / "locked"
+    destination = parent / "exported"
+    destination.mkdir(parents=True)
+    parent.chmod(0o555)
+    try:
+        result = export_audit(audited, destination)
+    finally:
+        parent.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert tree(destination) == tree(audited.output_folder)
+
+
+@needs_node
+def test_export_audit_fills_the_current_folder_when_it_is_empty_and_the_destination_is_a_dot(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    result = export_audit(audited, Path())
+
+    assert result.exit_code == 0, result.output
+    assert tree(here) == tree(audited.output_folder)
+
+
+@needs_node
+def test_export_audit_fills_an_existing_empty_folder_in_place(
+    audited: Audited, tmp_path: Path
+) -> None:
+    destination = tmp_path / "exported"
+    destination.mkdir()
+    before = destination.stat().st_ino
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert destination.stat().st_ino == before
+    assert tree(destination) == tree(audited.output_folder)
+
+
+@needs_node
+@pytest.mark.parametrize("existing", ["absent", "empty"])
+def test_export_audit_gives_the_exported_folder_the_mode_of_the_output_folder(
+    audited: Audited, tmp_path: Path, existing: str
+) -> None:
+    audited.output_folder.chmod(0o750)
+    destination = tmp_path / "deep" / "exported"
+    if existing == "empty":
+        destination.mkdir(parents=True)
+        destination.chmod(0o700)
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert destination.stat().st_mode & 0o7777 == 0o750
+
+
+@needs_node
 def test_export_audit_accepts_the_longer_option_name(audited: Audited, tmp_path: Path) -> None:
     destination = tmp_path / "exported"
 
@@ -490,6 +556,100 @@ def test_export_audit_refuses_a_destination_inside_the_output_folder(audited: Au
     assert result.exit_code == 1
     assert "is inside the output folder" in result.output
     assert not (audited.output_folder / "copy").exists()
+
+
+def during_the_copy(monkeypatch: pytest.MonkeyPatch, action: Callable[[], None]) -> None:
+    original = shutil.copyfile
+    seen: list[bool] = []
+
+    def copyfile(source: Any, target: Any, **options: Any) -> Any:
+        if not seen:
+            seen.append(True)
+            action()
+        return original(source, target, **options)
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+
+
+@needs_node
+@pytest.mark.parametrize("existing", ["absent", "empty"])
+def test_a_second_export_to_a_folder_being_written_is_refused_and_writes_nothing(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
+) -> None:
+    destination = tmp_path / "exported"
+    if existing == "empty":
+        destination.mkdir()
+    second: list[Result] = []
+    during_the_copy(monkeypatch, lambda: second.append(export_audit(audited, destination)))
+
+    first = export_audit(audited, destination)
+
+    assert first.exit_code == 0, first.output
+    assert tree(destination) == tree(audited.output_folder)
+    [refused] = second
+    assert refused.exit_code == 1, refused.output
+    assert "Traceback" not in refused.output
+    assert "another export is writing to" in " ".join(refused.output.split())
+    assert "Exported" not in refused.output
+
+
+@needs_node
+def test_export_audit_does_not_merge_into_files_that_appear_before_it_locks_the_folder(
+    audited: Audited, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "exported"
+    original = fcntl.flock
+    seen: list[bool] = []
+
+    def flock(descriptor: int, operation: int) -> None:
+        if (
+            not seen
+            and destination.is_dir()
+            and os.path.samestat(os.fstat(descriptor), destination.stat())
+        ):
+            seen.append(True)
+            (destination / REPORT_NAME).write_text("OTHER", encoding="utf-8")
+            (destination / "only-theirs.txt").write_text("theirs", encoding="utf-8")
+        original(descriptor, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+
+    result = export_audit(audited, destination)
+
+    assert seen
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    assert "is not an empty folder" in " ".join(result.output.split())
+    assert tree(destination) == {REPORT_NAME: "OTHER", "only-theirs.txt": "theirs"}
+
+
+def respelled(folder: Path) -> Path:
+    parts = list(folder.parts)
+    for index in range(len(parts) - 1, 0, -1):
+        if parts[index].swapcase() != parts[index]:
+            parts[index] = parts[index].swapcase()
+            return Path(*parts)
+    raise AssertionError(f"no letter to respell in {folder}")
+
+
+@needs_node
+def test_export_audit_refuses_a_destination_inside_the_output_folder_spelled_in_other_case(
+    audited: Audited, tmp_path: Path
+) -> None:
+    probe = tmp_path / "Probe"
+    probe.mkdir()
+    if not (tmp_path / "pROBE").exists():
+        pytest.skip("this filesystem tells upper case from lower case")
+    folder = audited.output_folder
+    before = tree(folder)
+    destination = respelled(folder) / "copy"
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1, result.output
+    assert "is inside the output folder" in result.output
+    assert tree(folder) == before
+    assert not (folder / "copy").exists()
 
 
 @needs_node
@@ -692,7 +852,7 @@ def test_a_copy_that_fails_leaves_nothing_in_the_destination(
     assert "Traceback" not in result.output
     text = " ".join(result.output.split())
     assert "cannot copy the output folder" in text
-    assert "nothing was left" in text
+    assert f"nothing was left in {destination}" in text
 
 
 @needs_node

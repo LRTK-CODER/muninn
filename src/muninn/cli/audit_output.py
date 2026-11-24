@@ -1,3 +1,5 @@
+import fcntl
+import os
 import shutil
 import stat
 from pathlib import Path
@@ -97,9 +99,47 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
         )
     if destination.is_symlink() or (destination.exists() and not _is_empty_folder(destination)):
         fail(f"{destination} exists and is not an empty folder; export never overwrites or merges")
-    if destination.resolve().is_relative_to(folder.resolve()):
+    if _is_inside(destination, folder):
         fail(f"{destination} is inside the output folder it would copy")
-    created = not destination.exists()
+    _publish(folder, destination)
+    noun = "file" if files == 1 else "files"
+    typer.echo(visible(f"Exported {files} {noun} to {destination}"))
+
+
+def _publish(folder: Path, destination: Path) -> None:
+    try:
+        created = _make_folder(destination)
+        descriptor = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        fail(f"cannot copy the output folder to {destination}: {error}; nothing was copied")
+    try:
+        _copy_under_lock(folder, destination, descriptor, created=created)
+    finally:
+        os.close(descriptor)
+
+
+def _make_folder(destination: Path) -> bool:
+    """Create the destination, and say whether this command was the one that created it."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.mkdir()
+    except FileExistsError:
+        return False
+    return True
+
+
+def _copy_under_lock(folder: Path, destination: Path, descriptor: int, *, created: bool) -> None:
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fail(
+            f"another export is writing to {destination}; export never overwrites or merges "
+            "and nothing was copied"
+        )
+    except OSError as error:
+        fail(f"cannot lock {destination}: {error}; nothing was copied")
+    if not _is_empty_folder(destination):
+        fail(f"{destination} exists and is not an empty folder; export never overwrites or merges")
     try:
         shutil.copytree(folder, destination, symlinks=True, dirs_exist_ok=True)
     except OSError as error:
@@ -110,8 +150,21 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
             else f"some files could not be removed from {destination}"
         )
         fail(f"cannot copy the output folder to {destination}: {error}; {left}")
-    noun = "file" if files == 1 else "files"
-    typer.echo(visible(f"Exported {files} {noun} to {destination}"))
+
+
+def _clear(destination: Path, *, remove: bool) -> bool:
+    if remove:
+        shutil.rmtree(destination, ignore_errors=True)
+        return not destination.exists()
+    try:
+        for child in destination.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+        return not any(destination.iterdir())
+    except OSError:
+        return False
 
 
 def _scan(folder: Path) -> tuple[int, Path | None]:
@@ -131,19 +184,15 @@ def _scan(folder: Path) -> tuple[int, Path | None]:
     return files, None
 
 
-def _clear(destination: Path, *, remove: bool) -> bool:
-    if remove:
-        shutil.rmtree(destination, ignore_errors=True)
-        return not destination.exists()
-    try:
-        for child in destination.iterdir():
-            if child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child, ignore_errors=True)
-            else:
-                child.unlink(missing_ok=True)
-        return not any(destination.iterdir())
-    except OSError:
-        return False
+def _is_inside(destination: Path, folder: Path) -> bool:
+    resolved = destination.resolve()
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            if ancestor.samefile(folder):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _is_empty_folder(path: Path) -> bool:
