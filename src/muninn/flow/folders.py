@@ -10,7 +10,7 @@ from uuid import uuid4
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
-from muninn.flow.tools import SandboxError, SourceSandbox
+from muninn.flow.tools import Excerpt, ExcerptTooLongError, SandboxError, SourceSandbox
 
 MAX_ATTACHED_CHARACTERS = 200_000
 
@@ -71,9 +71,9 @@ class Folders:
         _, sandbox, inside = self._split(path)
         return sandbox.grep(pattern, inside)
 
-    def text(self, path: str) -> str:
+    def excerpt(self, path: str, start: int, end: int | None, room: int) -> Excerpt:
         _, sandbox, inside = self._split(path)
-        return sandbox.text(inside)
+        return sandbox.excerpt(inside, start, end, room)
 
     def write_file(self, path: str, content: str) -> str:
         target = self._writable(path)
@@ -149,35 +149,48 @@ def _listed(prefixes: Sequence[str]) -> str:
     return ", ".join(prefixes) or "no folder"
 
 
+def _attached(marker: str, text: str) -> str:
+    return f"\n\n<attached {marker}>\n{text}\n</attached>"
+
+
+def _too_long() -> SandboxError:
+    return SandboxError(
+        f"the attachments are more than the {MAX_ATTACHED_CHARACTERS:,} characters that one "
+        "spawn_subagent call may attach; attach a line range of the file instead"
+    )
+
+
 def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
     """The text to append to a prompt: each attached file, or its line range, unchanged.
 
     Each one sits inside a marker that names its path and range. Raises SandboxError for a path the
-    folders refuse, a range the file does not have, or a total above MAX_ATTACHED_CHARACTERS.
+    folders refuse, a range the file does not have, or a total above MAX_ATTACHED_CHARACTERS. A
+    file is read only as far as the range and the limit need.
     """
     parts: list[str] = []
+    used = 0
     for attachment in attachments:
-        text = folders.text(attachment.path)
         marker = f"path={json.dumps(attachment.path)}"
+        start = 1 if attachment.start_line is None else attachment.start_line
+        room = MAX_ATTACHED_CHARACTERS - used - len(_attached(marker, ""))
+        try:
+            excerpt = folders.excerpt(attachment.path, start, attachment.end_line, room)
+        except ExcerptTooLongError:
+            raise _too_long() from None
         if attachment.start_line is not None or attachment.end_line is not None:
-            lines = text.splitlines(keepends=True)
-            start = 1 if attachment.start_line is None else attachment.start_line
-            end = len(lines) if attachment.end_line is None else attachment.end_line
-            if not 1 <= start <= end <= len(lines):
+            count = excerpt.line_count
+            end = (count or 0) if attachment.end_line is None else attachment.end_line
+            if count is not None and not 1 <= start <= end <= count:
                 raise SandboxError(
-                    f"lines {start}-{end} are not in {attachment.path!r}, "
-                    f"which has {len(lines)} lines"
+                    f"lines {start}-{end} are not in {attachment.path!r}, which has {count} lines"
                 )
-            text = "".join(lines[start - 1 : end])
             marker += f' lines="{start}-{end}"'
-        parts.append(f"\n\n<attached {marker}>\n{text}\n</attached>")
-    appended = "".join(parts)
-    if len(appended) > MAX_ATTACHED_CHARACTERS:
-        raise SandboxError(
-            f"the attachments are {len(appended):,} characters, and one spawn_subagent call may "
-            f"attach at most {MAX_ATTACHED_CHARACTERS:,}; attach a line range of the file instead"
-        )
-    return appended
+        part = _attached(marker, excerpt.text)
+        parts.append(part)
+        used += len(part)
+    if used > MAX_ATTACHED_CHARACTERS:
+        raise _too_long()
+    return "".join(parts)
 
 
 def read_tools(folders: Folders) -> list[BaseTool]:
