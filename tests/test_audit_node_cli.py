@@ -16,7 +16,9 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core import skills
 from muninn.core.models import RunStatus
+from muninn.core.pricing import TokenUsage
 from muninn.core.skills import skill_path
+from sample_prices import sample_price
 
 runner = CliRunner()
 
@@ -155,3 +157,102 @@ def test_resume_after_the_bundled_skill_changed_is_an_error_without_a_traceback(
     assert "but the bundled skill is now at" in " ".join(resumed.output.split())
     assert "Traceback" not in resumed.output
     assert len(model.requests) == calls
+
+
+SUB_PROMPTS = ("UNIT-1 check the router", "UNIT-2 check the store", "UNIT-3 check the parser")
+
+
+def spawning_auditor() -> ScriptedChatModel:
+    written = auditor(writes_output=True)
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        first = messages[0]
+        if not isinstance(first, SystemMessage) or not first.text.startswith("You are the main"):
+            return text(f"answer to {messages[1].text}")
+        turns = sum(isinstance(message, AIMessage) for message in messages)
+        if turns == 0:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": f"s{n}",
+                        "name": "spawn_subagent",
+                        "args": {"role": "research", "prompt": prompt},
+                    }
+                    for n, prompt in enumerate(SUB_PROMPTS)
+                ],
+                usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
+            )
+        tool_free = [message for message in messages if not isinstance(message, ToolMessage)]
+        return written.respond(tool_free[:1] if turns == 1 else messages)
+
+    return ScriptedChatModel(respond=respond, answer=lambda messages: {})
+
+
+def table_rows(output: str, title: str) -> list[list[str]]:
+    rows: list[list[str]] = []
+    lines = output.splitlines()
+    titled = [line.strip() for line in lines].index(title)
+    for line in lines[titled + 1 :]:
+        if not re.match("[│┃┏┡└]", line):
+            if rows:
+                break
+            continue
+        if re.match("[│]", line):
+            rows.append([cell.strip() for cell in re.split("│", line)[1:-1]])
+    return rows
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_and_node_show_list_the_sub_agents_of_an_audit_node(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = start(muninn_home, tmp_path, spawning_auditor())
+    assert started.exit_code == 0, started.output
+    [run] = LocalRunStore(muninn_home).list_runs()
+    cost = sample_price("scripted").cost(TokenUsage(100, 0, 5))
+    expected = [[str(n), "research", "done", ANY_TIME, "100/5", f"${cost:.4f}"] for n in (1, 2, 3)]
+
+    for command in (["run", "show", run.id], ["node", "show", run.id, "audit"]):
+        shown = runner.invoke(app, command, terminal_width=200)
+        assert shown.exit_code == 0, shown.output
+        rows = table_rows(shown.output, "Sub-agents of audit")
+        assert [[*row[:3], ANY_TIME, *row[4:]] for row in rows] == expected
+        assert all(re.fullmatch(r"\d+\.\ds", row[3]) for row in rows)
+
+
+ANY_TIME = "<time>"
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_with_a_sub_agent_number_prints_only_that_conversation(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    prompt = store.read_subagent_messages(run.id, "audit", 2)[1]["content"]
+
+    shown = runner.invoke(app, ["node", "show", run.id, "audit", "--subagent", "2"])
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.startswith(
+        f"Sub-agent 2 of node audit of run {run.id}: done (research, codex:scripted, subscription"
+    )
+    assert "[system] You are a research sub-agent" in shown.output
+    assert f"[main] {prompt}" in shown.output
+    assert f"[assistant] answer to {prompt}" in shown.output
+    assert [p for p in SUB_PROMPTS if p in shown.output] == [prompt]
+    assert TASK not in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_of_an_unknown_sub_agent_is_an_error(muninn_home: Path, tmp_path: Path) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["node", "show", run.id, "audit", "--subagent", "9"])
+
+    assert shown.exit_code == 1
+    assert "has no sub-agent 9; sub-agents: 1, 2, 3" in shown.output
+    assert "Traceback" not in shown.output
