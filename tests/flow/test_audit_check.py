@@ -1,5 +1,9 @@
 import json
+import os
 import shutil
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -43,6 +47,24 @@ class FakeScripts:
 
     def sorted_ledger(self, ledger_json: str) -> str:
         raise AssertionError("not used")
+
+
+class HangError(Exception):
+    pass
+
+
+@contextmanager
+def fails_if_it_hangs(seconds: float = 5.0) -> Iterator[None]:
+    def give_up(signum: int, frame: object) -> None:
+        raise HangError(f"still running after {seconds:g} seconds")
+
+    previous = signal.signal(signal.SIGALRM, give_up)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def folder_with(
@@ -182,6 +204,69 @@ def test_records_are_counted_per_verdict(tmp_path: Path) -> None:
     check = check_audit_output(folder, FakeScripts())
 
     assert check.records == {"confirmed": 1, "needs_validation": 1, "rejected": 1}
+
+
+NOT_REGULAR = "in the output folder is not a regular file; write it as a plain file."
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json", "run-metadata.json"])
+def test_a_fifo_is_a_problem_and_is_never_opened(tmp_path: Path, name: str) -> None:
+    folder = folder_with(tmp_path)
+    (folder / name).unlink()
+    os.mkfifo(folder / name)
+    scripts = FakeScripts()
+
+    with fails_if_it_hangs():
+        check = check_audit_output(folder, scripts)
+
+    assert f"{name} {NOT_REGULAR}" in check.problems
+    assert name not in scripts.checked
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json", "run-metadata.json"])
+def test_a_symlink_is_a_problem_and_is_not_followed(tmp_path: Path, name: str) -> None:
+    folder = folder_with(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_bytes((folder / name).read_bytes())
+    (folder / name).unlink()
+    (folder / name).symlink_to(outside)
+    scripts = FakeScripts()
+
+    check = check_audit_output(folder, scripts)
+
+    assert f"{name} {NOT_REGULAR}" in check.problems
+    assert name not in scripts.checked
+    if name == "run-metadata.json":
+        assert check.run_status is None
+    if name == "findings.json":
+        assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+
+
+def test_a_directory_with_a_file_name_is_a_problem(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path)
+    (folder / "findings.json").unlink()
+    (folder / "findings.json").mkdir()
+    scripts = FakeScripts()
+
+    check = check_audit_output(folder, scripts)
+
+    assert f"findings.json {NOT_REGULAR}" in check.problems
+    assert "findings.json" not in scripts.checked
+
+
+def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with(tmp_path)
+    huge = {**confirmed_record(), "description": "x" * (5 * 1024 * 1024)}
+    (folder / "findings.json").write_text(json.dumps([huge]), encoding="utf-8")
+    scripts = FakeScripts()
+
+    check = check_audit_output(folder, scripts)
+
+    assert "findings.json" in scripts.checked
+    assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+    assert check.problems == []
 
 
 @pytest.fixture

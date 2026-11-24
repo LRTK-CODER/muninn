@@ -1,5 +1,7 @@
 import json
+import stat
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 
 from muninn.core.audit import VERDICTS, AuditCheck, ScriptRun, fingerprint_problems
@@ -9,6 +11,13 @@ LEDGER_FILE = "coverage-ledger.json"
 FINDINGS_FILE = "findings.json"
 METADATA_FILE = "run-metadata.json"
 FINAL_STATUSES = ("complete", "incomplete")
+MAX_READ_BYTES = 5 * 1024 * 1024
+
+
+class _Kind(Enum):
+    MISSING = "missing"
+    REGULAR = "regular"
+    OTHER = "other"
 
 
 class _Unreadable:
@@ -41,8 +50,7 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
 def _validated(
     path: Path, validate: Callable[[Path], ScriptRun], problems: list[str]
 ) -> ScriptRun | None:
-    if not path.is_file():
-        problems.append(f"{path.name} is missing from the output folder; write it there.")
+    if not _present(path, problems):
         return None
     run = validate(path)
     if not run.passed:
@@ -53,16 +61,42 @@ def _validated(
     return run
 
 
-def _read_json(path: Path) -> object:
+def _kind(path: Path) -> _Kind:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return _Kind.MISSING
+    except OSError:
+        return _Kind.OTHER
+    return _Kind.REGULAR if stat.S_ISREG(mode) else _Kind.OTHER
+
+
+def _present(path: Path, problems: list[str]) -> bool:
+    kind = _kind(path)
+    if kind is _Kind.MISSING:
+        problems.append(f"{path.name} is missing from the output folder; write it there.")
+    elif kind is _Kind.OTHER:
+        problems.append(
+            f"{path.name} in the output folder is not a regular file; write it as a plain file."
+        )
+    return kind is _Kind.REGULAR
+
+
+def _read_json(path: Path) -> object:
+    if _kind(path) is not _Kind.REGULAR:
+        return _UNREADABLE
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_READ_BYTES + 1)
+        if len(data) > MAX_READ_BYTES:
+            return _UNREADABLE
+        return json.loads(data.decode("utf-8"))
     except (OSError, ValueError):
         return _UNREADABLE
 
 
 def _run_state(path: Path, problems: list[str]) -> tuple[str | None, str | None]:
-    if not path.is_file():
-        problems.append(f"{path.name} is missing from the output folder; write it there.")
+    if not _present(path, problems):
         return None, None
     metadata = _read_json(path)
     if not isinstance(metadata, dict):
