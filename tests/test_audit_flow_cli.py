@@ -425,6 +425,22 @@ def test_export_audit_refuses_a_destination_inside_the_output_folder(audited: Au
 
 
 @needs_node
+def test_export_audit_refuses_a_destination_that_is_a_symbolic_link_to_an_empty_folder(
+    audited: Audited, tmp_path: Path
+) -> None:
+    target = tmp_path / "empty"
+    target.mkdir()
+    destination = tmp_path / "link"
+    destination.symlink_to(target, target_is_directory=True)
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1, result.output
+    assert "is not an empty folder" in result.output
+    assert list(target.iterdir()) == []
+
+
+@needs_node
 def test_export_audit_with_fail_on_is_a_wrong_option_and_writes_nothing(
     audited: Audited, tmp_path: Path
 ) -> None:

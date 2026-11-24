@@ -8,7 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from typer.testing import CliRunner, Result
 
-from audit_fixtures import valid_ledger, valid_records
+from audit_fixtures import needs_node, valid_ledger, valid_records
 from demo import create_project
 from fakes import FakeProvider, ScriptedChatModel, chat_for, provider_for, text
 from muninn.adapters.node_scripts import NodeSkillScripts
@@ -392,3 +392,82 @@ def test_run_resume_and_rerun_without_node_are_errors_before_any_model_call(
     assert_node_missing(result)
     assert len(model.requests) == calls
     assert [row.id for row in store.list_runs()] == [run.id]
+
+
+FINDINGS_AFTER_AUDIT = (
+    FLOW
+    + """\
+  - id: vulnerabilities
+    kind: agent
+    prompt: vulnerabilities.md
+    output: findings
+"""
+)
+
+ENTRY = {
+    "title": "SQL injection in order search",
+    "kind": "sql_injection",
+    "cwe": 89,
+    "location": {"file": "shop/orders.py", "line": 41},
+    "endpoint": {"method": "GET", "path": "/orders/search"},
+    "reason": "The q query parameter is joined into the SQL string and run without escaping.",
+    "evidence": [],
+}
+
+
+def audit_then_findings(muninn_home: Path, tmp_path: Path) -> str:
+    audit = auditor(writes_output=True)
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if messages[0].text == "VULNERABILITIES":
+            return text("Looked.")
+        return audit.respond(messages)
+
+    def answer(messages: Sequence[BaseMessage]) -> dict[str, object]:
+        return {"findings": [ENTRY]} if messages[0].text == "VULNERABILITIES" else {}
+
+    folder = tmp_path / "flow"
+    folder.mkdir()
+    (folder / "task.md").write_text(TASK, encoding="utf-8")
+    (folder / "vulnerabilities.md").write_text("VULNERABILITIES", encoding="utf-8")
+    (folder / "flow.yaml").write_text(FINDINGS_AFTER_AUDIT, encoding="utf-8")
+    create_project(LocalRunStore(muninn_home), tmp_path)
+    started = runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(folder / "flow.yaml")],
+        obj={"model_provider": provider_for(ScriptedChatModel(respond=respond, answer=answer))},
+    )
+    assert started.exit_code == 0, started.output
+    [run] = LocalRunStore(muninn_home).list_runs()
+    return run.id
+
+
+@needs_node
+@pytest.mark.usefixtures("skill_copy")
+def test_sarif_export_of_a_flow_with_an_audit_node_and_a_findings_node_is_not_refused(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    run_id = audit_then_findings(muninn_home, tmp_path)
+
+    result = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+    assert result.exit_code == 0, result.output
+    [only] = json.loads(result.stdout)["runs"][0]["results"]
+    assert only["ruleId"] == "sql_injection"
+
+
+@needs_node
+@pytest.mark.usefixtures("skill_copy")
+def test_sarif_export_of_such_a_run_without_its_findings_result_gives_the_plain_error(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    run_id = audit_then_findings(muninn_home, tmp_path)
+    (LocalRunStore(muninn_home).project_dir("demo") / "runs" / run_id / "nodes").joinpath(
+        "vulnerabilities", "result.json"
+    ).unlink()
+
+    result = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+    assert result.exit_code == 1
+    assert f"error: run {run_id} has no findings result to export" in result.stderr
+    assert "--format audit" not in result.stderr
