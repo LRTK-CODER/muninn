@@ -6,14 +6,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from muninn.core.audit import ScriptRun
+from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import ToolUnavailableError
 
 TIME_LIMIT_SECONDS = 60.0
 NODE = "node"
 LEDGER_VALIDATOR = "validate-coverage-ledger.cjs"
 FINDINGS_VALIDATOR = "validate-findings.cjs"
-NOT_RUN = -1
 
 _HELPER_SOURCE = """
 const fs = require("node:fs");
@@ -29,6 +28,27 @@ const operations = {
   },
   coverage_id: () => load("validate-coverage-ledger.cjs").canonicalCoverageId(input.data),
   sorted_ledger: () => {
+    const skill = load("validate-coverage-ledger.cjs");
+    const limit = skill.LIMITS.inputBytes;
+    const refuseOver = (text, what) => {
+      const size = Buffer.byteLength(text, "utf8");
+      if (size > limit) {
+        throw new TypeError(
+          what + " " + size + " bytes, over the validator's " + limit + " byte limit"
+        );
+      }
+    };
+    refuseOver(input.data, "the ledger is");
+    try {
+      skill.preflightJsonText(input.data);
+    } catch (preflightError) {
+      try {
+        JSON.parse(input.data);
+      } catch (error) {
+        throw new TypeError("the ledger is not valid JSON: " + error.message);
+      }
+      throw new TypeError("the validator refuses the ledger: " + preflightError.message);
+    }
     let units;
     try {
       units = JSON.parse(input.data);
@@ -45,7 +65,9 @@ const operations = {
       if (left.coverage_id < right.coverage_id) return -1;
       return left.coverage_id > right.coverage_id ? 1 : 0;
     };
-    return JSON.stringify([...units].sort(byId), null, 2);
+    const sorted = JSON.stringify([...units].sort(byId), null, 2);
+    refuseOver(sorted, "the sorted ledger would be");
+    return sorted;
   },
 };
 let answer;
@@ -62,9 +84,8 @@ process.stdout.write(JSON.stringify(answer));
 class NodeSkillScripts:
     """Runs the skill's Node.js scripts unchanged, in child processes that see only PATH.
 
-    A validator that cannot run comes back as a ScriptRun with exit code -1 and the reason as its
-    output, so the caller reports it like a failed validation. The other two operations raise
-    ToolUnavailableError when Node.js cannot run them.
+    A validator that cannot run comes back as a ScriptRun with exit code NOT_RUN and the reason as
+    its output. The other two operations raise ToolUnavailableError when Node.js cannot run them.
     """
 
     def __init__(self, skill_folder: Path, time_limit_seconds: float = TIME_LIMIT_SECONDS) -> None:

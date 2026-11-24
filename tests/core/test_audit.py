@@ -1,6 +1,7 @@
 import pytest
 
 from muninn.core.audit import (
+    NOT_RUN,
     OUTPUT_CAP_BYTES,
     ScriptRun,
     fingerprint_problems,
@@ -21,6 +22,12 @@ def test_a_script_run_passes_only_on_exit_code_zero() -> None:
     assert ScriptRun(exit_code=0, output="PASS").passed
     assert not ScriptRun(exit_code=1, output="FAIL").passed
     assert not ScriptRun(exit_code=-1, output="").passed
+
+
+def test_a_script_run_did_not_run_only_below_exit_code_zero() -> None:
+    assert ScriptRun(exit_code=NOT_RUN, output="no node").did_not_run
+    assert not ScriptRun(exit_code=0, output="PASS").did_not_run
+    assert not ScriptRun(exit_code=1, output="FAIL").did_not_run
 
 
 def test_captured_output_is_stdout_then_stderr_and_cut_at_the_cap() -> None:

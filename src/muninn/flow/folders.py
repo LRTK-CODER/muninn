@@ -5,6 +5,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
@@ -42,7 +43,8 @@ class Folders:
 
     Reads never leave the root a path names. Writes go only to a writable root, never to the root
     itself, never through `..`, and never to a place that resolves outside the root. The tool
-    calls of one reply run at the same time, so writes and edits take turns.
+    calls of one reply run at the same time, so writes and edits take turns. A file is replaced
+    whole: a reader sees the old text or the new one, and a write that fails leaves the old one.
     """
 
     def __init__(self, roots: Sequence[Root]) -> None:
@@ -81,18 +83,30 @@ class Folders:
         return f"wrote {len(content)} characters to {path}"
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> str:
-        target = self._writable(path)
-        with self._writing:
-            if not target.is_file():
-                raise SandboxError(f"{path!r} is not an existing file")
-            text = target.read_text(encoding="utf-8", newline="")
+        def replace(text: str) -> str:
             found = text.count(old_string) if old_string else 0
             if found != 1:
                 raise SandboxError(
                     f"old_string occurs {found} times in {path!r}; it must occur exactly once"
                 )
-            _write(target, text.replace(old_string, new_string, 1))
+            return text.replace(old_string, new_string, 1)
+
+        self.rewrite_file(path, replace)
         return f"edited {path}"
+
+    def rewrite_file(self, path: str, transform: Callable[[str], str]) -> str:
+        """Replace an existing file's text with `transform` of it, and return the new text.
+
+        The file is read and written under the same lock as every other write, so no write lands
+        between the two. When `transform` raises, the file is unchanged.
+        """
+        target = self._writable(path)
+        with self._writing:
+            if not target.is_file():
+                raise SandboxError(f"{path!r} is not an existing file")
+            rewritten = transform(target.read_text(encoding="utf-8", newline=""))
+            _write(target, rewritten)
+        return rewritten
 
     def _split(self, path: str) -> tuple[Root, SourceSandbox, str]:
         for prefix, (root, sandbox) in self._roots.items():
@@ -120,9 +134,15 @@ class Folders:
 
 
 def _write(target: Path, content: str) -> None:
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
-        handle.write(content)
+    temporary = target.with_name(f".muninn-write-{uuid4().hex}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _listed(prefixes: Sequence[str]) -> str:
@@ -163,16 +183,16 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
 def read_tools(folders: Folders) -> list[BaseTool]:
     where = _listed(folders.prefixes)
     return [
-        _tool(
+        reply_tool(
             folders.list_files,
             f"List the entries of a directory under {where}. Directories end with a slash.",
         ),
-        _tool(
+        reply_tool(
             folders.read_file,
             f"Read a text file under {where}, with 1-based line numbers. "
             "Use start_line and end_line to read a range.",
         ),
-        _tool(
+        reply_tool(
             folders.grep,
             f"Search a file, or the files under a directory, under {where} with a Python regular "
             "expression. Returns path:line:text for each match.",
@@ -183,12 +203,12 @@ def read_tools(folders: Folders) -> list[BaseTool]:
 def write_tools(folders: Folders) -> list[BaseTool]:
     where = _listed(folders.writable_prefixes)
     return [
-        _tool(
+        reply_tool(
             folders.write_file,
             f"Write a whole text file under {where}, replacing it if it exists. "
             "Missing parent folders are created.",
         ),
-        _tool(
+        reply_tool(
             folders.edit_file,
             f"In a text file under {where}, replace the one exact occurrence of old_string with "
             "new_string. old_string must occur exactly once.",
@@ -196,7 +216,9 @@ def write_tools(folders: Folders) -> list[BaseTool]:
     ]
 
 
-def _tool(function: Callable[..., str], description: str) -> BaseTool:
+def reply_tool(function: Callable[..., str], description: str) -> BaseTool:
+    """A tool for `function`. A refusal or a failed file operation comes back as `error: ...`."""
+
     @functools.wraps(function)
     def replying(**kwargs: object) -> str:
         try:

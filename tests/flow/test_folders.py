@@ -165,6 +165,19 @@ def test_two_edits_of_one_file_at_the_same_time_both_land(
     assert layout.output.joinpath("report.md").read_text(encoding="utf-8") == "aaa\nbbb\n"
 
 
+def test_a_write_that_fails_leaves_the_old_file_and_nothing_else(layout: Layout) -> None:
+    folders = layout.folders(output_writable=True)
+    folders.write_file("/output/ledger.json", "[1, 2, 3]\n")
+    write = {tool.name: tool for tool in write_tools(folders)}["write_file"]
+    before = sorted(entry.name for entry in layout.output.iterdir())
+
+    reply = write.invoke({"path": "/output/ledger.json", "content": "[\ud800"})
+
+    assert reply.startswith("error: ")
+    assert layout.output.joinpath("ledger.json").read_text(encoding="utf-8") == "[1, 2, 3]\n"
+    assert sorted(entry.name for entry in layout.output.iterdir()) == before
+
+
 def test_an_edit_needs_exactly_one_occurrence(layout: Layout) -> None:
     tools = by_name(write_tools(layout.folders(output_writable=True)))
     (layout.output / "twice.md").write_text("a a", encoding="utf-8")

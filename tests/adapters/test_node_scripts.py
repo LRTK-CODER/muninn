@@ -1,6 +1,5 @@
 import json
 import math
-import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -13,6 +12,7 @@ from audit_fixtures import (
     ROUTER_REFS,
     UNUSUAL_REFS,
     ledger_unit,
+    needs_node,
     valid_ledger,
     valid_records,
 )
@@ -20,7 +20,7 @@ from muninn.adapters.node_scripts import _HELPER_SOURCE, NodeSkillScripts
 from muninn.core.errors import ToolUnavailableError
 from muninn.core.skills import skill_path
 
-needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js on PATH")
+VALIDATOR_BYTE_LIMIT = 5 * 1024 * 1024
 FINGERPRINTS = ("src-handler-missing-check", "src-parser-size-hypothesis", "src-router-auth-bypass")
 
 
@@ -178,6 +178,49 @@ def test_sorted_ledger_refuses_text_that_is_not_a_ledger(
 ) -> None:
     with pytest.raises(ValueError, match="ledger"):
         scripts.sorted_ledger(text)
+
+
+def nested_ledger(depth: int) -> str:
+    return '[{"coverage_id": "a", "x": ' + "[" * depth + "]" * depth + "}]"
+
+
+@needs_node
+def test_sorted_ledger_refuses_what_the_validator_refuses_for_its_structure(
+    scripts: NodeSkillScripts,
+) -> None:
+    with pytest.raises(ValueError, match="nesting depth limit 64"):
+        scripts.sorted_ledger(nested_ledger(3000))
+
+
+@needs_node
+def test_sorted_ledger_refuses_text_over_the_validators_byte_limit(
+    scripts: NodeSkillScripts,
+) -> None:
+    text = '[{"coverage_id": "a", "x": "' + "y" * VALIDATOR_BYTE_LIMIT + '"}]'
+
+    with pytest.raises(ValueError, match="byte limit"):
+        scripts.sorted_ledger(text)
+
+
+@needs_node
+def test_sorted_ledger_refuses_a_result_over_the_byte_limit_naming_its_size(
+    scripts: NodeSkillScripts,
+) -> None:
+    unit = '{"coverage_id": "a", "x": ' + "[" * 60 + "]" * 60 + "}"
+    text = "[" + ",".join([unit] * 6000) + "]"
+    assert len(text) < VALIDATOR_BYTE_LIMIT
+
+    with pytest.raises(ValueError, match=r"would be \d+ bytes"):
+        scripts.sorted_ledger(text)
+
+
+@needs_node
+def test_sorted_ledger_still_sorts_a_text_at_the_nesting_limit(
+    scripts: NodeSkillScripts,
+) -> None:
+    ordered = json.loads(scripts.sorted_ledger(nested_ledger(62)))
+
+    assert ordered[0]["coverage_id"] == "a"
 
 
 @needs_node

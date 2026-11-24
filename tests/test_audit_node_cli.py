@@ -60,14 +60,14 @@ def auditor(*, writes_output: bool) -> ScriptedChatModel:
             return text("sub-agent answer")
         if any(isinstance(message, ToolMessage) for message in messages):
             return text("audit finished")
-        scripts = NodeSkillScripts(skill_path("security-audit"))
-        files = {
-            "coverage-ledger.json": valid_ledger(scripts, FINGERPRINTS),
-            "findings.json": json.dumps(valid_records()),
-            "run-metadata.json": '{"run_status": "complete"}',
-        }
-        if not writes_output:
-            files = {"REPORT.md": "# Report\n"}
+        files = {"REPORT.md": "# Report\n"}
+        if writes_output:
+            scripts = NodeSkillScripts(skill_path("security-audit"))
+            files = {
+                "coverage-ledger.json": valid_ledger(scripts, FINGERPRINTS),
+                "findings.json": json.dumps(valid_records()),
+                "run-metadata.json": '{"run_status": "complete"}',
+            }
         return AIMessage(
             content="",
             tool_calls=[
@@ -342,3 +342,53 @@ def test_node_show_writes_out_a_control_character_in_a_tool_call_name(
         assert shown.exit_code == 0, shown.output
         assert "\x1b" not in shown.output
         assert "call read\\x1b[2Jfile(" in shown.output
+
+
+def remove_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty = tmp_path / "no-programs"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+
+def assert_node_missing(result: Result) -> None:
+    assert result.exit_code == 1, result.output
+    assert "the node command is not on PATH" in " ".join(result.output.split())
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_start_without_node_is_an_error_before_any_model_call_and_records_no_run(
+    muninn_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = auditor(writes_output=False)
+    remove_node(tmp_path, monkeypatch)
+
+    started = start(muninn_home, tmp_path, model)
+
+    assert_node_missing(started)
+    assert model.requests == []
+    assert LocalRunStore(muninn_home).list_runs() == []
+
+
+@pytest.mark.usefixtures("skill_copy")
+@pytest.mark.parametrize("command", ["resume", "rerun"])
+def test_run_resume_and_rerun_without_node_are_errors_before_any_model_call(
+    muninn_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    model = auditor(writes_output=False)
+    assert start(muninn_home, tmp_path, model).exit_code == 1
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    calls = len(model.requests)
+    remove_node(tmp_path, monkeypatch)
+    flow = str(tmp_path / "flow" / "flow.yaml")
+    arguments = {
+        "resume": ["run", "resume", run.id],
+        "rerun": ["run", "rerun", run.id, "--from", "audit", "--flow", flow],
+    }[command]
+
+    result = runner.invoke(app, arguments, obj={"model_provider": provider_for(model)})
+
+    assert_node_missing(result)
+    assert len(model.requests) == calls
+    assert [row.id for row in store.list_runs()] == [run.id]

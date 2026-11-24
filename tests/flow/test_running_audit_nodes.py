@@ -32,11 +32,13 @@ from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
 from muninn.core import skills
+from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import (
     FlowLoadError,
     ModelCallError,
     ModelUnavailableError,
     RunNotResumableError,
+    ToolUnavailableError,
     UsageLimitError,
 )
 from muninn.core.flow import Flow
@@ -46,7 +48,14 @@ from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, SUBAGENT_INSTRUCTIONS
-from muninn.flow.ports import ModelProvider, NodeProgress, RunEvent, RunObserver, ignore_events
+from muninn.flow.ports import (
+    ModelProvider,
+    NodeProgress,
+    RunEvent,
+    RunObserver,
+    SkillScripts,
+    ignore_events,
+)
 from muninn.flow.runner import Engine
 
 TASK = "Run a full audit of /target with the standard profile."
@@ -57,7 +66,13 @@ PRICES = {
 }
 FINGERPRINTS = ("src-handler-missing-check", "src-parser-size-hypothesis", "src-router-auth-bypass")
 READ_TOOLS = ("list_files", "read_file", "grep")
-MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", "spawn_subagent")
+SCRIPT_TOOLS = (
+    "validate_coverage_ledger",
+    "validate_findings",
+    "coverage_id",
+    "sort_coverage_ledger",
+)
+MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", *SCRIPT_TOOLS, "spawn_subagent")
 KEPT = 2
 REPORT_PROMPT = "REPORT"
 REPORT_NODE = {"id": "report", "kind": "agent", "prompt": REPORT_PROMPT, "output": "findings"}
@@ -139,6 +154,7 @@ class Env:
         summary_trigger_tokens: int | None = None,
         observer: RunObserver = ignore_events,
         provider: ModelProvider | None = None,
+        scripts: Callable[[Path], SkillScripts] = NodeSkillScripts,
     ) -> Engine:
         agent_engine = (
             LangChainAgentEngine()
@@ -153,7 +169,7 @@ class Env:
             budget=budget,
             observer=observer,
             agent_engine=agent_engine,
-            skill_scripts=NodeSkillScripts,
+            skill_scripts=scripts,
         )
 
     def flow(
@@ -388,6 +404,53 @@ def test_each_agent_gets_exactly_muninns_tools_and_instructions(env: Env) -> Non
     assert research[0].messages[1].text == "UNIT-1 research"
 
 
+def test_the_main_agent_runs_the_skill_scripts_through_its_tools(env: Env) -> None:
+    ledger_refs = {
+        "surface": "src/router.ts#POST /users/:id",
+        "boundary": "src/authz.ts#requireOwner",
+        "subsystem": "packages/api",
+        "attack_class": "ATTACK-CLASSES.md#Access control",
+    }
+    env.script.main = [
+        lambda messages: valid_output_writes(),
+        lambda messages: calls(
+            ("validate_coverage_ledger", {}),
+            ("validate_findings", {}),
+            ("coverage_id", {"canonical_refs": ledger_refs}),
+            ("sort_coverage_ledger", {}),
+        ),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ledger, findings, identifier, sorted_reply = [
+        output.text for output in tool_outputs(env.requests("main")[2].messages)[-4:]
+    ]
+    assert ledger.startswith("exit code 0\n")
+    assert "PASS: 3 coverage units valid" in ledger
+    assert findings.startswith("exit code 0\n")
+    assert identifier == NodeSkillScripts(env.skill).coverage_id(ledger_refs)
+    assert sorted_reply == "sorted 3 coverage units in /output/coverage-ledger.json"
+
+
+def test_a_script_that_cannot_run_during_the_node_fails_it(env: Env) -> None:
+    class Stopped(NodeSkillScripts):
+        def sorted_ledger(self, ledger_json: str) -> str:
+            raise ToolUnavailableError("Node.js stopped answering")
+
+    env.script.main = [
+        lambda messages: valid_output_writes(),
+        lambda messages: calls(("sort_coverage_ledger", {})),
+    ]
+
+    run = env.engine(scripts=Stopped).start(env.project, env.flow())
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).status is NodeStatus.FAILED
+    assert env.node(run).error == "Node.js stopped answering"
+
+
 def test_attachments_reach_the_sub_agent_byte_for_byte(env: Env) -> None:
     source = env.store.source_dir("demo")
     (source / "mixed.txt").write_bytes(b"one\r\ntwo\nthree\r\nfour")
@@ -535,6 +598,179 @@ def test_an_output_the_check_refuses_fails_the_node_and_stays(env: Env) -> None:
     output = env.store.node_output(run.id, "audit")
     assert output is not None
     assert (output / "REPORT.md").read_text(encoding="utf-8") == "# Report\n"
+
+
+def refused_output() -> AIMessage:
+    return calls(("write_file", {"path": "/output/REPORT.md", "content": "# Report\n"}))
+
+
+def stop(messages: Sequence[BaseMessage]) -> AIMessage:
+    return text("stopping")
+
+
+def muninn_messages(env: Env, run: Run) -> list[str]:
+    return [
+        line["content"]
+        for line in env.store.read_messages(run.id, "audit")
+        if line["role"] == "muninn"
+    ]
+
+
+def test_an_output_accepted_at_once_sends_no_message_back(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [TASK]
+    assert len(env.requests("main")) == 2
+
+
+def test_a_refused_output_goes_back_to_the_agent_and_a_fix_ends_the_node(env: Env) -> None:
+    env.script.main = [
+        lambda messages: refused_output(),
+        stop,
+        lambda messages: valid_output_writes(),
+        stop,
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, correction] = muninn_messages(env, run)
+    assert task == TASK
+    assert correction.startswith("muninn checked the output folder after you stopped")
+    assert "- run-metadata.json is missing from the output folder; write it there." in correction
+    assert "This is correction 1 of 2" in correction
+    sent = [m.text for m in env.requests("main")[2].messages if m.type == "human"]
+    assert sent == [TASK, correction]
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert AuditOutput.from_json(saved).files == [
+        "REPORT.md",
+        "coverage-ledger.json",
+        "findings.json",
+        "run-metadata.json",
+    ]
+
+
+def test_an_output_that_is_still_refused_after_two_rounds_fails_the_node(env: Env) -> None:
+    env.script.main = [lambda messages: refused_output(), stop]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.error is not None
+    assert "did not pass muninn's check" in node.error
+    assert "run-metadata.json is missing from the output folder" in node.error
+    corrections = muninn_messages(env, run)[1:]
+    assert [message.count("This is correction") for message in corrections] == [1, 1]
+    assert "correction 1 of 2" in corrections[0]
+    assert "correction 2 of 2" in corrections[1]
+    assert len(env.requests("main")) == 4
+    assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "REPORT.md").read_text(encoding="utf-8") == "# Report\n"
+
+
+def test_an_output_fixed_in_the_second_round_ends_the_node_with_two_corrections(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: refused_output(),
+        stop,
+        stop,
+        lambda m: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.node(run).status is NodeStatus.SUCCEEDED
+    [task, first, second] = muninn_messages(env, run)
+    assert task == TASK
+    assert "correction 1 of 2" in first
+    assert "correction 2 of 2" in second
+    assert len(env.requests("main")) == 5
+    assert env.store.read_node_result(run.id, "audit") is not None
+
+
+def test_a_validator_that_did_not_run_fails_the_node_without_a_correction(env: Env) -> None:
+    class CannotStart(NodeSkillScripts):
+        def validate_coverage_ledger(self, path: Path) -> ScriptRun:
+            return ScriptRun(exit_code=NOT_RUN, output="Node.js could not be started: boom")
+
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    run = env.engine(scripts=CannotStart).start(env.project, env.flow())
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).status is NodeStatus.FAILED
+    assert env.node(run).error == "Node.js could not be started: boom"
+    assert muninn_messages(env, run) == [TASK]
+    assert len(env.requests("main")) == 2
+    assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").is_file()
+
+
+def test_a_budget_reached_in_a_round_stops_the_run(env: Env) -> None:
+    env.script.main = [lambda messages: refused_output(), stop]
+
+    run = env.start(budget=0.22)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.22 reached")
+    assert env.node(run).error == run.stop_reason
+    assert len(env.requests("main")) == 2
+    assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "REPORT.md").read_text(encoding="utf-8") == "# Report\n"
+
+
+class NoNode(NodeSkillScripts):
+    def prepare(self) -> None:
+        raise ToolUnavailableError("The audit flow needs Node.js, and it is not installed.")
+
+
+def test_a_start_without_node_ends_before_any_model_call_and_records_no_run(env: Env) -> None:
+    with pytest.raises(ToolUnavailableError, match=r"needs Node\.js"):
+        env.engine(scripts=NoNode).start(env.project, env.flow())
+
+    assert env.model.requests == []
+    assert env.store.list_runs() == []
+
+
+def test_a_resume_and_a_rerun_without_node_end_before_any_model_call(env: Env) -> None:
+    run = env.start()
+    assert run.status is RunStatus.FAILED
+    made = len(env.model.requests)
+
+    with pytest.raises(ToolUnavailableError, match=r"needs Node\.js"):
+        env.engine(scripts=NoNode).resume(run.id)
+    with pytest.raises(ToolUnavailableError, match=r"needs Node\.js"):
+        env.engine(scripts=NoNode).rerun(run.id, env.flow(), "audit")
+
+    assert len(env.model.requests) == made
+    assert [row.id for row in env.store.list_runs()] == [run.id]
+    assert env.store.get_run(run.id).status is RunStatus.FAILED
+
+
+def test_a_rerun_that_keeps_the_audit_node_needs_no_node(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+    env.model.answer = lambda messages: {"findings": []}
+    flow = env.flow(4, None, REPORT_NODE)
+    run = env.engine().start(env.project, flow)
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+
+    again = env.engine(scripts=NoNode).rerun(run.id, flow, "report")
+
+    assert again.status is RunStatus.SUCCEEDED, again.stop_reason
 
 
 def test_a_second_start_of_the_node_begins_with_an_empty_output_folder(env: Env) -> None:

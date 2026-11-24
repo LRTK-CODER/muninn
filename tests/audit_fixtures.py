@@ -1,8 +1,13 @@
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from muninn.flow.ports import SkillScripts
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js on PATH")
 
 UNUSUAL_REFS = {
     "surface": "src/café/routes.ts#GET /files/:name",

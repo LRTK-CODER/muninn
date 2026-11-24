@@ -6,6 +6,7 @@ OUTPUT_CAP_BYTES = 64 * 1024
 VERDICTS = ("confirmed", "needs_validation", "rejected")
 MAX_PROBLEMS = 20
 UNFINISHED_STATUSES = ("planned", "in_progress")
+NOT_RUN = -1
 
 
 class ScriptRun(BaseModel):
@@ -19,6 +20,11 @@ class ScriptRun(BaseModel):
     @property
     def passed(self) -> bool:
         return self.exit_code == 0
+
+    @property
+    def did_not_run(self) -> bool:
+        """The script never ran to an exit: its output is the reason, and the agent can't fix it."""
+        return self.exit_code < 0
 
     @classmethod
     def capture(cls, exit_code: int, stdout: bytes, stderr: bytes) -> Self:
