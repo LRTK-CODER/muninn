@@ -164,8 +164,8 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
     """The text to append to a prompt: each attached file, or its line range, unchanged.
 
     Each one sits inside a marker that names its path and range. Raises SandboxError for a path the
-    folders refuse, a range the file does not have, or a total above MAX_ATTACHED_CHARACTERS. A
-    file is read only as far as the range and the limit need.
+    folders refuse, a file that is not UTF-8 text, a range the file does not have, or a total above
+    MAX_ATTACHED_CHARACTERS. A file is read in chunks to its end, or until the limit is passed.
     """
     parts: list[str] = []
     used = 0
@@ -179,8 +179,8 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
             raise _too_long() from None
         if attachment.start_line is not None or attachment.end_line is not None:
             count = excerpt.line_count
-            end = (count or 0) if attachment.end_line is None else attachment.end_line
-            if count is not None and not 1 <= start <= end <= count:
+            end = count if attachment.end_line is None else attachment.end_line
+            if not 1 <= start <= end <= count:
                 raise SandboxError(
                     f"lines {start}-{end} are not in {attachment.path!r}, which has {count} lines"
                 )

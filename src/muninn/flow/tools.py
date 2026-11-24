@@ -27,12 +27,11 @@ class ExcerptTooLongError(SandboxError):
 class Excerpt:
     """The wanted lines of a file, unchanged.
 
-    `line_count` is the number of lines in the file, or None when reading stopped at the last
-    wanted line before the end of the file.
+    `line_count` is the number of lines in the file.
     """
 
     text: str
-    line_count: int | None
+    line_count: int
 
 
 class SourceSandbox:
@@ -106,7 +105,8 @@ class SourceSandbox:
         """Lines `start` to `end` (to the last line when `end` is None) of a UTF-8 file.
 
         Lines break where `str.splitlines` breaks them, as in `read_file`. The file is read in
-        chunks and the text of lines outside the range is not kept. Raises ExcerptTooLongError as
+        chunks to its end, so a file with bytes that are not UTF-8 anywhere is refused for every
+        range, and the text of lines outside the range is not kept. Raises ExcerptTooLongError as
         soon as the wanted text is longer than `room` characters. A range that is not within the
         file gives no text and the file's line count.
         """
@@ -177,8 +177,6 @@ def _excerpt(handle: TextIO, start: int, end: int | None, room: int) -> Excerpt:
         number += len(finished)
         if not chunk:
             return Excerpt("".join(kept), number - 1)
-        if wanted and end is not None and number > end:
-            return Excerpt("".join(kept), None)
         if first <= number <= last:
             held = size + len(unfinished)
         else:
