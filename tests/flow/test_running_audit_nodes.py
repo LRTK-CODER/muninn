@@ -652,3 +652,16 @@ def snapshot_relative(folder: Path) -> dict[str, str]:
     return {
         str(Path(path).relative_to(folder)): digest for path, digest in snapshot(folder).items()
     }
+
+
+def test_a_budget_stop_keeps_the_tool_results_of_the_last_main_turn(env: Env) -> None:
+    env.script.main = [lambda messages: calls(("read_file", {"path": "/target/app.py"}))]
+
+    run = env.start(budget=0.12)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.12 reached")
+    lines = env.store.read_messages(run.id, "audit")
+    assert [line["role"] for line in lines] == ["system", "muninn", "assistant", "tool"]
+    assert lines[-1]["tool_call_id"] == lines[-2]["tool_calls"][0]["id"]

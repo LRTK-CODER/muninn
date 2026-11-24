@@ -159,11 +159,11 @@ class _Meter:
         with self._lock:
             if self._failure is not None:
                 raise _again(self._failure)
-            self._transcript.allowance.check()
             if conversation == MAIN and source is CallSource.AGENT:
                 for message in sent:
                     if not isinstance(message, AIMessage):
                         self._record(message)
+            self._transcript.allowance.check()
 
     def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
         with self._lock:
