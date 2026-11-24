@@ -341,6 +341,68 @@ def test_run_show_writes_out_a_control_character_of_the_report_and_of_the_reason
     assert "line\\x07" in shown.output
 
 
+CONTROLLED = "forged\x1b[2J\x07fingerprint\u202eevil"
+WRITTEN_OUT = "forged\\x1b[2J\\x07fingerprint\\u202eevil"
+
+
+def refused_for_a_control_character(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> Audited:
+    records = valid_records()
+    records[0]["fingerprint"] = CONTROLLED
+    files = output_files({"run_status": "complete"}, REPORT)
+    files["findings.json"] = json.dumps(records)
+    audited = run_audit_flow(server, muninn_home, tmp_path, files)
+    assert audited.run.status is RunStatus.FAILED, audited.result.output
+    [node] = audited.store.list_node_runs(audited.run.id)
+    assert CONTROLLED in (node.error or "")
+    return audited
+
+
+def assert_written_out(output: str) -> None:
+    assert "\x07" not in output
+    assert "\u202e" not in output
+    assert WRITTEN_OUT in output
+
+
+@needs_node
+def test_run_start_writes_out_a_control_character_of_a_refused_audit_in_its_progress_line(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    audited = refused_for_a_control_character(server, muninn_home, tmp_path)
+
+    assert_written_out(audited.result.stderr)
+
+
+@needs_node
+def test_run_start_writes_out_a_control_character_of_a_refused_audit_in_its_summary(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    audited = refused_for_a_control_character(server, muninn_home, tmp_path)
+
+    assert_written_out(audited.result.stdout)
+
+
+@needs_node
+def test_run_show_writes_out_a_control_character_of_a_refused_audit(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    audited = refused_for_a_control_character(server, muninn_home, tmp_path)
+
+    assert_written_out(audited.show().output)
+
+
+@needs_node
+def test_node_show_writes_out_a_control_character_of_a_refused_audit(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    audited = refused_for_a_control_character(server, muninn_home, tmp_path)
+
+    shown = runner.invoke(app, ["node", "show", audited.run.id, "audit"])
+
+    assert_written_out(shown.output)
+
+
 def export_audit(audited: Audited, destination: Path, *extra: str) -> Result:
     return runner.invoke(
         app,
