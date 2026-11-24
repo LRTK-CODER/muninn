@@ -730,8 +730,8 @@ class AuditOutput(NodeResult):
     incomplete_reason: str | None
     records: dict[str, int]
     subagents: int = Field(ge=0)
-    ledger: ScriptRun
-    findings: ScriptRun
+    ledger: ScriptRun | None
+    findings: ScriptRun | None
     files: list[str]
 
 

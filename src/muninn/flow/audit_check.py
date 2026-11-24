@@ -30,11 +30,19 @@ _UNREADABLE = _Unreadable()
 def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
     """Judge a finished audit output folder. Bad content becomes problems, never an exception."""
     problems: list[str] = []
-    ledger = _validated(output_dir / LEDGER_FILE, scripts.validate_coverage_ledger, problems)
-    findings = _validated(output_dir / FINDINGS_FILE, scripts.validate_findings, problems)
+    run_status, incomplete_reason = _run_state(output_dir / METADATA_FILE, problems)
+    may_be_absent = run_status == "incomplete" and incomplete_reason is not None
+    ledger = _validated(
+        output_dir / LEDGER_FILE,
+        scripts.validate_coverage_ledger,
+        problems,
+        may_be_absent=may_be_absent,
+    )
+    findings = _validated(
+        output_dir / FINDINGS_FILE, scripts.validate_findings, problems, may_be_absent=may_be_absent
+    )
     units = _read_json(output_dir / LEDGER_FILE)
     records = _read_json(output_dir / FINDINGS_FILE)
-    run_status, incomplete_reason = _run_state(output_dir / METADATA_FILE, problems)
     if units is not _UNREADABLE and records is not _UNREADABLE:
         problems += fingerprint_problems(records, units, complete=run_status == "complete")
     return AuditCheck(
@@ -48,8 +56,14 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
 
 
 def _validated(
-    path: Path, validate: Callable[[Path], ScriptRun], problems: list[str]
+    path: Path,
+    validate: Callable[[Path], ScriptRun],
+    problems: list[str],
+    *,
+    may_be_absent: bool,
 ) -> ScriptRun | None:
+    if may_be_absent and _kind(path) is _Kind.MISSING:
+        return None
     if not _present(path, problems):
         return None
     run = validate(path)

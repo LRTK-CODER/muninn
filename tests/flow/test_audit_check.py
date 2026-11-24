@@ -132,6 +132,93 @@ def test_a_missing_ledger_or_findings_file_has_no_validator_run(tmp_path: Path) 
     assert check.findings is None
 
 
+INCOMPLETE: dict[str, object] = {
+    "run_status": "incomplete",
+    "incomplete_reason": "no_agent_started",
+}
+
+
+def test_an_incomplete_run_that_stopped_before_any_agent_needs_neither_file(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+    (folder / "coverage-ledger.json").unlink()
+    (folder / "findings.json").unlink()
+    scripts = FakeScripts()
+
+    check = check_audit_output(folder, scripts)
+
+    assert check.problems == []
+    assert check.ledger is None
+    assert check.findings is None
+    assert check.run_status == "incomplete"
+    assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+    assert scripts.checked == []
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_an_incomplete_run_may_miss_one_file_and_still_validates_the_other(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+    (folder / name).unlink()
+    scripts = FakeScripts()
+
+    check = check_audit_output(folder, scripts)
+
+    assert check.problems == []
+    assert scripts.checked == [n for n in ("coverage-ledger.json", "findings.json") if n != name]
+
+
+def test_a_file_an_incomplete_run_wrote_must_still_pass(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+    (folder / "findings.json").unlink()
+    failed = ScriptRun(exit_code=1, output="ERROR: $[0].coverage_id: duplicate\n")
+
+    check = check_audit_output(folder, FakeScripts(ledger=failed))
+
+    assert len(check.problems) == 1
+    assert "coverage-ledger.json" in check.problems[0]
+    assert check.ledger == failed
+    assert check.findings is None
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"run_status": "complete"},
+        {"run_status": "in_progress"},
+        {"run_status": "incomplete"},
+        {"run_status": "incomplete", "incomplete_reason": "  "},
+        {},
+    ],
+)
+def test_both_files_are_required_unless_the_run_is_incomplete_with_a_reason(
+    tmp_path: Path, metadata: dict[str, object]
+) -> None:
+    folder = folder_with(tmp_path, metadata=metadata)
+    (folder / "coverage-ledger.json").unlink()
+    (folder / "findings.json").unlink()
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert [problem for problem in check.problems if "coverage-ledger.json is missing" in problem]
+    assert [problem for problem in check.problems if "findings.json is missing" in problem]
+
+
+def test_a_missing_run_metadata_file_is_a_problem_even_without_the_other_files(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+    for name in ("coverage-ledger.json", "findings.json", "run-metadata.json"):
+        (folder / name).unlink()
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert [problem for problem in check.problems if "run-metadata.json is missing" in problem]
+    assert [problem for problem in check.problems if "coverage-ledger.json is missing" in problem]
+
+
 def test_a_validator_that_did_not_pass_gives_its_output(tmp_path: Path) -> None:
     failed = ScriptRun(exit_code=1, output="ERROR: $[0].coverage_id: duplicate\nFAIL: 1\n")
 

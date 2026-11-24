@@ -132,3 +132,17 @@ def test_audit_output_is_a_registered_schema_that_cannot_merge_passes() -> None:
     assert AuditOutput.merges_passes is False
     assert parse_result(saved) == audit_output()
     assert audit_output().for_later_nodes() == saved
+
+
+def test_audit_output_may_have_no_ledger_and_no_findings_run() -> None:
+    result = AuditOutput(
+        run_status="incomplete",
+        incomplete_reason="no_agent_started",
+        records={"confirmed": 0, "needs_validation": 0, "rejected": 0},
+        subagents=0,
+        ledger=None,
+        findings=None,
+        files=["run-metadata.json"],
+    )
+
+    assert AuditOutput.from_json(result.to_json()) == result
