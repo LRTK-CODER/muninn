@@ -8,6 +8,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, ValidationError
 
 from muninn.core.errors import ModelUnavailableError, ToolUnavailableError, UsageLimitError
@@ -37,15 +38,26 @@ def text(content: str) -> AIMessage:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Request:
+    """One call that reached the model: what it was sent, the tools bound to it, and its reply."""
+
+    messages: list[BaseMessage]
+    tools: tuple[str, ...] | None
+    reply: AIMessage
+
+
 class ScriptedChatModel(BaseChatModel):
     """A chat model whose replies are computed from the conversation so far.
 
-    Stock LangChain fake models lack bind_tools and with_structured_output.
+    Stock LangChain fake models lack bind_tools and with_structured_output. Each reply is a copy, so
+    a reply object reused by a script gets a fresh message id every time.
     """
 
     respond: Respond
     answer: Answer
     calls: list[str] = Field(default_factory=list)
+    requests: list[Request] = Field(default_factory=list)
     failing: set[str] = Field(default_factory=set)
     limited: set[str] = Field(default_factory=set)
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
@@ -56,10 +68,14 @@ class ScriptedChatModel(BaseChatModel):
 
     def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
         self._enter(messages)
-        return ChatResult(generations=[ChatGeneration(message=self.respond(messages))])
+        reply = self.respond(messages).model_copy()
+        bound: Sequence[BaseTool] | None = kwargs.get("tools")
+        names = None if bound is None else tuple(tool.name for tool in bound)
+        self.requests.append(Request(list(messages), names, reply))
+        return ChatResult(generations=[ChatGeneration(message=reply)])
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
+        return self.bind(tools=list(tools), **kwargs)
 
     def with_structured_output(self, schema: dict[str, Any] | type, **kwargs: Any) -> Any:
         assert kwargs["include_raw"] is True

@@ -301,6 +301,57 @@ def test_reset_node_drops_the_execution_and_stderr_of_a_tool_node(started: Local
     assert started.read_node_exec(RUN_ID, "other") == {"exit_code": 0}
 
 
+def test_a_fresh_node_output_is_an_empty_folder_even_after_an_earlier_start(
+    started: LocalRunStore, tmp_path: Path
+) -> None:
+    first = started.fresh_node_output(RUN_ID, "audit")
+    (first / "deep").mkdir()
+    (first / "deep" / "left.txt").write_text("left", encoding="utf-8")
+    (first / "away").symlink_to(tmp_path)
+    (tmp_path / "keep.txt").write_text("keep", encoding="utf-8")
+
+    again = started.fresh_node_output(RUN_ID, "audit")
+
+    assert again == first
+    assert list(again.iterdir()) == []
+    assert (tmp_path / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert started.node_output(RUN_ID, "audit") == again
+    assert started.node_output(RUN_ID, "other") is None
+
+
+def test_reset_node_drops_the_output_folder_of_an_audit_node(started: LocalRunStore) -> None:
+    (started.fresh_node_output(RUN_ID, "audit") / "REPORT.md").write_text("x", encoding="utf-8")
+    (started.fresh_node_output(RUN_ID, "other") / "REPORT.md").write_text("y", encoding="utf-8")
+
+    started.reset_node(RUN_ID, "audit")
+
+    assert started.node_output(RUN_ID, "audit") is None
+    other = started.node_output(RUN_ID, "other")
+    assert other is not None
+    assert (other / "REPORT.md").read_text(encoding="utf-8") == "y"
+
+
+def test_a_copied_node_output_holds_the_files_and_links_of_the_source(
+    started: LocalRunStore, tmp_path: Path
+) -> None:
+    source = tmp_path / "earlier-output"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "a.json").write_text("[]", encoding="utf-8")
+    (source / "link").symlink_to("sub/a.json")
+    (started.fresh_node_output(RUN_ID, "audit") / "stale.txt").write_text("x", encoding="utf-8")
+
+    started.copy_node_output(source, RUN_ID, "audit")
+
+    copied = started.node_output(RUN_ID, "audit")
+    assert copied is not None
+    assert sorted(p.relative_to(copied).as_posix() for p in copied.rglob("*")) == [
+        "link",
+        "sub",
+        "sub/a.json",
+    ]
+    assert (copied / "link").readlink() == Path("sub/a.json")
+
+
 def test_source_dir_is_inside_the_project_folder(store: LocalRunStore, muninn_home: Path) -> None:
     assert store.source_dir("demo") == muninn_home / "projects" / "demo" / "source"
 

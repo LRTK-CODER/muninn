@@ -10,8 +10,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from muninn.adapters.agent_engine import LangChainAgentEngine
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.docker_runner import DockerToolRunner
+from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
@@ -96,6 +98,7 @@ def resume(
         try:
             run = engine.resume(run_id)
         except (
+            FlowLoadError,
             RunNotFoundError,
             RunNotResumableError,
             ModelUnavailableError,
@@ -274,6 +277,8 @@ def open_engine(
             tool_runner=DockerToolRunner(on_pull=_announce_pull),
             prices=prices,
             budget=budget,
+            agent_engine=LangChainAgentEngine(),
+            skill_scripts=NodeSkillScripts,
         )
 
 
@@ -355,7 +360,7 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
 
 
 def _name(node: NodeRun) -> str:
-    return f"{node.node_id} (tool)" if node.kind == "tool" else node.node_id
+    return node.node_id if node.kind == "agent" else f"{node.node_id} ({node.kind})"
 
 
 def _describe(node: NodeRun) -> str:

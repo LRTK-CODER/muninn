@@ -1,10 +1,12 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.tools import BaseTool
 
 from muninn.core.audit import ScriptRun
 from muninn.core.flow import ModelSpec
@@ -42,6 +44,58 @@ class ChatModel:
 class ModelProvider(Protocol):
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         """Return the chat model for spec, or raise ModelUnavailableError."""
+        ...
+
+
+class CallSource(StrEnum):
+    """What made a model call inside a conversation: the agent, or the summarizer that shortens
+    its history."""
+
+    AGENT = "agent"
+    SUMMARIZATION = "summarization"
+
+
+class ModelCalls(Protocol):
+    """Hears about every model call an engine makes for a conversation, the summarizer's included.
+
+    Both methods may be called from any thread.
+    """
+
+    def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
+        """Called before each call with the messages it sends. Raising stops the call and the run.
+
+        A refused summarizer call may be tried again, so this can be called again for it. The
+        message that stands for the older messages a summarizer removed carries `lc_source:
+        summarization` in its `additional_kwargs`.
+        """
+        ...
+
+    def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
+        """Called with the reply of each call that `starting` let through."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    """One conversation: its name, such as `main` or `sub-1`, its model, its system prompt and its
+    tools. The engine adds no tool and no prompt text."""
+
+    name: str
+    model: ChatModel
+    instructions: str
+    tools: Sequence[BaseTool]
+
+
+class AgentConversation(Protocol):
+    def send(self, message: str) -> str:
+        """Give the agent a user message, run it until it stops calling tools, and return its last
+        text. A later call continues the same conversation, and the agent sees what came before."""
+        ...
+
+
+class AgentEngine(Protocol):
+    def open(self, spec: AgentSpec, calls: ModelCalls) -> AgentConversation:
+        """Open a new conversation that reports every model call it makes to `calls`."""
         ...
 
 
