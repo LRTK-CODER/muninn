@@ -8,7 +8,13 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
-from muninn.core.errors import BudgetReachedError, ModelCallError, UsageLimitError
+from muninn.core.audit import AuditCheck
+from muninn.core.errors import (
+    BudgetReachedError,
+    ModelCallError,
+    ToolUnavailableError,
+    UsageLimitError,
+)
 from muninn.core.flow import AuditNode
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
@@ -161,7 +167,8 @@ def run_audit(
     """Run the main agent until it stops, then check the output folder it wrote.
 
     A check with problems goes back to the main conversation as a message, at most
-    MAX_CHECK_ROUNDS times. The node fails only when the last check still has problems.
+    MAX_CHECK_ROUNDS times. The node fails when the last check still has problems, and at once,
+    with no message, when a validator could not run.
 
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
@@ -174,12 +181,12 @@ def run_audit(
     tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.node.task)
-    check = check_audit_output(task.output, scripts)
+    check = _checked(task.output, scripts)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
         if not check.problems:
             break
         conversation.send(_correction(check.problems, round_number))
-        check = check_audit_output(task.output, scripts)
+        check = _checked(task.output, scripts)
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
     return AuditOutput(
@@ -191,6 +198,14 @@ def run_audit(
         findings=check.findings,
         files=_files(task.output),
     )
+
+
+def _checked(output: Path, scripts: SkillScripts) -> AuditCheck:
+    check = check_audit_output(output, scripts)
+    for run in (check.ledger, check.findings):
+        if run is not None and run.did_not_run:
+            raise ToolUnavailableError(run.output.strip())
+    return check
 
 
 class _Meter:

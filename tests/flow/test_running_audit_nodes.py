@@ -32,6 +32,7 @@ from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.source_snapshot import snapshot_source
 from muninn.core import skills
+from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import (
     FlowLoadError,
     ModelCallError,
@@ -694,6 +695,26 @@ def test_an_output_fixed_in_the_second_round_ends_the_node_with_two_corrections(
     assert "correction 2 of 2" in second
     assert len(env.requests("main")) == 5
     assert env.store.read_node_result(run.id, "audit") is not None
+
+
+def test_a_validator_that_did_not_run_fails_the_node_without_a_correction(env: Env) -> None:
+    class CannotStart(NodeSkillScripts):
+        def validate_coverage_ledger(self, path: Path) -> ScriptRun:
+            return ScriptRun(exit_code=NOT_RUN, output="Node.js could not be started: boom")
+
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    run = env.engine(scripts=CannotStart).start(env.project, env.flow())
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).status is NodeStatus.FAILED
+    assert env.node(run).error == "Node.js could not be started: boom"
+    assert muninn_messages(env, run) == [TASK]
+    assert len(env.requests("main")) == 2
+    assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").is_file()
 
 
 def test_a_budget_reached_in_a_round_stops_the_run(env: Env) -> None:

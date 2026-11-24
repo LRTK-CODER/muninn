@@ -6,14 +6,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from muninn.core.audit import ScriptRun
+from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import ToolUnavailableError
 
 TIME_LIMIT_SECONDS = 60.0
 NODE = "node"
 LEDGER_VALIDATOR = "validate-coverage-ledger.cjs"
 FINDINGS_VALIDATOR = "validate-findings.cjs"
-NOT_RUN = -1
 
 _HELPER_SOURCE = """
 const fs = require("node:fs");
@@ -85,9 +84,8 @@ process.stdout.write(JSON.stringify(answer));
 class NodeSkillScripts:
     """Runs the skill's Node.js scripts unchanged, in child processes that see only PATH.
 
-    A validator that cannot run comes back as a ScriptRun with exit code -1 and the reason as its
-    output, so the caller reports it like a failed validation. The other two operations raise
-    ToolUnavailableError when Node.js cannot run them.
+    A validator that cannot run comes back as a ScriptRun with exit code NOT_RUN and the reason as
+    its output. The other two operations raise ToolUnavailableError when Node.js cannot run them.
     """
 
     def __init__(self, skill_folder: Path, time_limit_seconds: float = TIME_LIMIT_SECONDS) -> None:
