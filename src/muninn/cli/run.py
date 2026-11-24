@@ -17,6 +17,7 @@ from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.audit_output import print_incomplete, print_reports
 from muninn.cli.common import (
     BudgetOption,
     RepeatOption,
@@ -181,7 +182,9 @@ def show(run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
+    print_incomplete(store, run)
     _print_run(store, run)
+    print_reports(store, run)
 
 
 @run_app.command("export")
