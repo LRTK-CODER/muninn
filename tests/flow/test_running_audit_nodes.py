@@ -694,7 +694,7 @@ def test_an_output_fixed_in_the_second_round_ends_the_node_with_two_corrections(
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert env.node(run).status is NodeStatus.SUCCEEDED
     [task, first, second] = muninn_messages(env, run)
-    assert task == TASK
+    assert task == first_message(run)
     assert "correction 1 of 2" in first
     assert "correction 2 of 2" in second
     assert len(env.requests("main")) == 5
@@ -713,7 +713,7 @@ def test_a_validator_that_did_not_run_fails_the_node_without_a_correction(env: E
     assert run.status is RunStatus.FAILED
     assert env.node(run).status is NodeStatus.FAILED
     assert env.node(run).error == "Node.js could not be started: boom"
-    assert muninn_messages(env, run) == [TASK]
+    assert muninn_messages(env, run) == [first_message(run)]
     assert len(env.requests("main")) == 2
     assert env.store.read_node_result(run.id, "audit") is None
     output = env.store.node_output(run.id, "audit")
