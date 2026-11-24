@@ -161,9 +161,10 @@ def run_audit(
 
 
 class _Meter:
-    """The node's ModelCalls. It checks the allowance before every call, and records each
-    conversation in its own transcript, each message once and in order. A summarizer's reply is
-    counted in the conversation it shortens.
+    """The node's ModelCalls. It records each conversation in its own transcript, each message
+    once and in order. Before every call it records the messages the call sends, then refuses the
+    call if a sub-agent has failed or the allowance is spent. A summarizer's reply is counted in
+    the conversation it shortens.
 
     Sub-agents call it from their own threads, so one lock guards all of it, the progress events
     the transcripts emit included. Once a sub-agent has failed, it refuses every later call of the
@@ -184,13 +185,13 @@ class _Meter:
 
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
         with self._lock:
-            if self._failure is not None:
-                raise _again(self._failure)
             transcript = self._conversations[conversation]
             if source is CallSource.AGENT:
                 for message in sent:
                     if not isinstance(message, AIMessage):
                         self._record(conversation, message)
+            if self._failure is not None:
+                raise _again(self._failure)
             transcript.allowance.check()
 
     def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:

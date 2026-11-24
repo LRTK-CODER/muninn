@@ -718,6 +718,37 @@ def test_a_model_call_error_in_one_sub_agent_is_a_reply_and_the_audit_goes_on(en
     assert AuditOutput.from_json(saved).subagents == 3
 
 
+def test_a_sub_agent_keeps_its_last_tool_result_when_another_sub_agent_fails(env: Env) -> None:
+    pair = threading.Barrier(2, timeout=5)
+
+    def one_fails_after_the_other_reads(messages: Sequence[BaseMessage]) -> AIMessage:
+        if tool_outputs(messages):
+            return sub_answer(messages)
+        pair.wait()
+        if messages[1].text.startswith("UNIT-1"):
+            raise RuntimeError("bug in muninn")
+        time.sleep(0.2)
+        return calls(("read_file", {"path": "/target/app.py"}))
+
+    env.script.sub = one_fails_after_the_other_reads
+    env.script.main = [lambda messages: calls(spawn("UNIT-1 check"), spawn("UNIT-2 check"))]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    talks = conversations(env, run)
+    records = {talks[r.number][1]["content"]: r for r in env.store.list_subagents(run.id, "audit")}
+    reader = records["UNIT-2 check"]
+    assert [line["role"] for line in talks[reader.number]] == [
+        "system",
+        "main",
+        "assistant",
+        "tool",
+    ]
+    assert reader.tool_calls == 1
+    assert records["UNIT-1 check"].status is SubagentStatus.FAILED
+
+
 def test_a_model_call_error_in_the_main_conversation_fails_the_node(env: Env) -> None:
     def refused(messages: Sequence[BaseMessage]) -> AIMessage:
         raise ModelCallError("API call failed: main")
