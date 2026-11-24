@@ -306,6 +306,19 @@ def test_a_file_that_is_not_utf8_is_refused_wherever_the_bad_bytes_are(layout: L
             attached_text(folders, [attachment])
 
 
+@pytest.mark.parametrize("filler", [100, 300_000], ids=["in the first chunk", "chunks after"])
+@pytest.mark.parametrize(("start", "end"), [(1, 1), (1, 2), (2, 2), (None, 1)])
+def test_a_file_that_is_not_utf8_is_refused_for_a_range_that_ends_before_the_bad_bytes(
+    layout: Layout, filler: int, start: int | None, end: int
+) -> None:
+    folders = layout.folders(output_writable=False)
+    (layout.target / "bad.txt").write_bytes(b"first\nsecond\n" + b"x" * filler + b"\n\xff\xfe\n")
+    attachment = Attachment(path="/target/bad.txt", start_line=start, end_line=end)
+
+    with pytest.raises(SandboxError, match="is not a UTF-8 text file"):
+        attached_text(folders, [attachment])
+
+
 BIG_FILE_LINES = 200_000
 MEMORY_MARGIN = 2_000_000
 
