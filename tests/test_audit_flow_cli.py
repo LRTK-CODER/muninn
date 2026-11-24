@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,15 +12,16 @@ from langchain_openai.chatgpt_oauth import _ChatGPTToken, _FileChatGPTOAuthToken
 from typer.testing import CliRunner, Result
 
 from audit_fixtures import needs_node, valid_ledger, valid_records
-from demo import create_project
+from demo import SCHEMAS, create_project, demo_model, write_flow
 from fake_codex import FakeCodex, Reply, batched_call_reply, fake_codex, id_token, text_reply
+from fakes import provider_for
 from muninn.adapters.codex import CodexProvider, auth_path
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core.flow import BUNDLED_FLOWS
 from muninn.core.models import NodeStatus, Run, RunStatus, SubagentStatus
-from muninn.core.results import AuditOutput
+from muninn.core.results import RESULT_SCHEMAS, AuditOutput
 from muninn.core.skills import skill_path
 from muninn.flow.audit_check import check_audit_output
 
@@ -287,3 +289,186 @@ def test_run_show_writes_out_a_control_character_of_the_report_and_of_the_reason
     assert shown.output.startswith("Audit node audit ended incomplete: stopped\\x1b[2J by the")
     assert "# Report\\x1b[31m" in shown.output
     assert "line\\x07" in shown.output
+
+
+def export_audit(audited: Audited, destination: Path, *extra: str) -> Result:
+    return runner.invoke(
+        app,
+        ["run", "export", audited.run.id, "--format", "audit", "--out", str(destination), *extra],
+    )
+
+
+def tree(folder: Path) -> dict[str, str]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+@needs_node
+@pytest.mark.parametrize("existing", ["absent", "empty"])
+def test_export_audit_copies_the_output_folder_file_for_file(
+    audited: Audited, tmp_path: Path, existing: str
+) -> None:
+    destination = tmp_path / "exported"
+    if existing == "empty":
+        destination.mkdir()
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert tree(destination) == tree(audited.output_folder)
+    assert sorted(tree(destination)) == OUTPUT_FILES
+
+
+@needs_node
+def test_export_audit_accepts_the_longer_option_name(audited: Audited, tmp_path: Path) -> None:
+    destination = tmp_path / "exported"
+
+    result = runner.invoke(
+        app,
+        ["run", "export", audited.run.id, "--format", "audit", "--output", str(destination)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert sorted(tree(destination)) == OUTPUT_FILES
+
+
+@needs_node
+def test_export_audit_refuses_a_folder_that_is_not_empty_and_leaves_it_alone(
+    audited: Audited, tmp_path: Path
+) -> None:
+    destination = tmp_path / "exported"
+    destination.mkdir()
+    (destination / "mine.txt").write_text("keep", encoding="utf-8")
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1
+    assert "is not an empty folder" in result.output
+    assert "Traceback" not in result.output
+    assert tree(destination) == {"mine.txt": "keep"}
+
+
+@needs_node
+def test_export_audit_refuses_a_destination_that_is_a_file(
+    audited: Audited, tmp_path: Path
+) -> None:
+    destination = tmp_path / "exported"
+    destination.write_text("keep", encoding="utf-8")
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1
+    assert "is not an empty folder" in result.output
+    assert destination.read_text(encoding="utf-8") == "keep"
+
+
+@needs_node
+def test_export_audit_refuses_a_destination_inside_the_output_folder(audited: Audited) -> None:
+    result = export_audit(audited, audited.output_folder / "copy")
+
+    assert result.exit_code == 1
+    assert "is inside the output folder" in result.output
+    assert not (audited.output_folder / "copy").exists()
+
+
+@needs_node
+def test_export_audit_with_fail_on_is_a_wrong_option_and_writes_nothing(
+    audited: Audited, tmp_path: Path
+) -> None:
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination, "--fail-on", "findings")
+
+    assert result.exit_code == 2
+    assert "--fail-on" in result.output
+    assert not destination.exists()
+
+
+@needs_node
+def test_export_audit_without_a_folder_is_a_wrong_option(audited: Audited) -> None:
+    result = runner.invoke(app, ["run", "export", audited.run.id, "--format", "audit"])
+
+    assert result.exit_code == 2
+    assert "--out" in result.output
+
+
+def test_export_audit_of_a_run_without_an_audit_node_is_an_error(
+    muninn_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, schema in SCHEMAS.items():
+        monkeypatch.setitem(RESULT_SCHEMAS, name, schema)
+    store = LocalRunStore(muninn_home)
+    create_project(store, tmp_path)
+    flow = write_flow(tmp_path / "flow")
+    started = runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(flow)],
+        obj={"model_provider": provider_for(demo_model())},
+    )
+    [run] = store.list_runs()
+    assert started.exit_code == 0, started.output
+    destination = tmp_path / "exported"
+
+    result = runner.invoke(
+        app, ["run", "export", run.id, "--format", "audit", "--out", str(destination)]
+    )
+
+    assert result.exit_code == 1
+    assert f"run {run.id} has no audit node" in result.output
+    assert not destination.exists()
+
+
+@needs_node
+def test_export_audit_of_a_node_with_no_output_folder_is_an_error(
+    audited: Audited, tmp_path: Path
+) -> None:
+    shutil.rmtree(audited.output_folder)
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 1
+    assert "has no output folder" in result.output
+    assert not destination.exists()
+
+
+@needs_node
+def test_export_audit_does_not_follow_a_symbolic_link_in_the_output_folder(
+    audited: Audited, tmp_path: Path
+) -> None:
+    secret = tmp_path / "outside" / "secret.txt"
+    secret.parent.mkdir()
+    secret.write_text("TOP-SECRET", encoding="utf-8")
+    (audited.output_folder / "leak.txt").symlink_to(secret)
+    (audited.output_folder / "leak-folder").symlink_to(secret.parent, target_is_directory=True)
+    destination = tmp_path / "exported"
+
+    result = export_audit(audited, destination)
+
+    assert result.exit_code == 0, result.output
+    assert (destination / "leak.txt").is_symlink()
+    assert (destination / "leak-folder").is_symlink()
+    assert "TOP-SECRET" not in {
+        path.read_text(encoding="utf-8")
+        for path in destination.rglob("*")
+        if path.is_file(follow_symlinks=False)
+    }
+
+
+@needs_node
+def test_export_sarif_of_an_audit_only_run_names_the_audit_format(
+    audited: Audited, tmp_path: Path
+) -> None:
+    sarif = tmp_path / "audit.sarif"
+
+    result = runner.invoke(
+        app, ["run", "export", audited.run.id, "--format", "sarif", "--out", str(sarif)]
+    )
+
+    assert result.exit_code == 1
+    assert "--format audit" in " ".join(result.output.split())
+    assert "Traceback" not in result.output
+    assert not sarif.exists()
