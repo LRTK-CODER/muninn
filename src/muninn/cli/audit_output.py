@@ -5,7 +5,8 @@ import typer
 
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import fail, visible
-from muninn.core.flow import AuditNode, Flow
+from muninn.cli.flow_changes import stored_flow
+from muninn.core.flow import AuditNode
 from muninn.core.models import NodeRun, NodeStatus, Run
 from muninn.core.results import AuditOutput, Findings, parse_result
 
@@ -40,9 +41,11 @@ def print_reports(store: LocalRunStore, run: Run) -> None:
 
 def audit_without_findings(store: LocalRunStore, run: Run) -> bool:
     """Whether the flow the run used has an audit node and no node that gives findings."""
-    flow = Flow.model_validate_json(store.read_flow(run.id))
-    return any(isinstance(node, AuditNode) for node in flow.nodes) and not any(
-        node.result_name == Findings.name for node in flow.nodes
+    flow = stored_flow(store, run)
+    return (
+        flow is not None
+        and any(isinstance(node, AuditNode) for node in flow.nodes)
+        and not any(node.result_name == Findings.name for node in flow.nodes)
     )
 
 

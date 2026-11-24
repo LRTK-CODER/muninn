@@ -1023,6 +1023,23 @@ def test_export_fails_for_a_run_without_findings_and_for_an_unknown_run(
     assert "20200101-000000-aaaa" in unknown.stderr
 
 
+def test_export_of_a_run_whose_stored_flow_no_longer_validates_says_it_has_no_findings(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+    stored = store.project_dir("demo") / "runs" / run_id / "flow.json"
+    document = json.loads(stored.read_text(encoding="utf-8"))
+    document["retired_key"] = True
+    stored.write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+    assert result.exit_code == 1
+    assert f"error: run {run_id} has no findings result to export" in result.stderr
+    assert result.stdout == ""
+    assert "Traceback" not in result.output
+
+
 def test_export_needs_a_format_and_refuses_an_unknown_one(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
