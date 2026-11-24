@@ -157,6 +157,18 @@ def test_sorting_a_malformed_ledger_replies_with_an_error_and_keeps_the_file(
     assert (setup.output / LEDGER).read_text(encoding="utf-8") == text
 
 
+@needs_node
+def test_sorting_a_ledger_nested_past_the_validators_limit_keeps_the_file(setup: Setup) -> None:
+    text = '[{"coverage_id": "a", "x": ' + "[" * 3000 + "]" * 3000 + "}]"
+    setup.write(LEDGER, text)
+
+    reply = setup.call("sort_coverage_ledger")
+
+    assert reply.startswith("error: ")
+    assert "nesting depth limit 64" in reply
+    assert (setup.output / LEDGER).read_bytes() == text.encode("utf-8")
+
+
 def test_sorting_a_missing_ledger_replies_with_an_error(setup: Setup) -> None:
     reply = setup.call("sort_coverage_ledger")
 
