@@ -97,7 +97,7 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
         )
     if destination.is_symlink() or (destination.exists() and not _is_empty_folder(destination)):
         fail(f"{destination} exists and is not an empty folder; export never overwrites or merges")
-    if destination.resolve().is_relative_to(folder.resolve()):
+    if _is_inside(destination, folder):
         fail(f"{destination} is inside the output folder it would copy")
     created = not destination.exists()
     try:
@@ -144,6 +144,17 @@ def _clear(destination: Path, *, remove: bool) -> bool:
         return not any(destination.iterdir())
     except OSError:
         return False
+
+
+def _is_inside(destination: Path, folder: Path) -> bool:
+    resolved = destination.resolve()
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            if ancestor.samefile(folder):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _is_empty_folder(path: Path) -> bool:
