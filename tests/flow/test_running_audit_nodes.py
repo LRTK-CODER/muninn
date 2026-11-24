@@ -721,6 +721,53 @@ def test_a_validator_that_did_not_run_fails_the_node_without_a_correction(env: E
     assert (output / "run-metadata.json").is_file()
 
 
+def read_with_reply_id(reply_id: str) -> Turn:
+    def turn(messages: Sequence[BaseMessage]) -> AIMessage:
+        return calls(("read_file", {"path": "/target/app.py"})).model_copy(update={"id": reply_id})
+
+    return turn
+
+
+def test_a_budget_counts_every_main_reply_even_when_the_provider_repeats_a_reply_id(
+    env: Env,
+) -> None:
+    env.script.main = [read_with_reply_id("resp_1")] * 3
+
+    run = env.start(budget=0.22)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.22 reached")
+    assert len(env.requests("main")) == 2
+    node = env.node(run)
+    assert (node.input_tokens, node.output_tokens) == (200, 20)
+    assert node.cost_usd == pytest.approx(priced(env.requests("main"), "scripted"))
+    lines = env.store.read_messages(run.id, "audit")
+    assert [line["role"] for line in lines].count("assistant") == 2
+
+
+def test_a_budget_counts_every_sub_agent_reply_even_when_the_provider_repeats_a_reply_id(
+    env: Env,
+) -> None:
+    env.script.main = [lambda messages: calls(spawn("UNIT-1 check the router"))]
+    sub_turn = read_with_reply_id("resp_1")
+    sub_calls = itertools.count(1)
+    env.script.sub = lambda messages: (
+        sub_turn(messages) if next(sub_calls) <= 4 else sub_answer(messages)
+    )
+
+    run = env.start(max_subagents=1, subagent_model="codex:scripted-sub", budget=2.0)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $2.00 reached")
+    sub_requests = env.requests("research")
+    assert len(sub_requests) == 2
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.model_calls == 2
+    assert record.cost_usd == pytest.approx(priced(sub_requests, "scripted-sub"))
+
+
 def test_a_budget_reached_in_a_round_stops_the_run(env: Env) -> None:
     env.script.main = [lambda messages: refused_output(), stop]
 
