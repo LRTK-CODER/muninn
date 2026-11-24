@@ -225,9 +225,10 @@ def _checked(output: Path, scripts: SkillScripts) -> AuditCheck:
 
 
 class _Meter:
-    """The node's ModelCalls. It records each conversation in its own transcript, in order. Before
-    every call it records the messages the call sends, each once, then refuses the call if a
-    sub-agent has failed or the allowance is spent. Every reply is recorded and counted when its
+    """The node's ModelCalls. It records each conversation in its own transcript, in order. A tool
+    reply is recorded when its tool call ends. Before every call it records the messages the call
+    sends that are not recorded yet, each once, then refuses the call if a sub-agent has failed or
+    the allowance is spent. Every reply is recorded and counted when its
     call finishes, whatever its id. A summarizer's reply is counted in the conversation it
     shortens.
 
@@ -266,6 +267,10 @@ class _Meter:
                 transcript.add(_role(received, conversation), received)
             else:
                 transcript.count(received)
+
+    def replied(self, conversation: str, reply: ToolMessage) -> None:
+        with self._lock:
+            self._record(conversation, reply)
 
     def fail(self, error: BaseException) -> None:
         with self._lock:

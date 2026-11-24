@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from muninn.core.audit import ScriptRun
@@ -58,7 +58,7 @@ class CallSource(StrEnum):
 class ModelCalls(Protocol):
     """Hears about every model call an engine makes for a conversation, the summarizer's included.
 
-    Both methods may be called from any thread.
+    The methods may be called from any thread.
     """
 
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
@@ -72,6 +72,14 @@ class ModelCalls(Protocol):
 
     def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
         """Called with the reply of each call that `starting` let through."""
+        ...
+
+    def replied(self, conversation: str, reply: ToolMessage) -> None:
+        """Called with the reply of each tool call when it ends, before the next model call.
+
+        The reply carries the id it keeps in the conversation, so `starting` sees the same message
+        later and knows it is already known.
+        """
         ...
 
 
