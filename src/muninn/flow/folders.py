@@ -1,6 +1,7 @@
 import functools
 import json
 import os
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,11 +41,13 @@ class Folders:
     """The folders the agents of an audit see. A path that names none of the roots is refused.
 
     Reads never leave the root a path names. Writes go only to a writable root, never to the root
-    itself, never through `..`, and never to a place that resolves outside the root.
+    itself, never through `..`, and never to a place that resolves outside the root. The tool
+    calls of one reply run at the same time, so writes and edits take turns.
     """
 
     def __init__(self, roots: Sequence[Root]) -> None:
         self._roots = {root.prefix: (root, SourceSandbox(root.host, root.prefix)) for root in roots}
+        self._writing = threading.Lock()
 
     @property
     def prefixes(self) -> list[str]:
@@ -72,21 +75,23 @@ class Folders:
 
     def write_file(self, path: str, content: str) -> str:
         target = self._writable(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        _write(target, content)
+        with self._writing:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _write(target, content)
         return f"wrote {len(content)} characters to {path}"
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> str:
         target = self._writable(path)
-        if not target.is_file():
-            raise SandboxError(f"{path!r} is not an existing file")
-        text = target.read_text(encoding="utf-8", newline="")
-        found = text.count(old_string) if old_string else 0
-        if found != 1:
-            raise SandboxError(
-                f"old_string occurs {found} times in {path!r}; it must occur exactly once"
-            )
-        _write(target, text.replace(old_string, new_string, 1))
+        with self._writing:
+            if not target.is_file():
+                raise SandboxError(f"{path!r} is not an existing file")
+            text = target.read_text(encoding="utf-8", newline="")
+            found = text.count(old_string) if old_string else 0
+            if found != 1:
+                raise SandboxError(
+                    f"old_string occurs {found} times in {path!r}; it must occur exactly once"
+                )
+            _write(target, text.replace(old_string, new_string, 1))
         return f"edited {path}"
 
     def _split(self, path: str) -> tuple[Root, SourceSandbox, str]:

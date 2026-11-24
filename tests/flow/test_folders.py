@@ -1,3 +1,5 @@
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from folder_cases import (
     write_outside,
     write_target,
 )
+from muninn.flow import folders as folders_module
 from muninn.flow.folders import (
     MAX_ATTACHED_CHARACTERS,
     Attachment,
@@ -131,6 +134,35 @@ def test_allowed_writes_land_in_the_output_folder(layout: Layout) -> None:
     assert (layout.output / "sub" / "b.md").read_text(encoding="utf-8") == "b"
     assert (layout.output / "sub" / "linked.txt").read_text(encoding="utf-8") == "replaced"
     assert (layout.output / "file_link_in").is_symlink()
+
+
+def test_two_edits_of_one_file_at_the_same_time_both_land(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folders = layout.folders(output_writable=True)
+    folders.write_file("/output/report.md", "AAA\nBBB\n")
+    write = folders_module._write
+    first_is_writing = threading.Event()
+    slow_once = iter([True])
+
+    def slow_first_write(target: Path, content: str) -> None:
+        if next(slow_once, False):
+            first_is_writing.set()
+            time.sleep(0.3)
+        write(target, content)
+
+    monkeypatch.setattr(folders_module, "_write", slow_first_write)
+    replies: list[str] = []
+    first = threading.Thread(
+        target=lambda: replies.append(folders.edit_file("/output/report.md", "AAA", "aaa"))
+    )
+    first.start()
+    assert first_is_writing.wait(timeout=5)
+    replies.append(folders.edit_file("/output/report.md", "BBB", "bbb"))
+    first.join(timeout=5)
+
+    assert replies == ["edited /output/report.md", "edited /output/report.md"]
+    assert layout.output.joinpath("report.md").read_text(encoding="utf-8") == "aaa\nbbb\n"
 
 
 def test_an_edit_needs_exactly_one_occurrence(layout: Layout) -> None:
