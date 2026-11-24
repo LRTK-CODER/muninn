@@ -115,9 +115,19 @@ def run_cost_text(store: LocalRunStore, run_id: str) -> str:
     return cost_text(total_cost(n.cost_usd for n in nodes), billings)
 
 
+BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
 def visible(text: str) -> str:
-    """The text with its control characters written out, so they do not act on the terminal."""
+    """The text with its control characters written out, so they do not act on the terminal.
+
+    The bidirectional controls are written out too: they change the order a line appears to read.
+    """
     return "".join(
-        char if char in "\n\t" or unicodedata.category(char) != "Cc" else repr(char)[1:-1]
+        repr(char)[1:-1]
+        if char not in "\n\t" and (unicodedata.category(char) == "Cc" or char in BIDI_CONTROLS)
+        else char
         for char in text
     )
