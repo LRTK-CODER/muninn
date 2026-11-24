@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from audit_fixtures import valid_ledger, valid_records
-from fakes import Request, ScriptedChatModel, provider_for, text
+from fakes import Request, ScriptedChatModel, chat_for, provider_for, text
 from folder_cases import (
     SECOND_TURN,
     SUBAGENT_CASES,
@@ -44,8 +44,9 @@ from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunSt
 from muninn.core.pricing import Price, Rates
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
+from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, SUBAGENT_INSTRUCTIONS
-from muninn.flow.ports import NodeProgress, RunEvent, RunObserver, ignore_events
+from muninn.flow.ports import ModelProvider, NodeProgress, RunEvent, RunObserver, ignore_events
 from muninn.flow.runner import Engine
 
 TASK = "Run a full audit of /target with the standard profile."
@@ -137,6 +138,7 @@ class Env:
         budget: float | None = None,
         summary_trigger_tokens: int | None = None,
         observer: RunObserver = ignore_events,
+        provider: ModelProvider | None = None,
     ) -> Engine:
         agent_engine = (
             LangChainAgentEngine()
@@ -145,7 +147,7 @@ class Env:
         )
         return Engine(
             self.store,
-            provider_for(self.model),
+            provider or provider_for(self.model),
             self.saver,
             prices=PRICES,
             budget=budget,
@@ -1103,3 +1105,32 @@ def test_progress_of_sub_agents_arrives_one_event_at_a_time_with_the_node_totals
     calls_seen = [event.tool_calls for event in progress]
     assert calls_seen == sorted(calls_seen)
     assert calls_seen[-1] == env.node(run).tool_calls
+
+
+def reading(used_ratio: float) -> Callable[[], Usage | None]:
+    window = UsageWindow(minutes=300, used_ratio=used_ratio, resets_at=datetime.now(UTC))
+    return lambda: (window,)
+
+
+def test_a_sub_agents_progress_shows_the_subscription_usage_of_its_own_model(env: Env) -> None:
+    progress: list[NodeProgress] = []
+
+    def observe(event: RunEvent) -> None:
+        if isinstance(event, NodeProgress):
+            progress.append(event)
+
+    sub_chat = chat_for(env.model, usage=reading(0.9))
+    provider = provider_for(env.model, usage=reading(0.1), named={"scripted-sub": sub_chat})
+    env.script.sub = read_once_then_answer
+    env.script.main = [
+        lambda messages: calls(spawn("UNIT-1 check")),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start(subagent_model="codex:scripted-sub", observer=observe, provider=provider)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ratios = [event.usage[0].used_ratio if event.usage else None for event in progress]
+    assert ratios.count(0.9) == 3
+    assert ratios.count(0.1) == len(progress) - 3
+    assert ratios[ratios.index(0.9) :][:3] == [0.9] * 3

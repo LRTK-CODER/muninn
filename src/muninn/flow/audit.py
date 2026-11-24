@@ -177,9 +177,9 @@ class _Meter:
         self._recorded: set[tuple[str, str]] = set()
         self._failure: BaseException | None = None
 
-    def open_subagent(self, name: str, number: int, price: Price) -> Transcript:
+    def open_subagent(self, name: str, number: int, model: SubagentModel) -> Transcript:
         with self._lock:
-            transcript = self._conversations[MAIN].subagent(number, price)
+            transcript = self._conversations[MAIN].subagent(number, model.price, model.chat.usage)
             self._conversations[name] = transcript
             return transcript
 
@@ -271,7 +271,7 @@ class _Subagents:
         )
         spec = AgentSpec(name, model.chat, instructions, read_tools(self._folders))
         with self._gate:
-            transcript = self._meter.open_subagent(name, number, model.price)
+            transcript = self._meter.open_subagent(name, number, model)
             record = SubagentRun(
                 number=number,
                 role=role,

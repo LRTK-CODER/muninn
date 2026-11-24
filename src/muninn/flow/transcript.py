@@ -48,15 +48,20 @@ class Transcript:
         self.model_calls = 0
         self.cost_usd: float | None = 0.0
 
-    def subagent(self, number: int, price: Price) -> "Transcript":
-        """The transcript of sub-agent `number`, which shares this transcript's allowance."""
+    def subagent(
+        self, number: int, price: Price, usage: Callable[[], Usage | None]
+    ) -> "Transcript":
+        """The transcript of sub-agent `number`, which shares this transcript's allowance.
+
+        `usage` is the usage reader of the model the sub-agent runs on.
+        """
         conversation = Transcript(self._store, self._run_id, self._node_id, price, self._observer)
         conversation._write = partial(
             self._store.append_subagent_message, self._run_id, self._node_id, number
         )
         conversation._node = self._node
         conversation.allowance = self.allowance
-        conversation.usage = self.usage
+        conversation.usage = usage
         return conversation
 
     def add(self, role: str, message: BaseMessage) -> BaseMessage:
