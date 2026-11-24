@@ -1,8 +1,9 @@
 import base64
+import itertools
 import json
 import threading
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -78,9 +79,18 @@ def _events(events: list[dict[str, Any]]) -> Reply:
     return Reply(200, "".join(chunks).encode(), "text/event-stream")
 
 
-def _response(status: str, output: list[dict[str, Any]], *, usage: bool) -> dict[str, Any]:
+_response_numbers = itertools.count(1)
+
+
+def _new_response_id() -> str:
+    return f"resp_fake_{next(_response_numbers)}"
+
+
+def _response(
+    status: str, output: list[dict[str, Any]], *, usage: bool, response_id: str
+) -> dict[str, Any]:
     return {
-        "id": "resp_fake",
+        "id": response_id,
         "object": "response",
         "created_at": 1,
         "status": status,
@@ -95,6 +105,7 @@ def _response(status: str, output: list[dict[str, Any]], *, usage: bool) -> dict
 
 
 def text_reply(text: str) -> Reply:
+    rid = _new_response_id()
     item = {
         "id": "msg_1",
         "type": "message",
@@ -105,7 +116,10 @@ def text_reply(text: str) -> Reply:
     where = {"output_index": 0, "item_id": "msg_1", "content_index": 0}
     return _events(
         [
-            {"type": "response.created", "response": _response("in_progress", [], usage=False)},
+            {
+                "type": "response.created",
+                "response": _response("in_progress", [], usage=False, response_id=rid),
+            },
             {
                 "type": "response.output_item.added",
                 "output_index": 0,
@@ -122,26 +136,30 @@ def text_reply(text: str) -> Reply:
             {"type": "response.output_item.done", "output_index": 0, "item": item},
             {
                 "type": "response.completed",
-                "response": _response("completed", [item], usage=True),
+                "response": _response("completed", [item], usage=True, response_id=rid),
             },
         ]
     )
 
 
 def call_reply(name: str, args: dict[str, Any]) -> Reply:
+    rid = _new_response_id()
     arguments = json.dumps(args)
     item = {
-        "id": "fc_1",
+        "id": f"fc_{rid}",
         "type": "function_call",
-        "call_id": "call_1",
+        "call_id": f"call_{rid}",
         "name": name,
         "arguments": arguments,
         "status": "completed",
     }
-    where = {"output_index": 0, "item_id": "fc_1"}
+    where = {"output_index": 0, "item_id": item["id"]}
     return _events(
         [
-            {"type": "response.created", "response": _response("in_progress", [], usage=False)},
+            {
+                "type": "response.created",
+                "response": _response("in_progress", [], usage=False, response_id=rid),
+            },
             {
                 "type": "response.output_item.added",
                 "output_index": 0,
@@ -157,7 +175,7 @@ def call_reply(name: str, args: dict[str, Any]) -> Reply:
             {"type": "response.output_item.done", "output_index": 0, "item": item},
             {
                 "type": "response.completed",
-                "response": _response("completed", [item], usage=True),
+                "response": _response("completed", [item], usage=True, response_id=rid),
             },
         ]
     )
@@ -165,11 +183,12 @@ def call_reply(name: str, args: dict[str, Any]) -> Reply:
 
 def batched_call_reply(calls: list[tuple[str, dict[str, Any]]]) -> Reply:
     """Several calls in one reply, as the Codex backend sends them: no argument deltas."""
+    rid = _new_response_id()
     items = [
         {
-            "id": f"fc_{i}",
+            "id": f"fc_{rid}_{i}",
             "type": "function_call",
-            "call_id": f"call_{i}",
+            "call_id": f"call_{rid}_{i}",
             "name": name,
             "arguments": json.dumps(args),
             "status": "completed",
@@ -177,7 +196,10 @@ def batched_call_reply(calls: list[tuple[str, dict[str, Any]]]) -> Reply:
         for i, (name, args) in enumerate(calls)
     ]
     events: list[dict[str, Any]] = [
-        {"type": "response.created", "response": _response("in_progress", [], usage=False)}
+        {
+            "type": "response.created",
+            "response": _response("in_progress", [], usage=False, response_id=rid),
+        }
     ]
     for i, item in enumerate(items):
         events += [
@@ -196,7 +218,10 @@ def batched_call_reply(calls: list[tuple[str, dict[str, Any]]]) -> Reply:
             {"type": "response.output_item.done", "output_index": i, "item": item},
         ]
     events.append(
-        {"type": "response.completed", "response": _response("completed", items, usage=True)}
+        {
+            "type": "response.completed",
+            "response": _response("completed", items, usage=True, response_id=rid),
+        }
     )
     return _events(events)
 
@@ -227,6 +252,7 @@ class FakeCodex:
 
     port: int = 0
     replies: list[Reply] = field(default_factory=list)
+    script: Callable[[dict[str, Any]], Reply] | None = None
     requests: list[Seen] = field(default_factory=list)
     token_requests: list[dict[str, str]] = field(default_factory=list)
 
@@ -272,7 +298,8 @@ def _handler(fake: FakeCodex) -> type[BaseHTTPRequestHandler]:
                 return
             headers = {key.lower(): value for key, value in self.headers.items()}
             fake.requests.append(Seen(self.path, headers, json.loads(raw)))
-            self._send(fake.replies.pop(0))
+            reply = fake.script(json.loads(raw)) if fake.script else fake.replies.pop(0)
+            self._send(reply)
 
         def _send(self, reply: Reply) -> None:
             self.send_response(reply.status)

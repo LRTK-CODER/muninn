@@ -47,7 +47,7 @@ from muninn.core.pricing import Price, Rates
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
-from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, SUBAGENT_INSTRUCTIONS
+from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, RUN_FACTS, SUBAGENT_INSTRUCTIONS
 from muninn.flow.ports import (
     ModelProvider,
     NodeProgress,
@@ -318,7 +318,7 @@ def test_the_main_conversation_is_recorded_each_message_once_in_order(env: Env) 
     ]
     assert [lines[0]["content"], lines[1]["content"], lines[-1]["content"]] == [
         instructions,
-        TASK,
+        first_message(run),
         "done",
     ]
     assert [len(line.get("tool_calls", [])) for line in lines if line["role"] == "assistant"] == [
@@ -366,10 +366,10 @@ def test_the_summary_replaces_older_messages_in_later_main_calls(env: Env) -> No
 
     last = env.requests("main")[-1].messages
     assert any("SUMMARY of the audit so far" in message.text for message in last)
-    assert TASK not in [message.text for message in last]
+    assert first_message(run) not in [message.text for message in last]
     assert len(last) <= 2 + KEPT
     lines = env.store.read_messages(run.id, "audit")
-    assert [line["content"] for line in lines].count(TASK) == 1
+    assert [line["content"] for line in lines].count(first_message(run)) == 1
 
 
 def test_each_agent_gets_exactly_muninns_tools_and_instructions(env: Env) -> None:
@@ -608,6 +608,10 @@ def stop(messages: Sequence[BaseMessage]) -> AIMessage:
     return text("stopping")
 
 
+def first_message(run: Run) -> str:
+    return f"{TASK}\n\n{RUN_FACTS.format(repo=run.project, source_ref=run.source_snapshot)}"
+
+
 def muninn_messages(env: Env, run: Run) -> list[str]:
     return [
         line["content"]
@@ -622,7 +626,7 @@ def test_an_output_accepted_at_once_sends_no_message_back(env: Env) -> None:
     run = env.start()
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
-    assert muninn_messages(env, run) == [TASK]
+    assert muninn_messages(env, run) == [first_message(run)]
     assert len(env.requests("main")) == 2
 
 
@@ -638,12 +642,12 @@ def test_a_refused_output_goes_back_to_the_agent_and_a_fix_ends_the_node(env: En
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     [task, correction] = muninn_messages(env, run)
-    assert task == TASK
+    assert task == first_message(run)
     assert correction.startswith("muninn checked the output folder after you stopped")
     assert "- run-metadata.json is missing from the output folder; write it there." in correction
     assert "This is correction 1 of 2" in correction
     sent = [m.text for m in env.requests("main")[2].messages if m.type == "human"]
-    assert sent == [TASK, correction]
+    assert sent == [first_message(run), correction]
     saved = env.store.read_node_result(run.id, "audit")
     assert saved is not None
     assert AuditOutput.from_json(saved).files == [
@@ -690,7 +694,7 @@ def test_an_output_fixed_in_the_second_round_ends_the_node_with_two_corrections(
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert env.node(run).status is NodeStatus.SUCCEEDED
     [task, first, second] = muninn_messages(env, run)
-    assert task == TASK
+    assert task == first_message(run)
     assert "correction 1 of 2" in first
     assert "correction 2 of 2" in second
     assert len(env.requests("main")) == 5
@@ -709,7 +713,7 @@ def test_a_validator_that_did_not_run_fails_the_node_without_a_correction(env: E
     assert run.status is RunStatus.FAILED
     assert env.node(run).status is NodeStatus.FAILED
     assert env.node(run).error == "Node.js could not be started: boom"
-    assert muninn_messages(env, run) == [TASK]
+    assert muninn_messages(env, run) == [first_message(run)]
     assert len(env.requests("main")) == 2
     assert env.store.read_node_result(run.id, "audit") is None
     output = env.store.node_output(run.id, "audit")

@@ -17,6 +17,12 @@ from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.audit_output import (
+    audit_without_findings,
+    export_output_folder,
+    print_incomplete,
+    print_reports,
+)
 from muninn.cli.common import (
     BudgetOption,
     RepeatOption,
@@ -56,6 +62,7 @@ FAIL_ON_EXIT_CODE = 3
 
 class ExportFormat(StrEnum):
     SARIF = "sarif"
+    AUDIT = "audit"
 
 
 class FailOn(StrEnum):
@@ -181,7 +188,9 @@ def show(run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
+    print_incomplete(store, run)
     _print_run(store, run)
+    print_reports(store, run)
 
 
 @run_app.command("export")
@@ -189,7 +198,14 @@ def export(
     run_id: Annotated[str, typer.Argument(metavar="RUN")],
     export_format: Annotated[ExportFormat, typer.Option("--format", help="File format to write.")],
     output: Annotated[
-        Path | None, typer.Option(help="File to write. Defaults to standard output.")
+        Path | None,
+        typer.Option(
+            "--output",
+            "--out",
+            help="File to write for sarif, which defaults to standard output. "
+            "For audit, the folder to copy the audit node's output folder to: it must not exist "
+            "or be empty.",
+        ),
     ] = None,
     fail_on: Annotated[
         FailOn | None,
@@ -199,14 +215,29 @@ def export(
         ),
     ] = None,
 ) -> None:
+    if export_format is ExportFormat.AUDIT:
+        if fail_on is not None:
+            raise typer.BadParameter(
+                "an audit has no findings list to fail on", param_hint="--fail-on"
+            )
+        if output is None:
+            raise typer.BadParameter("--format audit needs a folder", param_hint="--out")
     store = LocalRunStore(muninn_home())
     try:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
+    if export_format is ExportFormat.AUDIT and output is not None:
+        export_output_folder(store, run, output)
+        return
     nodes = store.list_node_runs(run.id)
     found = _last_result(store, run.id, nodes, Findings)
     if found is None:
+        if audit_without_findings(store, run):
+            fail(
+                f"run {run.id} has an audit node and no findings list, so there is nothing to "
+                "write as SARIF; use --format audit --out <folder> to export the audit output"
+            )
         fail(f"run {run.id} has no findings result to export")
     reports = _last_result(store, run.id, nodes, FindingReports)
     text = json.dumps(sarif_log(found, reports, version("muninn")), indent=2)

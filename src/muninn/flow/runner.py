@@ -555,12 +555,15 @@ class Engine:
             if step.subagent is None:
                 raise NodeFailedError(node.id, "no model was resolved for the sub-agents")
             skill = skill_path(node.skill.name)
+            run = self.store.get_run(run_id)
             task = AuditTask(
                 node=node,
                 chat=chat,
                 subagent_model=SubagentModel(
                     step.subagent_spec, step.subagent.chat, step.subagent.price
                 ),
+                repo=run.project,
+                source_ref=run.source_snapshot,
                 source=step.source,
                 skill=skill,
                 output=self.store.fresh_node_output(run_id, node.id),
