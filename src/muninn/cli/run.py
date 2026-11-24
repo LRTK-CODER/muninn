@@ -285,7 +285,7 @@ def show_node(
         return
     typer.echo(f"Node {node.node_id} of run {run_id}: {node.status} ({_describe(node)})")
     if node.error:
-        typer.echo(f"Error: {node.error}")
+        typer.echo(visible(f"Error: {node.error}"))
     result = store.read_node_result(run_id, node_id)
     typer.echo("\nResult:")
     typer.echo("(none)" if result is None else json.dumps(result, indent=2))
@@ -293,7 +293,7 @@ def show_node(
     if issues:
         typer.echo("\nIssues left after review:")
         for issue in issues:
-            typer.echo(f"- {issue['where']}: {issue['message']}")
+            typer.echo(visible(f"- {issue['where']}: {issue['message']}"))
     if node.kind == "tool":
         execution = store.read_node_exec(run_id, node_id)
         typer.echo("\nExecution:")
@@ -397,7 +397,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(f"Run {run.id}: {run_status_text(store, run)}")
     typer.echo(f"Project {run.project}, flow {run.flow_name}, started {local_time(run.started_at)}")
     if run.stop_reason:
-        typer.echo(f"Stopped because: {run.stop_reason}")
+        typer.echo(visible(f"Stopped because: {run.stop_reason}"))
     table = Table("Node", "Status", "Time", "Tokens in/out", "Cost", "Tool calls", "Issues")
     for node in nodes:
         table.add_row(
