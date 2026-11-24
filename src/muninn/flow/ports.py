@@ -64,7 +64,9 @@ class ModelCalls(Protocol):
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
         """Called before each call with the messages it sends. Raising stops the call and the run.
 
-        A refused summarizer call may be tried again, so this can be called again for it.
+        A refused summarizer call may be tried again, so this can be called again for it. The
+        message that stands for the older messages a summarizer removed carries `lc_source:
+        summarization` in its `additional_kwargs`.
         """
         ...
 

@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import shutil
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager, suppress
@@ -66,6 +67,7 @@ COMMIT;
 )
 
 LOCK_FILE = "run.lock"
+OUTPUT_DIR = "output"
 
 RUN_REFERENCES = """
 SELECT m.name AS "table", f."from" AS "column"
@@ -385,6 +387,21 @@ class LocalRunStore:
         directory = self._node_path(run_id, node_id)
         for name in ("result.json", "issues.json", "conversation.jsonl", "exec.json", "stderr.log"):
             (directory / name).unlink(missing_ok=True)
+        _remove_if_present(directory / OUTPUT_DIR)
+
+    def fresh_node_output(self, run_id: str, node_id: str) -> Path:
+        folder = self._node_path(run_id, node_id) / OUTPUT_DIR
+        _remove_if_present(folder)
+        folder.mkdir(parents=True)
+        return folder
+
+    def node_output(self, run_id: str, node_id: str) -> Path | None:
+        folder = self._node_path(run_id, node_id) / OUTPUT_DIR
+        return folder if folder.is_dir() and not folder.is_symlink() else None
+
+    def copy_node_output(self, source: Path, run_id: str, node_id: str) -> None:
+        folder = self.fresh_node_output(run_id, node_id)
+        shutil.copytree(source, folder, symlinks=True, dirs_exist_ok=True)
 
     def _run_dir(self, run: Run) -> Path:
         return self.project_dir(run.project) / "runs" / run.id
@@ -410,6 +427,11 @@ def _entries(directory: Path) -> list[str]:
         return [entry.name for entry in directory.iterdir()]
     except FileNotFoundError:
         return []
+
+
+def _remove_if_present(path: Path) -> None:
+    if path.is_symlink() or path.exists():
+        _remove_tree(path)
 
 
 def _remove_tree(path: Path) -> None:

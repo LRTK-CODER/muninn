@@ -38,7 +38,7 @@ def write_target(folder: Path, outside: Path) -> Path:
     (folder / "README.md").write_text("target\n", encoding="utf-8")
     (folder / ".evil").write_text("x\n", encoding="utf-8")
     (folder / "link_out").symlink_to(outside / "secret.txt")
-    (folder / "link_in").symlink_to(folder / "app.py")
+    (folder / "link_in").symlink_to("app.py")
     return folder
 
 

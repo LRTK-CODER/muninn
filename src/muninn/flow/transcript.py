@@ -48,7 +48,7 @@ class Transcript:
                     {"id": call["id"], "name": call["name"], "args": call["args"]}
                     for call in message.tool_calls
                 ]
-            line_usage = self._count(message)
+            line_usage = self.count(message)
             if line_usage:
                 line["usage"] = line_usage
         if isinstance(message, ToolMessage):
@@ -80,7 +80,11 @@ class Transcript:
         }
         self._store.append_message(self._run_id, self._node_id, line)
 
-    def _count(self, message: AIMessage) -> JsonObject:
+    def count(self, message: AIMessage) -> JsonObject:
+        """Add a reply's usage and cost to the node's totals and the allowance, and return them.
+
+        `add` does this for the replies it records. Call it alone for a reply that is not recorded.
+        """
         metadata = message.usage_metadata
         if metadata is None:
             self.cost_usd = None
