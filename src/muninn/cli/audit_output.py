@@ -1,6 +1,7 @@
+import fcntl
+import os
 import shutil
 import stat
-import tempfile
 from pathlib import Path
 
 import typer
@@ -14,7 +15,6 @@ from muninn.core.results import AuditOutput, Findings, parse_result
 
 REPORT_FILE = "REPORT.md"
 MAX_REPORT_CHARACTERS = 100_000
-STAGING_PREFIX = ".muninn-export-"
 
 
 def _audit_nodes(store: LocalRunStore, run: Run) -> list[NodeRun]:
@@ -107,26 +107,64 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
 
 
 def _publish(folder: Path, destination: Path) -> None:
-    staged: Path | None = None
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        staged = Path(tempfile.mkdtemp(dir=destination.parent, prefix=STAGING_PREFIX))
-        shutil.copytree(folder, staged, symlinks=True, dirs_exist_ok=True)
-        # rename(2) replaces an empty folder and fails on a folder that has files, so of two
-        # exports to one destination exactly one is published whole.
-        staged.rename(destination)
+        created = _make_folder(destination)
+        descriptor = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as error:
-        left = "nothing was left behind"
-        if staged is not None:
-            shutil.rmtree(staged, ignore_errors=True)
-            if staged.exists():
-                left = f"some files could not be removed from {staged}"
-        if destination.is_symlink() or (destination.exists() and not _is_empty_folder(destination)):
-            fail(
-                f"{destination} exists and is not an empty folder; export never overwrites or "
-                f"merges; {left}"
-            )
+        fail(f"cannot copy the output folder to {destination}: {error}; nothing was copied")
+    try:
+        _copy_under_lock(folder, destination, descriptor, created=created)
+    finally:
+        os.close(descriptor)
+
+
+def _make_folder(destination: Path) -> bool:
+    """Create the destination, and say whether this command was the one that created it."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.mkdir()
+    except FileExistsError:
+        return False
+    return True
+
+
+def _copy_under_lock(folder: Path, destination: Path, descriptor: int, *, created: bool) -> None:
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fail(
+            f"another export is writing to {destination}; export never overwrites or merges "
+            "and nothing was copied"
+        )
+    except OSError as error:
+        fail(f"cannot lock {destination}: {error}; nothing was copied")
+    if not _is_empty_folder(destination):
+        fail(f"{destination} exists and is not an empty folder; export never overwrites or merges")
+    try:
+        shutil.copytree(folder, destination, symlinks=True, dirs_exist_ok=True)
+    except OSError as error:
+        clean = _clear(destination, remove=created)
+        left = (
+            f"nothing was left in {destination}"
+            if clean
+            else f"some files could not be removed from {destination}"
+        )
         fail(f"cannot copy the output folder to {destination}: {error}; {left}")
+
+
+def _clear(destination: Path, *, remove: bool) -> bool:
+    if remove:
+        shutil.rmtree(destination, ignore_errors=True)
+        return not destination.exists()
+    try:
+        for child in destination.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+        return not any(destination.iterdir())
+    except OSError:
+        return False
 
 
 def _scan(folder: Path) -> tuple[int, Path | None]:
