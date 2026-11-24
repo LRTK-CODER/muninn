@@ -84,6 +84,14 @@ write files or start sub-agents. Reply with your result as text: the main agent 
 last reply."""
 
 
+RUN_FACTS = """\
+Run facts from muninn:
+- The repository name is {repo}.
+- The source ref is {source_ref}.
+- /target is a snapshot of the source, not a Git repository: there is no commit, no dirty state \
+and no remote."""
+
+
 @dataclass(frozen=True, slots=True)
 class SubagentModel:
     """The model the sub-agents of an audit node run on, and its price."""
@@ -95,11 +103,14 @@ class SubagentModel:
 
 @dataclass(frozen=True, slots=True)
 class AuditTask:
-    """One start of an audit node: the node, its models, and the host folders of its three roots."""
+    """One start of an audit node: the node, its models, the facts about the run it belongs to,
+    and the host folders of its three roots."""
 
     node: AuditNode
     chat: ChatModel
     subagent_model: SubagentModel
+    repo: str
+    source_ref: str
     source: Path
     skill: Path
     output: Path
@@ -107,6 +118,11 @@ class AuditTask:
     @property
     def skill_root(self) -> str:
         return f"/skills/{self.node.skill.name}"
+
+    @property
+    def first_message(self) -> str:
+        facts = RUN_FACTS.format(repo=self.repo, source_ref=self.source_ref)
+        return f"{self.node.task.rstrip()}\n\n{facts}"
 
     def folders(self, *, output_writable: bool) -> Folders:
         return Folders(
@@ -180,7 +196,7 @@ def run_audit(
     script_tools = AuditScriptTools(folders, task.output, scripts).tools()
     tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
-    conversation.send(task.node.task)
+    conversation.send(task.first_message)
     check = _checked(task.output, scripts)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
         if not check.problems:

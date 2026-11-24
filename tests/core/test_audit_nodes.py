@@ -7,6 +7,7 @@ import pytest
 from muninn.core import skills
 from muninn.core.errors import FlowLoadError
 from muninn.core.flow import (
+    BUNDLED_FLOWS,
     AuditNode,
     Flow,
     ModelSpec,
@@ -15,6 +16,7 @@ from muninn.core.flow import (
     flow_text,
     load_flow,
     rerun_flow,
+    resolve_flow,
 )
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
@@ -172,3 +174,16 @@ def test_a_rerun_flow_keeps_an_audit_node_as_it_ran(tmp_path: Path) -> None:
     now = saved.model_copy(update={"model": "openai:other"})
 
     assert rerun_flow(saved, now, 1).nodes == saved.nodes
+
+
+def test_the_bundled_audit_flow_has_one_audit_node_with_the_bundled_skill_and_its_task() -> None:
+    flow = load_flow(resolve_flow("audit"))
+
+    [node] = flow.nodes
+    assert isinstance(node, AuditNode)
+    assert (flow.name, node.id, str(node.model)) == ("audit", "audit", "codex:gpt-6-luna")
+    assert node.skill.name == "security-audit"
+    assert node.skill.digest == skill_digest(skill_path("security-audit"))
+    assert node.task == (BUNDLED_FLOWS / "audit" / "task.md").read_text(encoding="utf-8")
+    assert "validate_coverage_ledger" in node.task
+    assert node.max_subagents == 4
