@@ -1,3 +1,4 @@
+import functools
 import itertools
 import json
 import shutil
@@ -48,6 +49,7 @@ from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, RUN_FACTS, SUBAGENT_INSTRUCTIONS
+from muninn.flow.folders import Folders
 from muninn.flow.ports import (
     ModelProvider,
     NodeProgress,
@@ -577,6 +579,41 @@ def test_a_usage_limit_in_one_sub_agent_stops_the_others_before_their_next_call(
     assert run.stop_reason == "usage limit reached"
     assert len(env.requests("research")) == 1
     assert [thread for thread in threading.enumerate() if thread not in before] == []
+
+
+def test_a_tool_that_finished_before_another_tool_of_its_turn_raised_is_recorded(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read_done = threading.Event()
+    original = Folders.read_file
+
+    @functools.wraps(original)
+    def read_then_signal(
+        self: Folders, path: str, start_line: int = 1, end_line: int | None = None
+    ) -> str:
+        try:
+            return original(self, path, start_line, end_line)
+        finally:
+            read_done.set()
+
+    def limited_after_the_read(messages: Sequence[BaseMessage]) -> AIMessage:
+        assert read_done.wait(timeout=5)
+        raise UsageLimitError("usage limit reached")
+
+    monkeypatch.setattr(Folders, "read_file", read_then_signal)
+    env.script.sub = limited_after_the_read
+    env.script.main = [
+        lambda messages: calls(("read_file", {"path": "/target/app.py"}), spawn("UNIT-1 check"))
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason == "usage limit reached"
+    lines = env.store.read_messages(run.id, "audit")
+    assert [line["role"] for line in lines] == ["system", "muninn", "assistant", "tool"]
+    assert lines[-1]["tool_call_id"] == lines[-2]["tool_calls"][0]["id"]
+    assert env.node(run).tool_calls == 1
 
 
 def test_an_output_the_check_refuses_fails_the_node_and_stays(env: Env) -> None:
