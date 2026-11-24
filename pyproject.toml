@@ -15,6 +15,7 @@ dependencies = [
     "httpx>=0.28",
     "langchain-anthropic>=1.7.10",
     "cvss>=3.6",
+    "langchain>=1.5.2",
 ]
 
 [project.scripts]
