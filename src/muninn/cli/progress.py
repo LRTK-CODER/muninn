@@ -97,7 +97,7 @@ class RunProgress:
             f"{_usage(current.tool_calls, current.input_tokens, current.output_tokens)}"
         )
         if current.last_tool:
-            line += f"  last: {current.last_tool}"
+            line += visible(f"  last: {current.last_tool}")
         limits = format_usage(self._usage, self._now())
         return f"{line}\n{limits}" if limits else line
 
