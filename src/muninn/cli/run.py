@@ -29,6 +29,7 @@ from muninn.cli.common import (
     visible,
 )
 from muninn.cli.flow_changes import echo_flow_changes
+from muninn.cli.history_table import print_history
 from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
     FlowLoadError,
@@ -39,7 +40,7 @@ from muninn.core.errors import (
     ToolUnavailableError,
 )
 from muninn.core.flow import load_flow, resolve_flow
-from muninn.core.models import NodeRun, Run, RunStatus
+from muninn.core.models import NodeRun, Run, RunStatus, SubagentRun
 from muninn.core.pricing import Price
 from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
@@ -230,6 +231,14 @@ def export(
 def show_node(
     run_id: Annotated[str, typer.Argument(metavar="RUN")],
     node_id: Annotated[str, typer.Argument(metavar="NODE")],
+    subagent: Annotated[
+        int | None,
+        typer.Option(
+            "--subagent",
+            metavar="N",
+            help="Print sub-agent N of an audit node and its conversation instead.",
+        ),
+    ] = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -240,6 +249,9 @@ def show_node(
     if node_id not in nodes:
         fail(f"run {run_id} has no node {node_id!r}; nodes: {', '.join(nodes)}")
     node = nodes[node_id]
+    if subagent is not None:
+        _show_subagent(store, run_id, node_id, subagent)
+        return
     typer.echo(f"Node {node.node_id} of run {run_id}: {node.status} ({_describe(node)})")
     if node.error:
         typer.echo(f"Error: {node.error}")
@@ -261,6 +273,51 @@ def show_node(
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
         typer.echo(_format_message(message))
+    if node.kind == "audit":
+        _print_subagents(store, run_id, node_id)
+
+
+def _show_subagent(store: LocalRunStore, run_id: str, node_id: str, number: int) -> None:
+    records = {record.number: record for record in store.list_subagents(run_id, node_id)}
+    if number not in records:
+        known = ", ".join(str(n) for n in records) or "none"
+        fail(f"node {node_id} of run {run_id} has no sub-agent {number}; sub-agents: {known}")
+    record = records[number]
+    typer.echo(
+        f"Sub-agent {number} of node {node_id} of run {run_id}: {record.status} "
+        f"({record.role}, {record.model}, {record.billing}, {_span(record)}, tokens "
+        f"{record.input_tokens}/{record.output_tokens}, {cost_text(record.cost_usd, [])}, "
+        f"{record.model_calls} model calls, {record.tool_calls} tool calls)"
+    )
+    if record.error:
+        typer.echo(visible(f"Error: {record.error}"))
+    typer.echo("\nConversation:")
+    for message in store.read_subagent_messages(run_id, node_id, number):
+        typer.echo(_format_message(message))
+
+
+def _print_subagents(store: LocalRunStore, run_id: str, node_id: str) -> None:
+    records = store.list_subagents(run_id, node_id)
+    if not records:
+        return
+    typer.echo("")
+    print_history(
+        Console(),
+        f"Sub-agents of {node_id}",
+        ("Sub-agent", "Role", "Status", "Time", "Tokens in/out", "Cost"),
+        [
+            (
+                str(record.number),
+                record.role,
+                record.status,
+                _span(record),
+                f"{record.input_tokens}/{record.output_tokens}",
+                cost_text(record.cost_usd, []),
+            )
+            for record in records
+        ],
+        keys=("Sub-agent", "Status"),
+    )
 
 
 @contextmanager
@@ -325,8 +382,11 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(
         f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
         f"{sum(n.output_tokens for n in nodes)}. "
-        f"Cost: {run_cost_text(nodes)}."
+        f"Cost: {run_cost_text(store, run.id)}."
     )
+    for node in nodes:
+        if node.kind == "audit":
+            _print_subagents(store, run.id, node.node_id)
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
         _print_findings(found)
@@ -379,8 +439,14 @@ def _duration(node: NodeRun) -> str:
     return f"{(node.ended_at - node.started_at).total_seconds():.1f}s"
 
 
+def _span(record: SubagentRun) -> str:
+    if record.finished_at is None:
+        return "-"
+    return f"{(record.finished_at - record.started_at).total_seconds():.1f}s"
+
+
 def _format_message(message: dict[str, Any]) -> str:
     lines = [visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
-        lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
+        lines.append(f"  call {visible(call['name'])}({json.dumps(call['args'])})")
     return "\n".join(lines)

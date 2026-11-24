@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from audit_fixtures import valid_ledger, valid_records
-from fakes import Request, ScriptedChatModel, provider_for, text
+from fakes import Request, ScriptedChatModel, chat_for, provider_for, text
 from folder_cases import (
     SECOND_TURN,
     SUBAGENT_CASES,
@@ -35,20 +35,26 @@ from muninn.core import skills
 from muninn.core.errors import (
     FlowLoadError,
     ModelCallError,
+    ModelUnavailableError,
     RunNotResumableError,
     UsageLimitError,
 )
 from muninn.core.flow import Flow
-from muninn.core.models import NodeRun, NodeStatus, Project, Run, RunStatus
+from muninn.core.models import Billing, NodeRun, NodeStatus, Project, Run, RunStatus, SubagentStatus
 from muninn.core.pricing import Price, Rates
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
+from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, SUBAGENT_INSTRUCTIONS
+from muninn.flow.ports import ModelProvider, NodeProgress, RunEvent, RunObserver, ignore_events
 from muninn.flow.runner import Engine
 
 TASK = "Run a full audit of /target with the standard profile."
 SKILL = "/skills/security-audit"
-PRICES = {"scripted": Price(Rates(input=0.001, cached_input=0.001, output=0.002))}
+PRICES = {
+    "scripted": Price(Rates(input=0.001, cached_input=0.001, output=0.002)),
+    "scripted-sub": Price(Rates(input=0.01, cached_input=0.01, output=0.02)),
+}
 FINGERPRINTS = ("src-handler-missing-check", "src-parser-size-hypothesis", "src-router-auth-bypass")
 READ_TOOLS = ("list_files", "read_file", "grep")
 MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", "spawn_subagent")
@@ -128,7 +134,11 @@ class Env:
     model: ScriptedChatModel
 
     def engine(
-        self, budget: float | None = None, summary_trigger_tokens: int | None = None
+        self,
+        budget: float | None = None,
+        summary_trigger_tokens: int | None = None,
+        observer: RunObserver = ignore_events,
+        provider: ModelProvider | None = None,
     ) -> Engine:
         agent_engine = (
             LangChainAgentEngine()
@@ -137,16 +147,21 @@ class Env:
         )
         return Engine(
             self.store,
-            provider_for(self.model),
+            provider or provider_for(self.model),
             self.saver,
             prices=PRICES,
             budget=budget,
+            observer=observer,
             agent_engine=agent_engine,
             skill_scripts=NodeSkillScripts,
         )
 
     def flow(
-        self, max_subagents: int = 4, digest: str | None = None, *after: dict[str, Any]
+        self,
+        max_subagents: int = 4,
+        digest: str | None = None,
+        *after: dict[str, Any],
+        subagent_model: str | None = None,
     ) -> Flow:
         node = {
             "id": "audit",
@@ -156,12 +171,17 @@ class Env:
             "task": TASK,
             "max_subagents": max_subagents,
         }
+        if subagent_model is not None:
+            node["subagent_model"] = subagent_model
         return Flow.model_validate(
             {"name": "audit", "model": "codex:scripted", "nodes": [node, *after]}
         )
 
-    def start(self, max_subagents: int = 4, **engine: Any) -> Run:
-        return self.engine(**engine).start(self.project, self.flow(max_subagents))
+    def start(
+        self, max_subagents: int = 4, subagent_model: str | None = None, **engine: Any
+    ) -> Run:
+        flow = self.flow(max_subagents, subagent_model=subagent_model)
+        return self.engine(**engine).start(self.project, flow)
 
     def requests(self, *kinds: str) -> list[Request]:
         return [request for request in self.model.requests if kind_of(request.messages) in kinds]
@@ -700,6 +720,37 @@ def test_a_model_call_error_in_one_sub_agent_is_a_reply_and_the_audit_goes_on(en
     assert AuditOutput.from_json(saved).subagents == 3
 
 
+def test_a_sub_agent_keeps_its_last_tool_result_when_another_sub_agent_fails(env: Env) -> None:
+    pair = threading.Barrier(2, timeout=5)
+
+    def one_fails_after_the_other_reads(messages: Sequence[BaseMessage]) -> AIMessage:
+        if tool_outputs(messages):
+            return sub_answer(messages)
+        pair.wait()
+        if messages[1].text.startswith("UNIT-1"):
+            raise RuntimeError("bug in muninn")
+        time.sleep(0.2)
+        return calls(("read_file", {"path": "/target/app.py"}))
+
+    env.script.sub = one_fails_after_the_other_reads
+    env.script.main = [lambda messages: calls(spawn("UNIT-1 check"), spawn("UNIT-2 check"))]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    talks = conversations(env, run)
+    records = {talks[r.number][1]["content"]: r for r in env.store.list_subagents(run.id, "audit")}
+    reader = records["UNIT-2 check"]
+    assert [line["role"] for line in talks[reader.number]] == [
+        "system",
+        "main",
+        "assistant",
+        "tool",
+    ]
+    assert reader.tool_calls == 1
+    assert records["UNIT-1 check"].status is SubagentStatus.FAILED
+
+
 def test_a_model_call_error_in_the_main_conversation_fails_the_node(env: Env) -> None:
     def refused(messages: Sequence[BaseMessage]) -> AIMessage:
         raise ModelCallError("API call failed: main")
@@ -744,3 +795,356 @@ def test_attachments_above_the_cap_start_no_sub_agent(env: Env) -> None:
     saved = env.store.read_node_result(run.id, "audit")
     assert saved is not None
     assert AuditOutput.from_json(saved).subagents == 1
+
+
+MIXED_ATTACHMENT = '\n\n<attached path="/target/mixed.txt">\none\r\ntwo\nthree\r\nfour\n</attached>'
+
+
+def used(lines: Sequence[dict[str, Any]]) -> tuple[int, int, float]:
+    usage = [line["usage"] for line in lines if "usage" in line]
+    return (
+        sum(entry["input_tokens"] for entry in usage),
+        sum(entry["output_tokens"] for entry in usage),
+        sum(entry["cost_usd"] for entry in usage),
+    )
+
+
+def priced(requests: Sequence[Request], model: str) -> float:
+    rates = PRICES[model].rates
+    total = 0.0
+    for request in requests:
+        usage = request.reply.usage_metadata
+        assert usage is not None
+        total += usage["input_tokens"] * rates.input + usage["output_tokens"] * rates.output
+    return total
+
+
+def read_once_then_answer(messages: Sequence[BaseMessage]) -> AIMessage:
+    if tool_outputs(messages):
+        return sub_answer(messages)
+    return calls(("read_file", {"path": "/target/app.py"}))
+
+
+def two_reads_then_answer(messages: Sequence[BaseMessage]) -> AIMessage:
+    if len(tool_outputs(messages)) < 2:
+        return calls(("read_file", {"path": "/target/app.py"}))
+    return text("found")
+
+
+def conversations(env: Env, run: Run) -> dict[int, list[dict[str, Any]]]:
+    return {
+        record.number: env.store.read_subagent_messages(run.id, "audit", record.number)
+        for record in env.store.list_subagents(run.id, "audit")
+    }
+
+
+def test_each_sub_agent_is_recorded_with_its_own_conversation_and_totals(env: Env) -> None:
+    (env.store.source_dir("demo") / "mixed.txt").write_bytes(b"one\r\ntwo\nthree\r\nfour")
+    env.script.sub = read_once_then_answer
+    env.script.main = [
+        lambda messages: calls(
+            spawn("UNIT-1 check the router", attachments=[{"path": "/target/mixed.txt"}]),
+            spawn("UNIT-2 check the store", role="general"),
+            spawn("UNIT-3 check the parser"),
+        ),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    records = env.store.list_subagents(run.id, "audit")
+    talks = conversations(env, run)
+    assert [record.number for record in records] == [1, 2, 3]
+    prompts = {number: lines[1]["content"] for number, lines in talks.items()}
+    assert sorted((prompts[record.number].splitlines()[0], record.role) for record in records) == [
+        ("UNIT-1 check the router", "research"),
+        ("UNIT-2 check the store", "general"),
+        ("UNIT-3 check the parser", "research"),
+    ]
+    assert "UNIT-1 check the router" + MIXED_ATTACHMENT in prompts.values()
+    for record in records:
+        lines = talks[record.number]
+        assert [line["role"] for line in lines] == [
+            "system",
+            "main",
+            "assistant",
+            "tool",
+            "assistant",
+        ]
+        assert lines[0]["content"] == SUBAGENT_INSTRUCTIONS.format(
+            role=record.role, work=ROLE_WORK[record.role], skill=SKILL
+        )
+        assert lines[2]["tool_calls"][0]["name"] == "read_file"
+        assert lines[3]["tool_call_id"] == lines[2]["tool_calls"][0]["id"]
+        assert lines[4]["content"] == f"answer to {prompts[record.number].splitlines()[0]}"
+        assert used(lines) == pytest.approx((200, 15, 200 * 0.001 + 15 * 0.002))
+        assert (record.status, record.model, record.billing, record.error) == (
+            SubagentStatus.DONE,
+            "codex:scripted",
+            Billing.SUBSCRIPTION,
+            None,
+        )
+        assert (record.input_tokens, record.output_tokens, record.model_calls) == (200, 15, 2)
+        assert (record.tool_calls, record.cached_input_tokens) == (1, 0)
+        assert record.cost_usd == pytest.approx(used(lines)[2])
+        assert record.finished_at is not None
+        assert record.finished_at >= record.started_at
+    main_in, main_out, main_cost = used(env.store.read_messages(run.id, "audit"))
+    node = env.node(run)
+    assert (node.input_tokens, node.output_tokens) == (main_in + 600, main_out + 45)
+    assert node.cost_usd == pytest.approx(main_cost + sum(r.cost_usd or 0 for r in records))
+    assert node.cost_usd == pytest.approx(priced(env.model.requests, "scripted"))
+    assert node.tool_calls == 6 + 3
+
+
+def test_each_conversation_is_priced_at_the_model_that_ran_it(env: Env) -> None:
+    env.script.sub = read_once_then_answer
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start(subagent_model="codex:scripted-sub")
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    sub_rates = PRICES["scripted-sub"].rates
+    records = env.store.list_subagents(run.id, "audit")
+    assert len(records) == 3
+    for record in records:
+        assert record.model == "codex:scripted-sub"
+        expected = record.input_tokens * sub_rates.input + record.output_tokens * sub_rates.output
+        assert record.cost_usd == pytest.approx(expected)
+        for line in env.store.read_subagent_messages(run.id, "audit", record.number):
+            if "usage" in line:
+                usage = line["usage"]
+                assert usage["cost_usd"] == pytest.approx(
+                    usage["input_tokens"] * sub_rates.input
+                    + usage["output_tokens"] * sub_rates.output
+                )
+    main_cost = priced(env.requests("main"), "scripted")
+    sub_cost = priced(env.requests("research", "general"), "scripted-sub")
+    assert used(env.store.read_messages(run.id, "audit"))[2] == pytest.approx(main_cost)
+    assert sum(record.cost_usd or 0 for record in records) == pytest.approx(sub_cost)
+    assert env.node(run).cost_usd == pytest.approx(main_cost + sub_cost)
+
+
+def test_a_budget_counts_sub_agent_calls_at_their_own_price(env: Env) -> None:
+    env.script.sub = two_reads_then_answer
+    env.script.main = [lambda messages: calls(*(spawn(f"UNIT-{n}") for n in range(1, 5)))]
+    sub_call = 100 * 0.01 + 10 * 0.02
+
+    run = env.start(max_subagents=2, subagent_model="codex:scripted-sub", budget=3.0)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $3.00 reached")
+    node = env.node(run)
+    assert node.cost_usd is not None
+    assert 3.0 <= node.cost_usd < 3.0 + 2 * sub_call
+    assert node.cost_usd == pytest.approx(
+        priced(env.requests("main"), "scripted") + priced(env.requests("research"), "scripted-sub")
+    )
+    made = len(env.model.requests)
+    time.sleep(0.2)
+    assert len(env.model.requests) == made
+    records = env.store.list_subagents(run.id, "audit")
+    assert records
+    assert [r for r in records if r.status is SubagentStatus.RUNNING] == []
+    failed = [r for r in records if r.status is SubagentStatus.FAILED]
+    assert failed
+    assert all((r.error or "").startswith("budget of $3.00 reached") for r in failed)
+    assert all(r.finished_at is not None for r in records)
+
+
+def test_a_sub_agent_model_without_a_price_is_refused_before_any_model_call(env: Env) -> None:
+    with pytest.raises(ModelUnavailableError, match="codex:unpriced"):
+        env.engine().start(env.project, env.flow(subagent_model="codex:unpriced"))
+
+    assert env.model.requests == []
+    assert env.store.list_runs() == []
+
+
+def test_a_summarizer_call_inside_a_sub_agent_counts_in_that_sub_agent(env: Env) -> None:
+    sub_calls = itertools.count()
+
+    def reads_three_files(messages: Sequence[BaseMessage]) -> AIMessage:
+        if next(sub_calls) < 3:
+            return calls(("read_file", {"path": "/target/app.py"}))
+        return text("found")
+
+    env.script.sub = reads_three_files
+    env.script.main = [
+        lambda messages: calls(spawn("UNIT-1 read a lot")),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start(summary_trigger_tokens=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [record] = env.store.list_subagents(run.id, "audit")
+    lines = env.store.read_subagent_messages(run.id, "audit", 1)
+    assert any(
+        line["role"] == "summary" and "SUMMARY of the audit so far" in line["content"]
+        for line in lines
+    )
+    sub_in, sub_out, _ = used(lines)
+    summaries = record.model_calls - sum(line["role"] == "assistant" for line in lines)
+    assert summaries >= 1
+    assert (record.input_tokens - sub_in, record.output_tokens - sub_out) == (
+        100 * summaries,
+        5 * summaries,
+    )
+    main_in, _, _ = used(env.store.read_messages(run.id, "audit"))
+    main_summaries = len(env.requests("summary")) - summaries
+    assert env.node(run).input_tokens == main_in + record.input_tokens + 100 * main_summaries
+
+
+def test_a_sub_agent_whose_model_call_failed_is_recorded_as_failed(env: Env) -> None:
+    env.script.sub = fail_unit_two(ModelCallError("API call failed: overloaded\nsecond line"))
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    talks = conversations(env, run)
+    outcome = sorted(
+        (talks[r.number][1]["content"], r.status, r.error)
+        for r in env.store.list_subagents(run.id, "audit")
+    )
+    assert outcome == [
+        ("UNIT-1 check the router", SubagentStatus.DONE, None),
+        (
+            "UNIT-2 check the store",
+            SubagentStatus.FAILED,
+            "API call failed: overloaded\nsecond line",
+        ),
+        ("UNIT-3 check the parser", SubagentStatus.DONE, None),
+    ]
+
+
+def test_a_resumed_audit_node_starts_again_without_the_earlier_sub_agents(env: Env) -> None:
+    env.script.sub = two_reads_then_answer
+    env.script.main = [
+        lambda messages: calls(
+            ("write_file", {"path": "/output/REPORT.md", "content": "first"}),
+            *(spawn(f"FIRST-{n}") for n in range(1, 5)),
+        )
+    ]
+    run = env.start(max_subagents=2, budget=0.50)
+    assert run.status is RunStatus.STOPPED
+    assert env.store.list_subagents(run.id, "audit")
+    seen: list[tuple[list[str], int]] = []
+
+    def look_then_spawn(messages: Sequence[BaseMessage]) -> AIMessage:
+        names = sorted(path.name for path in env.running_output().iterdir())
+        seen.append((names, len(env.store.list_subagents(run.id, "audit"))))
+        return calls(spawn("SECOND-1"), spawn("SECOND-2", role="general"))
+
+    env.script.main_calls = 0
+    env.script.main = [look_then_spawn, lambda messages: valid_output_writes()]
+
+    resumed = env.engine().resume(run.id)
+
+    assert resumed.status is RunStatus.SUCCEEDED, resumed.stop_reason
+    assert seen == [([], 0)]
+    records = env.store.list_subagents(run.id, "audit")
+    assert [(r.number, r.status) for r in records] == [
+        (1, SubagentStatus.DONE),
+        (2, SubagentStatus.DONE),
+    ]
+    talks = conversations(env, run)
+    assert sorted(lines[1]["content"] for lines in talks.values()) == ["SECOND-1", "SECOND-2"]
+    assert "FIRST" not in json.dumps(talks)
+
+
+def test_a_rerun_that_keeps_an_audit_node_copies_its_sub_agent_records(env: Env) -> None:
+    env.script.sub = read_once_then_answer
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+    env.model.answer = lambda messages: {"findings": []}
+    flow = env.flow(4, None, REPORT_NODE)
+    run = env.engine().start(env.project, flow)
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+
+    again = env.engine().rerun(run.id, flow, "report")
+
+    assert again.status is RunStatus.SUCCEEDED, again.stop_reason
+    records = env.store.list_subagents(again.id, "audit")
+    assert len(records) == 3
+    assert records == env.store.list_subagents(run.id, "audit")
+    assert conversations(env, again) == conversations(env, run)
+
+
+def test_progress_of_sub_agents_arrives_one_event_at_a_time_with_the_node_totals(
+    env: Env,
+) -> None:
+    busy = threading.Lock()
+    overlapping: list[RunEvent] = []
+    progress: list[NodeProgress] = []
+
+    def observe(event: RunEvent) -> None:
+        if not busy.acquire(blocking=False):
+            overlapping.append(event)
+            return
+        try:
+            time.sleep(0.01)
+            if isinstance(event, NodeProgress):
+                progress.append(event)
+        finally:
+            busy.release()
+
+    env.script.sub = read_once_then_answer
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start(observer=observe)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert overlapping == []
+    assert [event.tool for event in progress].count("read_file") == 3
+    replies = [event.input_tokens for event in progress if event.tool is None]
+    assert len(replies) == len(env.model.requests)
+    assert all(earlier < later for earlier, later in itertools.pairwise(replies))
+    assert replies[-1] == env.node(run).input_tokens
+    calls_seen = [event.tool_calls for event in progress]
+    assert calls_seen == sorted(calls_seen)
+    assert calls_seen[-1] == env.node(run).tool_calls
+
+
+def reading(used_ratio: float) -> Callable[[], Usage | None]:
+    window = UsageWindow(minutes=300, used_ratio=used_ratio, resets_at=datetime.now(UTC))
+    return lambda: (window,)
+
+
+def test_a_sub_agents_progress_shows_the_subscription_usage_of_its_own_model(env: Env) -> None:
+    progress: list[NodeProgress] = []
+
+    def observe(event: RunEvent) -> None:
+        if isinstance(event, NodeProgress):
+            progress.append(event)
+
+    sub_chat = chat_for(env.model, usage=reading(0.9))
+    provider = provider_for(env.model, usage=reading(0.1), named={"codex:scripted-sub": sub_chat})
+    env.script.sub = read_once_then_answer
+    env.script.main = [
+        lambda messages: calls(spawn("UNIT-1 check")),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start(subagent_model="codex:scripted-sub", observer=observe, provider=provider)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ratios = [event.usage[0].used_ratio if event.usage else None for event in progress]
+    assert ratios.count(0.9) == 3
+    assert ratios.count(0.1) == len(progress) - 3
+    assert ratios[ratios.index(0.9) :][:3] == [0.9] * 3
+
+
+def test_each_sub_agent_record_has_the_billing_kind_of_the_model_that_ran_it(env: Env) -> None:
+    provider = provider_for(
+        env.model, named={"codex:scripted-sub": chat_for(env.model, Billing.API)}
+    )
+    env.script.main = [three_spawns, lambda messages: valid_output_writes()]
+
+    run = env.start(subagent_model="codex:scripted-sub", provider=provider)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.node(run).billing is Billing.SUBSCRIPTION
+    records = env.store.list_subagents(run.id, "audit")
+    assert [record.billing for record in records] == [Billing.API] * 3

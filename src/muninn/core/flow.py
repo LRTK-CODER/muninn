@@ -140,10 +140,17 @@ class AuditNode(BaseModel):
     skill: SkillRef
     task: str
     max_subagents: int = Field(default=4, strict=True, ge=1, le=MAX_SUBAGENTS)
+    subagent_model: ModelSpecText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def result_name(self) -> str:
         return AuditOutput.name
+
+    @property
+    def model_for_subagents(self) -> ModelSpec:
+        return self.subagent_model or self.model
 
     @property
     def passes(self) -> int:

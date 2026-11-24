@@ -1,8 +1,8 @@
 import threading
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from muninn.core.errors import BudgetReachedError, ModelCallError, UsageLimitError
 from muninn.core.flow import AuditNode
+from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
+from muninn.core.pricing import Price
 from muninn.core.results import AuditOutput
 from muninn.flow.audit_check import check_audit_output
 from muninn.flow.folders import (
@@ -28,9 +30,7 @@ MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
 MAX_ERROR_CHARACTERS = 500
 
-type Role = Literal["research", "general"]
-
-ROLE_WORK: Mapping[Role, str] = {
+ROLE_WORK: Mapping[SubagentRole, str] = {
     "research": "you explore the source in focus and check facts",
     "general": "you investigate broadly",
 }
@@ -69,11 +69,21 @@ last reply."""
 
 
 @dataclass(frozen=True, slots=True)
+class SubagentModel:
+    """The model the sub-agents of an audit node run on, and its price."""
+
+    spec: str
+    chat: ChatModel
+    price: Price
+
+
+@dataclass(frozen=True, slots=True)
 class AuditTask:
-    """One start of an audit node: the node, its model, and the host folders of its three roots."""
+    """One start of an audit node: the node, its models, and the host folders of its three roots."""
 
     node: AuditNode
     chat: ChatModel
+    subagent_model: SubagentModel
     source: Path
     skill: Path
     output: Path
@@ -106,7 +116,7 @@ class SubagentFailedError(Exception):
 
 
 class SpawnArguments(BaseModel):
-    role: Role = Field(
+    role: SubagentRole = Field(
         description="research for focused source exploration and fact checks, general for broad "
         "investigation."
     )
@@ -119,11 +129,19 @@ class SpawnArguments(BaseModel):
 
 
 def run_audit(
-    task: AuditTask, engine: AgentEngine, scripts: SkillScripts, transcript: Transcript
+    task: AuditTask,
+    engine: AgentEngine,
+    scripts: SkillScripts,
+    transcript: Transcript,
+    save_subagent: Callable[[SubagentRun], None],
 ) -> AuditOutput:
-    """Run the main agent until it stops, then check the output folder it wrote."""
+    """Run the main agent until it stops, then check the output folder it wrote.
+
+    `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
+    a transcript of its own, and `save_subagent` writes its record when it starts and ends.
+    """
     meter = _Meter(transcript)
-    subagents = _Subagents(task, engine, meter)
+    subagents = _Subagents(task, engine, meter, save_subagent)
     folders = task.folders(output_writable=True)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
     tools = [*read_tools(folders), *write_tools(folders), subagents.tool()]
@@ -143,49 +161,59 @@ def run_audit(
 
 
 class _Meter:
-    """The node's ModelCalls. It checks the allowance before every call, counts every reply into
-    the node's totals, and records the main conversation, each message once and in order.
+    """The node's ModelCalls. It records each conversation in its own transcript, each message
+    once and in order. Before every call it records the messages the call sends, then refuses the
+    call if a sub-agent has failed or the allowance is spent. A summarizer's reply is counted in
+    the conversation it shortens.
 
-    Sub-agents call it from their own threads, so one lock guards all of it. Once a sub-agent has
-    failed, it refuses every later call of the node.
+    Sub-agents call it from their own threads, so one lock guards all of it, the progress events
+    the transcripts emit included. Once a sub-agent has failed, it refuses every later call of the
+    node.
     """
 
     def __init__(self, transcript: Transcript) -> None:
-        self._transcript = transcript
+        self._conversations = {MAIN: transcript}
         self._lock = threading.Lock()
-        self._recorded: set[str] = set()
+        self._recorded: set[tuple[str, str]] = set()
         self._failure: BaseException | None = None
+
+    def open_subagent(self, name: str, number: int, model: SubagentModel) -> Transcript:
+        with self._lock:
+            transcript = self._conversations[MAIN].subagent(number, model.price, model.chat.usage)
+            self._conversations[name] = transcript
+            return transcript
 
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
         with self._lock:
-            if self._failure is not None:
-                raise _again(self._failure)
-            if conversation == MAIN and source is CallSource.AGENT:
+            transcript = self._conversations[conversation]
+            if source is CallSource.AGENT:
                 for message in sent:
                     if not isinstance(message, AIMessage):
-                        self._record(message)
-            self._transcript.allowance.check()
+                        self._record(conversation, message)
+            if self._failure is not None:
+                raise _again(self._failure)
+            transcript.allowance.check()
 
     def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
         with self._lock:
-            if conversation == MAIN and source is CallSource.AGENT:
-                self._record(received)
+            if source is CallSource.AGENT:
+                self._record(conversation, received)
             else:
-                self._transcript.count(received)
+                self._conversations[conversation].count(received)
 
     def fail(self, error: BaseException) -> None:
         with self._lock:
             if self._failure is None:
                 self._failure = error
 
-    def _record(self, message: BaseMessage) -> None:
-        key = message.id or f"{message.type}\0{message.text}"
+    def _record(self, conversation: str, message: BaseMessage) -> None:
+        key = (conversation, message.id or f"{message.type}\0{message.text}")
         if key not in self._recorded:
             self._recorded.add(key)
-            self._transcript.add(_role(message), message)
+            self._conversations[conversation].add(_role(message, conversation), message)
 
 
-def _role(message: BaseMessage) -> str:
+def _role(message: BaseMessage, conversation: str) -> str:
     match message:
         case SystemMessage():
             return "system"
@@ -196,7 +224,7 @@ def _role(message: BaseMessage) -> str:
         case _ if message.additional_kwargs.get("lc_source") == CallSource.SUMMARIZATION:
             return "summary"
         case _:
-            return "muninn"
+            return "muninn" if conversation == MAIN else MAIN
 
 
 def _again(failure: BaseException) -> Exception:
@@ -210,16 +238,23 @@ def _again(failure: BaseException) -> Exception:
 class _Subagents:
     """Starts sub-agents for the main agent, no more than the node's limit at once."""
 
-    def __init__(self, task: AuditTask, engine: AgentEngine, meter: _Meter) -> None:
+    def __init__(
+        self,
+        task: AuditTask,
+        engine: AgentEngine,
+        meter: _Meter,
+        save: Callable[[SubagentRun], None],
+    ) -> None:
         self._task = task
         self._engine = engine
         self._meter = meter
+        self._save = save
         self._folders = task.folders(output_writable=False)
         self._gate = threading.BoundedSemaphore(task.node.max_subagents)
         self._lock = threading.Lock()
         self.started = 0
 
-    def spawn(self, role: Role, prompt: str, attachments: Sequence[Attachment] = ()) -> str:
+    def spawn(self, role: SubagentRole, prompt: str, attachments: Sequence[Attachment] = ()) -> str:
         try:
             message = prompt + attached_text(self._folders, attachments)
         except (SandboxError, ValueError) as error:
@@ -228,21 +263,40 @@ class _Subagents:
             return f"error: no sub-agent started: an attachment cannot be read: {error.strerror}"
         with self._lock:
             self.started += 1
-            name = f"sub-{self.started}"
+            number = self.started
+        name = f"sub-{number}"
+        model = self._task.subagent_model
         instructions = SUBAGENT_INSTRUCTIONS.format(
             role=role, work=ROLE_WORK[role], skill=self._task.skill_root
         )
-        spec = AgentSpec(name, self._task.chat, instructions, read_tools(self._folders))
+        spec = AgentSpec(name, model.chat, instructions, read_tools(self._folders))
         with self._gate:
-            conversation = self._engine.open(spec, self._meter)
+            transcript = self._meter.open_subagent(name, number, model)
+            record = SubagentRun(
+                number=number,
+                role=role,
+                model=model.spec,
+                billing=model.chat.billing,
+                status=SubagentStatus.RUNNING,
+                started_at=datetime.now(UTC),
+            )
+            self._save(record)
+
+            def end(status: SubagentStatus, error: str | None = None) -> None:
+                self._save(_ended(record, transcript, status, error))
+
             try:
-                return conversation.send(message)
+                reply = self._engine.open(spec, self._meter).send(message)
             except ModelCallError as error:
+                end(SubagentStatus.FAILED, str(error))
                 first_line = (str(error).splitlines() or [""])[0]
                 return f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
             except BaseException as error:
+                end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
                 raise
+            end(SubagentStatus.DONE)
+            return reply
 
     def tool(self) -> BaseTool:
         return StructuredTool.from_function(
@@ -252,6 +306,23 @@ class _Subagents:
             "context than its prompt and attachments, and can only read the three folders.",
             args_schema=SpawnArguments,
         )
+
+
+def _ended(
+    record: SubagentRun, transcript: Transcript, status: SubagentStatus, error: str | None
+) -> SubagentRun:
+    return replace(
+        record,
+        status=status,
+        finished_at=datetime.now(UTC),
+        input_tokens=transcript.input_tokens,
+        output_tokens=transcript.output_tokens,
+        cached_input_tokens=transcript.cached_input_tokens,
+        cost_usd=transcript.cost_usd,
+        model_calls=transcript.model_calls,
+        tool_calls=transcript.tool_calls,
+        error=error,
+    )
 
 
 def _files(folder: Path) -> list[str]:

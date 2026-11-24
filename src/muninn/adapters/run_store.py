@@ -25,6 +25,8 @@ from muninn.core.models import (
     Project,
     Run,
     RunStatus,
+    SubagentRun,
+    SubagentStatus,
     validate_identifier,
 )
 
@@ -68,6 +70,9 @@ COMMIT;
 
 LOCK_FILE = "run.lock"
 OUTPUT_DIR = "output"
+SUBAGENTS_DIR = "subagents"
+SUBAGENT_FILE = "agent.json"
+CONVERSATION_FILE = "conversation.jsonl"
 
 RUN_REFERENCES = """
 SELECT m.name AS "table", f."from" AS "column"
@@ -349,28 +354,40 @@ class LocalRunStore:
     def _write_node_json(self, run_id: str, node_id: str, name: str, data: object) -> None:
         directory = self._node_path(run_id, node_id)
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / name
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        temporary.replace(path)
+        _write_json(directory / name, data)
 
     def append_message(self, run_id: str, node_id: str, message: Mapping[str, object]) -> None:
-        directory = self._node_path(run_id, node_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / "conversation.jsonl"
-        _drop_partial_last_line(path)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(message) + "\n")
+        _append_line(self._node_path(run_id, node_id), message)
 
     def read_messages(self, run_id: str, node_id: str) -> list[JsonObject]:
-        path = self._node_path(run_id, node_id) / "conversation.jsonl"
-        if not path.exists():
-            return []
-        text = path.read_text(encoding="utf-8")
-        lines = text.splitlines()
-        if lines and not text.endswith("\n"):
-            lines.pop()
-        return [json.loads(line) for line in lines]
+        return _read_lines(self._node_path(run_id, node_id))
+
+    def append_subagent_message(
+        self, run_id: str, node_id: str, number: int, message: Mapping[str, object]
+    ) -> None:
+        _append_line(self._subagent_path(run_id, node_id, number), message)
+
+    def read_subagent_messages(self, run_id: str, node_id: str, number: int) -> list[JsonObject]:
+        return _read_lines(self._subagent_path(run_id, node_id, number))
+
+    def save_subagent(self, run_id: str, node_id: str, subagent: SubagentRun) -> None:
+        directory = self._subagent_path(run_id, node_id, subagent.number)
+        directory.mkdir(parents=True, exist_ok=True)
+        _write_json(directory / SUBAGENT_FILE, _subagent_json(subagent))
+
+    def list_subagents(self, run_id: str, node_id: str) -> list[SubagentRun]:
+        folder = self._node_path(run_id, node_id) / SUBAGENTS_DIR
+        records = [
+            _subagent(json.loads(path.read_text(encoding="utf-8")))
+            for path in folder.glob(f"*/{SUBAGENT_FILE}")
+            if path.parent.name.isdecimal()
+        ]
+        return sorted(records, key=lambda record: record.number)
+
+    def _subagent_path(self, run_id: str, node_id: str, number: int) -> Path:
+        if number < 1:
+            raise ValueError(f"sub-agent numbers start at 1, not {number}")
+        return self._node_path(run_id, node_id) / SUBAGENTS_DIR / str(number)
 
     def write_flow(self, run_id: str, text: str) -> None:
         directory = self._run_path(run_id)
@@ -385,9 +402,10 @@ class LocalRunStore:
 
     def reset_node(self, run_id: str, node_id: str) -> None:
         directory = self._node_path(run_id, node_id)
-        for name in ("result.json", "issues.json", "conversation.jsonl", "exec.json", "stderr.log"):
+        for name in ("result.json", "issues.json", CONVERSATION_FILE, "exec.json", "stderr.log"):
             (directory / name).unlink(missing_ok=True)
         _remove_if_present(directory / OUTPUT_DIR)
+        _remove_if_present(directory / SUBAGENTS_DIR)
 
     def fresh_node_output(self, run_id: str, node_id: str) -> Path:
         folder = self._node_path(run_id, node_id) / OUTPUT_DIR
@@ -493,6 +511,62 @@ def _make_cost_nullable(conn: sqlite3.Connection) -> None:
     columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(node_runs)")}
     if columns["cost_usd"]["notnull"]:
         conn.executescript(MAKE_COST_NULLABLE)
+
+
+def _write_json(path: Path, data: object) -> None:
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _append_line(directory: Path, message: Mapping[str, object]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / CONVERSATION_FILE
+    _drop_partial_last_line(path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(message) + "\n")
+
+
+def _read_lines(directory: Path) -> list[JsonObject]:
+    path = directory / CONVERSATION_FILE
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if lines and not text.endswith("\n"):
+        lines.pop()
+    return [json.loads(line) for line in lines]
+
+
+def _subagent_json(subagent: SubagentRun) -> JsonObject:
+    return {
+        "number": subagent.number,
+        "role": subagent.role,
+        "model": subagent.model,
+        "billing": str(subagent.billing),
+        "status": str(subagent.status),
+        "started_at": _text(subagent.started_at),
+        "finished_at": _text(subagent.finished_at),
+        "input_tokens": subagent.input_tokens,
+        "output_tokens": subagent.output_tokens,
+        "cached_input_tokens": subagent.cached_input_tokens,
+        "cost_usd": subagent.cost_usd,
+        "model_calls": subagent.model_calls,
+        "tool_calls": subagent.tool_calls,
+        "error": subagent.error,
+    }
+
+
+def _subagent(values: JsonObject) -> SubagentRun:
+    return SubagentRun(
+        **{
+            **values,
+            "billing": Billing(values["billing"]),
+            "status": SubagentStatus(values["status"]),
+            "started_at": datetime.fromisoformat(values["started_at"]),
+            "finished_at": _time(values["finished_at"]),
+        }
+    )
 
 
 def _drop_partial_last_line(path: Path) -> None:

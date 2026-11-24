@@ -1,6 +1,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
@@ -39,6 +40,7 @@ from muninn.core.models import (
     Project,
     Run,
     RunStatus,
+    SubagentRun,
     new_run_id,
 )
 from muninn.core.ports import RunStore
@@ -48,7 +50,7 @@ from muninn.core.skills import skill_digest, skill_path
 from muninn.core.tool_execution import ToolExecution, tool_output
 from muninn.flow.agent import AgentAnswer, AgentTask, run_agent
 from muninn.flow.allowance import Allowance
-from muninn.flow.audit import AuditTask, run_audit
+from muninn.flow.audit import AuditTask, SubagentModel, run_audit
 from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import (
     AgentEngine,
@@ -113,6 +115,8 @@ class AuditStep:
     node: AuditNode
     spec: str
     resolved: Resolved | None
+    subagent_spec: str
+    subagent: Resolved | None
     source: Path
 
 
@@ -130,6 +134,7 @@ class _Kept:
     execution: JsonObject | None = None
     stderr: str | None = None
     output: Path | None = None
+    subagents: list[tuple[SubagentRun, list[JsonObject]]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +235,7 @@ class Engine:
                     f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
                 ) from error
             execution = stderr = output = None
+            subagents: list[tuple[SubagentRun, list[JsonObject]]] = []
             match saved.nodes[position]:
                 case ToolNode():
                     execution = self.store.read_node_exec(source.id, node.id)
@@ -245,6 +251,13 @@ class Engine:
                         raise RunNotResumableError(
                             f"run {source.id} has no output folder for audit node {node.id!r}"
                         )
+                    subagents = [
+                        (
+                            record,
+                            self.store.read_subagent_messages(source.id, node.id, record.number),
+                        )
+                        for record in self.store.list_subagents(source.id, node.id)
+                    ]
                 case AgentNode():
                     pass
             kept.append(
@@ -256,6 +269,7 @@ class Engine:
                     execution,
                     stderr,
                     output,
+                    subagents,
                 )
             )
         return kept
@@ -274,6 +288,10 @@ class Engine:
             self.store.write_node_stderr(run_id, node_id, kept.stderr)
         if kept.output is not None:
             self.store.copy_node_output(kept.output, run_id, node_id)
+        for record, messages in kept.subagents:
+            self.store.save_subagent(run_id, node_id, record)
+            for message in messages:
+                self.store.append_subagent_message(run_id, node_id, record.number, message)
 
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
@@ -363,6 +381,10 @@ class Engine:
                             node=node,
                             spec=str(node.model),
                             resolved=self._resolve(node, node.model) if resolving else None,
+                            subagent_spec=str(node.model_for_subagents),
+                            subagent=self._resolve(node, node.model_for_subagents)
+                            if resolving
+                            else None,
                             source=source,
                         )
                     )
@@ -528,11 +550,26 @@ class Engine:
         ) -> tuple[JsonObject, list[JsonObject]]:
             if self.agent_engine is None or self.skill_scripts is None:
                 raise NodeFailedError(node.id, "the engine cannot run audit nodes")
+            if step.subagent is None:
+                raise NodeFailedError(node.id, "no model was resolved for the sub-agents")
             skill = skill_path(node.skill.name)
             task = AuditTask(
-                node, chat, step.source, skill, self.store.fresh_node_output(run_id, node.id)
+                node=node,
+                chat=chat,
+                subagent_model=SubagentModel(
+                    step.subagent_spec, step.subagent.chat, step.subagent.price
+                ),
+                source=step.source,
+                skill=skill,
+                output=self.store.fresh_node_output(run_id, node.id),
             )
-            result = run_audit(task, self.agent_engine, self.skill_scripts(skill), transcript)
+            result = run_audit(
+                task,
+                self.agent_engine,
+                self.skill_scripts(skill),
+                transcript,
+                partial(self.store.save_subagent, run_id, node.id),
+            )
             return result.to_json(), []
 
         return self._model_function(run_id, step, total, allowance, work)

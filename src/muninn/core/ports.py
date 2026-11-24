@@ -3,7 +3,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol
 
-from muninn.core.models import JsonObject, NodeRun, Project, Run
+from muninn.core.models import JsonObject, NodeRun, Project, Run, SubagentRun
 
 
 class RunStore(Protocol):
@@ -54,6 +54,25 @@ class RunStore(Protocol):
     def append_message(self, run_id: str, node_id: str, message: Mapping[str, object]) -> None: ...
 
     def read_messages(self, run_id: str, node_id: str) -> list[JsonObject]: ...
+
+    def append_subagent_message(
+        self, run_id: str, node_id: str, number: int, message: Mapping[str, object]
+    ) -> None:
+        """Append one line to the conversation of sub-agent `number`. Each sub-agent's
+        conversation is its own file, so sub-agents may append from their own threads."""
+        ...
+
+    def read_subagent_messages(self, run_id: str, node_id: str, number: int) -> list[JsonObject]:
+        """The conversation of sub-agent `number`, empty when it has none."""
+        ...
+
+    def save_subagent(self, run_id: str, node_id: str, subagent: SubagentRun) -> None:
+        """Write the record of a sub-agent, replacing an earlier one with its number."""
+        ...
+
+    def list_subagents(self, run_id: str, node_id: str) -> list[SubagentRun]:
+        """The records of the node's sub-agents, by number."""
+        ...
 
     def write_flow(self, run_id: str, text: str) -> None: ...
 
