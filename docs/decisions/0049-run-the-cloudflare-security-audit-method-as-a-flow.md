@@ -1,6 +1,6 @@
 # 0049. Run the Cloudflare security-audit method as a flow, with code as the parent
 
-- Status: accepted
+- Status: superseded by 0051
 - Date: 2026-11-24
 - Issue: #199
 - Decided by: the user decided on 2026-11-24 to apply the method of `cloudflare/security-audit-skill` to muninn as it is. Claude decided how, under the automatic progress rule. The user has not read this text.

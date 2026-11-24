@@ -1,6 +1,6 @@
 # 0050. Open a fresh conversation for each item, and write the waves out in the flow file
 
-- Status: accepted
+- Status: superseded by 0051
 - Date: 2026-11-24
 - Issue: #199
 - Decided by: Claude, under the automatic progress rule, to build what decision 0049 needs. The user has not read this text.
