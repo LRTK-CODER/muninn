@@ -4,6 +4,7 @@ from muninn.core.audit import (
     NOT_RUN,
     OUTPUT_CAP_BYTES,
     ScriptRun,
+    confirmed_problems,
     fingerprint_problems,
     unfinished_unit_problems,
 )
@@ -233,3 +234,27 @@ def test_twenty_problems_have_no_count_sentence() -> None:
     records = [record(f"lost-{index}") for index in range(20)]
 
     assert len(fingerprint_problems(records, [], complete=True)) == 20
+
+
+def test_a_confirmed_record_without_a_string_fingerprint_is_named_by_position() -> None:
+    problems = confirmed_problems(
+        [{"verdict": "rejected"}, {"verdict": "confirmed", "fingerprint": 3}]
+    )
+
+    assert len(problems) == 1
+    assert "at position 1" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "records", [None, {"verdict": "confirmed"}, [1, "x", None, {"verdict": ["confirmed"]}]]
+)
+def test_malformed_records_give_no_confirmed_problem(records: object) -> None:
+    assert confirmed_problems(records) == []
+
+
+def test_the_confirmed_problems_are_capped() -> None:
+    problems = confirmed_problems([record(f"fp-{index}") for index in range(25)])
+
+    assert len(problems) == 21
+    assert "fp-0" in problems[0]
+    assert "5 more problems" in problems[-1]

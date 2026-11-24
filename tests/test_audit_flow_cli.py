@@ -12,7 +12,13 @@ import pytest
 from langchain_openai.chatgpt_oauth import _ChatGPTToken, _FileChatGPTOAuthTokenProvider
 from typer.testing import CliRunner, Result
 
-from audit_fixtures import needs_node, valid_ledger, valid_records
+from audit_fixtures import (
+    confirmed_record,
+    needs_node,
+    needs_validation_record,
+    valid_ledger,
+    valid_records,
+)
 from demo import SCHEMAS, create_project, demo_model, write_flow
 from fake_codex import FakeCodex, Reply, batched_call_reply, fake_codex, id_token, text_reply
 from fakes import provider_for
@@ -733,3 +739,54 @@ def test_export_sarif_of_an_audit_only_run_names_the_audit_format(
     assert "--format audit" in " ".join(result.output.split())
     assert "Traceback" not in result.output
     assert not sarif.exists()
+
+
+LONE_SURROGATE = "\ud800"
+
+
+def refused_with_a_lone_surrogate(audited: Audited) -> None:
+    run = audited.run
+    assert run.status is RunStatus.FAILED
+    assert "Traceback" not in audited.result.output
+    [node] = audited.store.list_node_runs(run.id)
+    assert node.error is not None
+    assert "did not pass muninn's check" in node.error
+    assert "\\ud800" in node.error
+    assert LONE_SURROGATE not in node.error
+    corrections = [
+        item["content"]
+        for seen in audited.server.requests
+        for item in seen.payload["input"]
+        if item.get("role") == "user" and "muninn checked the output folder" in item["content"]
+    ]
+    assert any("This is correction 2 of 2" in text for text in corrections)
+    assert not [text for text in corrections if LONE_SURROGATE in text]
+
+
+@needs_node
+def test_a_confirmed_record_with_a_lone_surrogate_fingerprint_still_gets_its_corrections(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    metadata = {"run_status": "incomplete", "incomplete_reason": "no ledger was written"}
+    files = {
+        "run-metadata.json": json.dumps(metadata),
+        "findings.json": json.dumps([confirmed_record(LONE_SURROGATE)]),
+        REPORT_NAME: REPORT,
+    }
+
+    audited = run_audit_flow(server, muninn_home, tmp_path, files)
+
+    refused_with_a_lone_surrogate(audited)
+
+
+@needs_node
+def test_a_record_with_a_lone_surrogate_fingerprint_that_no_unit_lists_still_gets_its_corrections(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    files = output_files({"run_status": "complete"}, REPORT)
+    records = [*valid_records()[:2], needs_validation_record(LONE_SURROGATE)]
+    files["findings.json"] = json.dumps(records)
+
+    audited = run_audit_flow(server, muninn_home, tmp_path, files)
+
+    refused_with_a_lone_surrogate(audited)

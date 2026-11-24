@@ -13,12 +13,14 @@ from audit_fixtures import (
     ROUTER_REFS,
     confirmed_record,
     ledger_unit,
+    needs_validation_record,
+    rejected_record,
     valid_ledger,
     valid_records,
     write_output,
 )
 from muninn.adapters.node_scripts import NodeSkillScripts
-from muninn.core.audit import ScriptRun
+from muninn.core.audit import AuditCheck, ScriptRun
 from muninn.core.skills import skill_path
 from muninn.flow.audit_check import check_audit_output
 
@@ -74,7 +76,7 @@ def folder_with(
     units: list[dict[str, object]] | None = None,
     metadata: dict[str, object] | None = None,
 ) -> Path:
-    chosen = [confirmed_record()] if records is None else records
+    chosen = [needs_validation_record("src-handler-missing-check")] if records is None else records
     ledger = (
         [ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check",))] if units is None else units
     )
@@ -91,7 +93,7 @@ def test_a_complete_output_is_accepted(tmp_path: Path) -> None:
     assert check.problems == []
     assert check.run_status == "complete"
     assert check.incomplete_reason is None
-    assert check.records == {"confirmed": 1, "needs_validation": 0, "rejected": 0}
+    assert check.records == {"confirmed": 0, "needs_validation": 1, "rejected": 0}
     assert check.ledger == PASSED
     assert check.findings == PASSED
     assert scripts.checked == ["coverage-ledger.json", "findings.json"]
@@ -256,7 +258,10 @@ def test_an_incomplete_run_needs_a_reason(tmp_path: Path, reason: object) -> Non
 def test_a_record_that_no_unit_lists_is_a_problem(tmp_path: Path) -> None:
     folder = folder_with(
         tmp_path,
-        records=[confirmed_record(), confirmed_record("orphan")],
+        records=[
+            needs_validation_record("src-handler-missing-check"),
+            needs_validation_record("orphan"),
+        ],
         units=[ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check",))],
     )
 
@@ -264,6 +269,40 @@ def test_a_record_that_no_unit_lists_is_a_problem(tmp_path: Path) -> None:
 
     assert len(check.problems) == 1
     assert "orphan" in check.problems[0]
+
+
+def test_a_confirmed_record_is_a_problem_naming_its_fingerprint(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path, records=[confirmed_record()])
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(check.problems) == 1
+    assert "src-handler-missing-check" in check.problems[0]
+    assert "needs_validation" in check.problems[0]
+
+
+def test_every_confirmed_record_is_named_and_the_others_are_not(tmp_path: Path) -> None:
+    folder = folder_with(
+        tmp_path,
+        records=[confirmed_record(), confirmed_record("second"), needs_validation_record("third")],
+        units=[ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check", "second", "third"))],
+    )
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(check.problems) == 2
+    assert "src-handler-missing-check" in check.problems[0]
+    assert "second" in check.problems[1]
+    assert not [problem for problem in check.problems if "third" in problem]
+
+
+def test_a_confirmed_record_of_an_incomplete_run_is_a_problem(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path, records=[confirmed_record()], metadata=INCOMPLETE)
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(check.problems) == 1
+    assert "src-handler-missing-check" in check.problems[0]
 
 
 def test_a_unit_fingerprint_without_a_record_is_a_problem_when_complete(tmp_path: Path) -> None:
@@ -322,8 +361,12 @@ def test_json_nested_too_deep_to_parse_gives_no_exception(tmp_path: Path) -> Non
     assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
 
 
+def every_verdict() -> list[dict[str, object]]:
+    return [confirmed_record(), needs_validation_record(), rejected_record()]
+
+
 def test_records_are_counted_per_verdict(tmp_path: Path) -> None:
-    folder = folder_with(tmp_path, records=valid_records(), units=[])
+    folder = folder_with(tmp_path, records=every_verdict(), units=[])
 
     check = check_audit_output(folder, FakeScripts())
 
@@ -378,7 +421,7 @@ def test_a_directory_with_a_file_name_is_a_problem(tmp_path: Path) -> None:
     assert "findings.json" not in scripts.checked
 
 
-def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts(
+def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts_and_is_a_problem(
     tmp_path: Path,
 ) -> None:
     folder = folder_with(tmp_path)
@@ -390,7 +433,8 @@ def test_a_file_over_five_mebibytes_is_validated_but_not_read_for_the_counts(
 
     assert "findings.json" in scripts.checked
     assert check.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
-    assert check.problems == []
+    assert len(unreadable_problems(check, "findings.json")) == 1
+    assert len(check.problems) == 1
 
 
 @pytest.fixture
@@ -412,12 +456,12 @@ def test_a_valid_output_passes_the_real_validators(tmp_path: Path, real: NodeSki
     assert check.ledger.passed
     assert check.findings is not None
     assert check.findings.passed
-    assert check.records == {"confirmed": 1, "needs_validation": 1, "rejected": 1}
+    assert check.records == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
 
 
 def test_a_broken_output_fails_the_real_validators(tmp_path: Path, real: NodeSkillScripts) -> None:
     records = valid_records()
-    del records[0]["root_cause"]
+    del records[0]["claimed_root_cause"]
     folder = write_output(
         tmp_path / "out", ledger=valid_ledger(real, FINGERPRINTS), records=records
     )
@@ -426,4 +470,98 @@ def test_a_broken_output_fails_the_real_validators(tmp_path: Path, real: NodeSki
 
     assert len(check.problems) == 1
     assert "findings.json" in check.problems[0]
-    assert "root_cause" in check.problems[0]
+    assert "claimed_root_cause" in check.problems[0]
+
+
+HUGE_NUMBER = "1" * 5000
+
+
+def unreadable_problems(check: AuditCheck, name: str) -> list[str]:
+    return [
+        problem for problem in check.problems if name in problem and "could not read" in problem
+    ]
+
+
+def test_a_findings_file_the_validator_passes_but_python_cannot_parse_is_a_problem(
+    tmp_path: Path, real: NodeSkillScripts
+) -> None:
+    folder = write_output(
+        tmp_path / "out",
+        ledger=valid_ledger(real, FINGERPRINTS),
+        records=[confirmed_record(), needs_validation_record(), rejected_record()],
+    )
+    text = (folder / "findings.json").read_text(encoding="utf-8")
+    earlier = f'"verdict": {HUGE_NUMBER}, "verdict": "confirmed"'
+    (folder / "findings.json").write_text(
+        text.replace('"verdict": "confirmed"', earlier, 1), encoding="utf-8"
+    )
+
+    check = check_audit_output(folder, real)
+
+    assert check.findings is not None
+    assert check.findings.passed
+    assert len(unreadable_problems(check, "findings.json")) == 1
+
+
+def test_a_ledger_file_the_validator_passes_but_python_cannot_parse_is_a_problem(
+    tmp_path: Path, real: NodeSkillScripts
+) -> None:
+    folder = write_output(
+        tmp_path / "out", ledger=valid_ledger(real, FINGERPRINTS), records=valid_records()
+    )
+    text = (folder / "coverage-ledger.json").read_text(encoding="utf-8")
+    earlier = f'"status": {HUGE_NUMBER}, "status": "candidate"'
+    (folder / "coverage-ledger.json").write_text(
+        text.replace('"status": "candidate"', earlier, 1), encoding="utf-8"
+    )
+
+    check = check_audit_output(folder, real)
+
+    assert check.ledger is not None
+    assert check.ledger.passed
+    assert len(unreadable_problems(check, "coverage-ledger.json")) == 1
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_a_file_over_the_read_limit_that_a_validator_passed_is_a_problem(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path)
+    with (folder / name).open("a", encoding="utf-8") as handle:
+        handle.write(" " * (5 * 1024 * 1024))
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert len(unreadable_problems(check, name)) == 1
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_an_unreadable_file_that_the_validator_rejected_gets_only_the_validators_problem(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path)
+    (folder / name).write_text("{not json", encoding="utf-8")
+    failed = ScriptRun(exit_code=1, output="ERROR: not json\n")
+    scripts = (
+        FakeScripts(ledger=failed)
+        if name == "coverage-ledger.json"
+        else FakeScripts(findings=failed)
+    )
+
+    check = check_audit_output(folder, scripts)
+
+    assert len(check.problems) == 1
+    assert "did not pass" in check.problems[0]
+    assert name in check.problems[0]
+
+
+@pytest.mark.parametrize("name", ["coverage-ledger.json", "findings.json"])
+def test_an_unreadable_file_that_an_incomplete_run_never_wrote_is_no_problem(
+    tmp_path: Path, name: str
+) -> None:
+    folder = folder_with(tmp_path, metadata=INCOMPLETE)
+    (folder / name).unlink()
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert unreadable_problems(check, name) == []

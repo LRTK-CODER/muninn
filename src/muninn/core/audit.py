@@ -73,6 +73,35 @@ def fingerprint_problems(records: object, ledger_units: object, *, complete: boo
     return _capped(problems)
 
 
+def confirmed_problems(records: object) -> list[str]:
+    """One problem for each record with the verdict confirmed.
+
+    muninn runs no target code and the agents have no shell, so no record can hold an observed
+    result. The skill gives such a record the verdict needs_validation. Malformed shapes are
+    skipped: the validators report them.
+    """
+    if not isinstance(records, list):
+        return []
+    problems: list[str] = []
+    for index, record in enumerate(records):
+        if not isinstance(record, dict) or record.get("verdict") != "confirmed":
+            continue
+        fingerprint = record.get("fingerprint")
+        name = (
+            f"with fingerprint {fingerprint}"
+            if isinstance(fingerprint, str)
+            else f"at position {index}"
+        )
+        problems.append(
+            f"findings.json has a confirmed record {name}, but muninn ran no target code and the "
+            "agents have no shell, so no record can hold an observed result. Rewrite it as a "
+            "needs_validation record: use claimed_root_cause, blockers and a validation_plan, "
+            "name the missing execution as the blocker, and remove root_cause, "
+            "intended_behavior, conditions, execution, remediation, severity and confidence."
+        )
+    return _capped(problems)
+
+
 def unfinished_unit_problems(ledger_units: object) -> list[str]:
     """What stops a ledger from belonging to a complete run: no units, or units still unfinished.
 

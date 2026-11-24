@@ -14,7 +14,13 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from audit_fixtures import valid_ledger, valid_records
+from audit_fixtures import (
+    confirmed_record,
+    needs_validation_record,
+    rejected_record,
+    valid_ledger,
+    valid_records,
+)
 from fakes import Request, ScriptedChatModel, chat_for, provider_for, text
 from folder_cases import (
     SECOND_TURN,
@@ -243,6 +249,10 @@ def unused(messages: Sequence[BaseMessage]) -> dict[str, Any]:
 
 
 def valid_output_writes() -> AIMessage:
+    return output_writes(valid_records())
+
+
+def output_writes(records: list[dict[str, Any]]) -> AIMessage:
     scripts = NodeSkillScripts(skill_path("security-audit"))
     return calls(
         (
@@ -252,7 +262,7 @@ def valid_output_writes() -> AIMessage:
                 "content": valid_ledger(scripts, FINGERPRINTS),
             },
         ),
-        ("write_file", {"path": "/output/findings.json", "content": json.dumps(valid_records())}),
+        ("write_file", {"path": "/output/findings.json", "content": json.dumps(records)}),
         (
             "write_file",
             {"path": "/output/run-metadata.json", "content": '{"run_status": "complete"}'},
@@ -279,7 +289,7 @@ def test_an_audit_run_succeeds_with_the_counts_of_its_output(env: Env) -> None:
     result = AuditOutput.from_json(saved)
     assert result.schema_id() == "audit-output/1"
     assert (result.run_status, result.incomplete_reason, result.subagents) == ("complete", None, 3)
-    assert result.records == {"confirmed": 1, "needs_validation": 1, "rejected": 1}
+    assert result.records == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
     assert result.ledger is not None
     assert result.ledger.passed
     assert result.findings is not None
@@ -739,6 +749,54 @@ def test_an_output_fixed_in_the_second_round_ends_the_node_with_two_corrections(
     assert "correction 2 of 2" in second
     assert len(env.requests("main")) == 5
     assert env.store.read_node_result(run.id, "audit") is not None
+
+
+def confirmed_writes() -> AIMessage:
+    return output_writes([confirmed_record(), needs_validation_record(), rejected_record()])
+
+
+def unconfirmed_writes() -> AIMessage:
+    records = [
+        needs_validation_record("src-handler-missing-check"),
+        needs_validation_record(),
+        rejected_record(),
+    ]
+    return output_writes(records)
+
+
+def test_a_confirmed_record_goes_back_to_the_agent_and_a_fix_ends_the_node(env: Env) -> None:
+    env.script.main = [
+        lambda messages: confirmed_writes(),
+        stop,
+        lambda messages: unconfirmed_writes(),
+        stop,
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, correction] = muninn_messages(env, run)
+    assert task == first_message(run)
+    assert "src-handler-missing-check" in correction
+    assert "needs_validation" in correction
+    assert "This is correction 1 of 2" in correction
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert AuditOutput.from_json(saved).records["confirmed"] == 0
+
+
+def test_a_confirmed_record_that_stays_after_two_rounds_fails_the_node(env: Env) -> None:
+    env.script.main = [lambda messages: confirmed_writes(), stop]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.error is not None
+    assert "did not pass muninn's check" in node.error
+    assert "src-handler-missing-check" in node.error
+    assert len(muninn_messages(env, run)) == 3
+    assert env.store.read_node_result(run.id, "audit") is None
 
 
 def test_a_validator_that_did_not_run_fails_the_node_without_a_correction(env: Env) -> None:

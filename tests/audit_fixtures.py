@@ -159,7 +159,11 @@ def valid_ledger(scripts: SkillScripts, fingerprints: tuple[str, ...]) -> str:
 
 
 def valid_records() -> list[dict[str, Any]]:
-    return [confirmed_record(), needs_validation_record(), rejected_record()]
+    return [
+        needs_validation_record("src-handler-missing-check"),
+        needs_validation_record(),
+        rejected_record(),
+    ]
 
 
 def write_output(
