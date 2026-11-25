@@ -33,7 +33,7 @@ from muninn.core.models import NodeStatus, Run, RunStatus, SubagentStatus
 from muninn.core.results import RESULT_SCHEMAS, AuditOutput
 from muninn.core.skills import skill_path
 from muninn.flow.audit_check import check_audit_output
-from traced_memory import lowest_peak
+from traced_memory import peak_of
 
 runner = CliRunner()
 
@@ -298,7 +298,7 @@ def test_run_show_cuts_a_longer_report_and_says_how_to_get_all_of_it(audited: Au
 def test_run_show_does_not_read_the_rest_of_a_huge_report_into_memory(audited: Audited) -> None:
     with_report(audited, "# Big\n" + "y" * 20_000_000)
 
-    peak, shown = lowest_peak(audited.show)
+    peak, shown = peak_of(audited.show)
 
     assert shown.exit_code == 0, shown.output
     assert peak < 10_000_000

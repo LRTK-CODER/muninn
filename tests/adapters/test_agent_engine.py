@@ -11,7 +11,7 @@ from muninn.adapters.agent_engine import LangChainAgentEngine
 from muninn.core.errors import BudgetReachedError
 from muninn.core.models import Billing
 from muninn.flow.ports import AgentSpec, CallSource, ChatModel
-from traced_memory import lowest_kept
+from traced_memory import kept_by
 
 INSTRUCTIONS = "You are the scripted agent."
 INNER = "You are the inner agent."
@@ -329,17 +329,14 @@ def test_a_long_conversation_keeps_about_as_much_memory_as_its_history() -> None
         done = len(tool_results(messages))
         return text("done") if done == turns else tool_call("echo", {"word": str(done)}, f"c{done}")
 
-    def converse() -> tuple[str, int, object]:
-        model = ScriptedChatModel(respond=respond, answer=unused)
-        conversation = LangChainAgentEngine().open(
-            AgentSpec("main", chat(model), INSTRUCTIONS, [tool]), Recorder()
-        )
-        reply = conversation.send("Echo thirty words.")
-        history = sum(len(message.text) for message in model.requests[-1].messages)
-        return reply, history, (model, conversation)
+    model = ScriptedChatModel(respond=respond, answer=unused)
+    conversation = LangChainAgentEngine().open(
+        AgentSpec("main", chat(model), INSTRUCTIONS, [tool]), Recorder()
+    )
 
-    kept, (reply, history, _) = lowest_kept(converse)
+    kept, reply = kept_by(lambda: conversation.send("Echo thirty words."))
 
+    history = sum(len(message.text) for message in model.requests[-1].messages)
     assert reply == "done"
     assert history > turns * reply_characters
     assert kept < 8 * history, f"kept {kept:,} bytes for a history of {history:,} characters"

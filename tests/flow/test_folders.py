@@ -32,7 +32,7 @@ from muninn.flow.folders import (
     write_tools,
 )
 from muninn.flow.tools import EXCERPT_CHUNK_CHARACTERS, SandboxError
-from traced_memory import lowest_peak
+from traced_memory import peak_of
 
 OUTSIDE_FOR_IDS = Path("/outside")
 
@@ -345,11 +345,10 @@ def big_file(layout: Layout) -> Path:
 def test_attaching_a_line_range_of_a_big_file_does_not_load_the_file(
     layout: Layout, big_file: Path, start: int, end: int
 ) -> None:
+    folders = layout.folders(output_writable=False)
     attachment = Attachment(path="/target/big.txt", start_line=start, end_line=end)
 
-    used, text = lowest_peak(
-        lambda: attached_text(layout.folders(output_writable=False), [attachment]).text
-    )
+    used, text = peak_of(lambda: attached_text(folders, [attachment]).text)
 
     wanted = "".join(numbered_line(number) for number in range(start, end + 1))
     assert (
@@ -360,14 +359,14 @@ def test_attaching_a_line_range_of_a_big_file_does_not_load_the_file(
 
 
 def test_refusing_a_big_file_does_not_load_the_file(layout: Layout, big_file: Path) -> None:
+    folders = layout.folders(output_writable=False)
+
     def refuse() -> pytest.ExceptionInfo[SandboxError]:
         with pytest.raises(SandboxError) as refused:
-            attached_text(
-                layout.folders(output_writable=False), [Attachment(path="/target/big.txt")]
-            )
+            attached_text(folders, [Attachment(path="/target/big.txt")])
         return refused
 
-    used, refused = lowest_peak(refuse)
+    used, refused = peak_of(refuse)
 
     assert "line range" in str(refused.value)
     assert used < MEMORY_MARGIN
