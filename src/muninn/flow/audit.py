@@ -57,8 +57,10 @@ You have no shell. Your tools:
 - write_file writes a whole file under /output, and edit_file replaces one exact text in a file \
 under /output.
 - spawn_subagent starts a sub-agent with a role, research or general, and a prompt. Attach files \
-or line ranges to it, and muninn appends their text to the prompt unchanged. A sub-agent starts \
-with no other context, can only read the three folders, cannot write files or start sub-agents, \
+or line ranges to it, and muninn appends their text to the prompt unchanged. A line range that \
+ends past the end of a file is cut at the last line, and a folder attaches the list of its \
+entries; the result then starts with a line "muninn: ..." for each. A sub-agent starts with no \
+other context, can only read the three folders, cannot write files or start sub-agents, \
 and returns its result as text. The spawn_subagent calls of one reply run at the same time, at \
 most {limit} at once.
 
@@ -169,7 +171,9 @@ class SpawnArguments(BaseModel):
     attachments: list[Attachment] = Field(
         default_factory=list,
         description="Files, or line ranges of files, under the three folders. muninn appends "
-        "their text to the prompt unchanged.",
+        "their text to the prompt unchanged. A line range that ends past the end of a file is cut "
+        "at the last line. A folder attaches the list of its entries. muninn tells you each time "
+        "in the reply.",
     )
 
 
@@ -327,11 +331,12 @@ class _Subagents:
 
     def spawn(self, role: SubagentRole, prompt: str, attachments: Sequence[Attachment] = ()) -> str:
         try:
-            message = prompt + attached_text(self._folders, attachments)
+            attached = attached_text(self._folders, attachments)
         except (SandboxError, ValueError) as error:
             return f"error: no sub-agent started: {error}"
         except OSError as error:
             return f"error: no sub-agent started: an attachment cannot be read: {error.strerror}"
+        message = prompt + attached.text
         with self._lock:
             self.started += 1
             number = self.started
@@ -367,7 +372,9 @@ class _Subagents:
                 self._meter.fail(error)
                 raise
             end(SubagentStatus.DONE)
-            return reply
+            if not attached.notes:
+                return reply
+            return "".join(f"muninn: {note}\n" for note in attached.notes) + f"\n{reply}"
 
     def tool(self) -> BaseTool:
         return StructuredTool.from_function(

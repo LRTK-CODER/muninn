@@ -528,7 +528,10 @@ def test_a_folder_attaches_the_list_of_its_entries(layout: Layout) -> None:
     ranged = attached_text(folders, [Attachment(path="/target/pkg", start_line=2, end_line=9)])
     root = attached_text(folders, [Attachment(path="/target")])
 
-    note = "'/target/pkg' is a folder, so the list of its entries was attached, not the text of its files"
+    note = (
+        "'/target/pkg' is a folder, so the list of its entries was attached, "
+        "not the text of its files"
+    )
     assert plain.text == '\n\n<attached path="/target/pkg" folder>\na.py\nsub/\n</attached>'
     assert plain.notes == (note,)
     assert ranged == plain
