@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from benchmarks.scoring.runs import human_nodes
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.flow_changes import stored_flow
 from muninn.cli.run import open_engine
@@ -97,13 +98,17 @@ def _succeeded(runs: list[Run]) -> int:
     return sum(run.status is RunStatus.SUCCEEDED for run in runs)
 
 
+def _is_question(store: LocalRunStore, run: Run) -> bool:
+    return chat_mark(run) is not None or bool(human_nodes(store, run.id))
+
+
 def project_runs(setup: ScanSetup, name: str) -> list[Run]:
     versions = setup.versions(name)
     return [
         run
         for run in setup.store.list_runs(name)
         if run.flow_name == setup.flow.name
-        and chat_mark(run) is None
+        and not _is_question(setup.store, run)
         and (setup.label is None or run.note == setup.label)
         and run.flow_sha256 in versions
     ]
@@ -138,7 +143,7 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
         others = [
             run
             for run in store.list_runs(name)
-            if run.flow_name == flow.name and chat_mark(run) is None
+            if run.flow_name == flow.name and not _is_question(store, run)
         ]
         if others:
             return CaseScan(name, ScanResult.SKIPPED, others[-1].id, ScanAction.OTHER_VERSION)

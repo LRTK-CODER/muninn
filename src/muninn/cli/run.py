@@ -387,7 +387,7 @@ def chat_node(
     if run.status is RunStatus.SUCCEEDED and answered.text is not None:
         typer.echo(visible(answered.text))
         return
-    typer.echo(f"Run {run.id}: {run.status}. {run.stop_reason}", err=True)
+    typer.echo(visible(f"Run {run.id}: {run.status}. {run.stop_reason}"), err=True)
     raise typer.Exit(1 if run.status is RunStatus.FAILED else INTERRUPTED_EXIT_CODE)
 
 
