@@ -499,6 +499,7 @@ def test_a_bad_attachment_starts_no_sub_agent(env: Env) -> None:
         lambda messages: calls(
             spawn("UNIT-1", attachments=[{"path": "/target/link_out"}]),
             spawn("UNIT-2", attachments=[{"path": "/target/app.py", "start_line": 9}]),
+            spawn("UNIT-3", attachments=[{"path": "/target/nope.py"}]),
         )
     ]
 
@@ -509,6 +510,76 @@ def test_a_bad_attachment_starts_no_sub_agent(env: Env) -> None:
     assert all(reply.startswith("error: no sub-agent started") for reply in replies)
     assert "OUTSIDE-SECRET" not in "".join(replies)
     assert run.status is RunStatus.FAILED
+
+
+def main_replies(env: Env) -> list[str]:
+    return [output.text for output in tool_outputs(env.requests("main")[1].messages)]
+
+
+def test_a_range_past_the_end_of_a_file_starts_the_sub_agent_and_tells_the_main_agent(
+    env: Env,
+) -> None:
+    (env.store.source_dir("demo") / "Dockerfile").write_bytes(b"FROM x\nRUN y\n")
+    env.script.main = [
+        lambda messages: calls(
+            spawn(
+                "UNIT-1",
+                attachments=[{"path": "/target/Dockerfile", "start_line": 1, "end_line": 100}],
+            ),
+            spawn("UNIT-2", attachments=[{"path": "/target/Dockerfile", "end_line": 2}]),
+        ),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    prompts = {
+        request.messages[1].text.splitlines()[0]: request for request in env.requests("research")
+    }
+    assert prompts["UNIT-1"].messages[1].text == (
+        'UNIT-1\n\n<attached path="/target/Dockerfile" lines="1-2">\nFROM x\nRUN y\n\n</attached>'
+    )
+    assert main_replies(env) == [
+        "muninn: attached lines 1-2 of '/target/Dockerfile', which has 2 lines\n\nanswer to UNIT-1",
+        "answer to UNIT-2",
+    ]
+
+
+def test_a_folder_starts_the_sub_agent_with_its_list_and_tells_the_main_agent(env: Env) -> None:
+    (env.store.source_dir("demo") / "pkg" / "sub").mkdir(parents=True)
+    (env.store.source_dir("demo") / "pkg" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    env.script.main = [
+        lambda messages: calls(spawn("UNIT-1", attachments=[{"path": "/target/pkg"}])),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [request] = env.requests("research")
+    assert request.messages[1].text == (
+        'UNIT-1\n\n<attached path="/target/pkg" folder>\na.py\nsub/\n</attached>'
+    )
+    assert main_replies(env) == [
+        "muninn: '/target/pkg' is a folder, so the list of its entries was attached, "
+        "not the text of its files\n\nanswer to UNIT-1"
+    ]
+
+
+def test_the_reply_is_unchanged_when_an_attachment_needed_no_change(env: Env) -> None:
+    env.script.main = [
+        lambda messages: calls(
+            spawn("UNIT-1", attachments=[{"path": "/target/app.py"}]),
+            spawn("UNIT-2", attachments=[{"path": "/target/app.py", "end_line": 1}]),
+        ),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_replies(env) == ["answer to UNIT-1", "answer to UNIT-2"]
 
 
 def test_no_more_sub_agent_calls_run_at_once_than_the_limit(env: Env) -> None:

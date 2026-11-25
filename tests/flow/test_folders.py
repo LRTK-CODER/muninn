@@ -228,9 +228,10 @@ def test_an_attached_file_is_appended_byte_for_byte(layout: Layout) -> None:
     (layout.target / "mixed.txt").write_bytes(content.encode("utf-8"))
     folders = layout.folders(output_writable=False)
 
-    text = attached_text(folders, [Attachment(path="/target/mixed.txt")])
+    attached = attached_text(folders, [Attachment(path="/target/mixed.txt")])
 
-    assert text == f'\n\n<attached path="/target/mixed.txt">\n{content}\n</attached>'
+    assert attached.text == f'\n\n<attached path="/target/mixed.txt">\n{content}\n</attached>'
+    assert attached.notes == ()
 
 
 def test_an_attached_line_range_is_the_exact_lines(layout: Layout) -> None:
@@ -239,8 +240,8 @@ def test_an_attached_line_range_is_the_exact_lines(layout: Layout) -> None:
 
     middle = attached_text(
         folders, [Attachment(path="/target/lines.txt", start_line=2, end_line=3)]
-    )
-    tail = attached_text(folders, [Attachment(path="/target/lines.txt", start_line=4)])
+    ).text
+    tail = attached_text(folders, [Attachment(path="/target/lines.txt", start_line=4)]).text
 
     assert (
         middle == '\n\n<attached path="/target/lines.txt" lines="2-3">\ntwo\nthree\r\n\n</attached>'
@@ -254,10 +255,12 @@ def test_an_attached_line_range_is_the_exact_lines(layout: Layout) -> None:
         Attachment(path="/target/link_out"),
         Attachment(path="/target/../outside/secret.txt"),
         Attachment(path="/skills"),
-        Attachment(path="/target"),
+        Attachment(path="/target/nope.py"),
         Attachment(path="/target/app.py", start_line=2),
+        Attachment(path="/target/app.py", start_line=2, end_line=5),
         Attachment(path="/target/app.py", start_line=0, end_line=1),
-        Attachment(path="/target/app.py", start_line=1, end_line=5),
+        Attachment(path="/target/app.py", start_line=-3),
+        Attachment(path="/target/app.py", start_line=1, end_line=0),
     ],
     ids=lambda attachment: f"{attachment.path} {attachment.start_line}-{attachment.end_line}",
 )
@@ -271,12 +274,12 @@ def test_a_bad_attachment_is_refused(layout: Layout, attachment: Attachment) -> 
 def test_attached_text_up_to_the_cap_is_appended(layout: Layout) -> None:
     folders = layout.folders(output_writable=False)
     (layout.target / "big.txt").write_text("", encoding="utf-8")
-    overhead = len(attached_text(folders, [Attachment(path="/target/big.txt")]))
+    overhead = len(attached_text(folders, [Attachment(path="/target/big.txt")]).text)
     (layout.target / "big.txt").write_text(
         "x" * (MAX_ATTACHED_CHARACTERS - overhead), encoding="utf-8"
     )
 
-    text = attached_text(folders, [Attachment(path="/target/big.txt")])
+    text = attached_text(folders, [Attachment(path="/target/big.txt")]).text
 
     assert len(text) == MAX_ATTACHED_CHARACTERS
 
@@ -355,7 +358,7 @@ def test_attaching_a_line_range_of_a_big_file_does_not_load_the_file(
     attachment = Attachment(path="/target/big.txt", start_line=start, end_line=end)
 
     with traced_peak() as peak:
-        text = attached_text(folders, [attachment])
+        text = attached_text(folders, [attachment]).text
         used = peak()
 
     wanted = "".join(numbered_line(number) for number in range(start, end + 1))
@@ -461,12 +464,12 @@ def test_an_attached_range_is_the_same_text_as_cutting_the_file_with_splitlines(
             )
         attachment = Attachment(path="/target/mixed.txt", start_line=start, end_line=end)
 
-        assert attached_text(folders, [attachment]) == expected, (start, end)
+        assert attached_text(folders, [attachment]).text == expected, (start, end)
 
 
 @pytest.mark.parametrize("name", ["mixed, ends with a break", "crlf split by the chunk border"])
-@pytest.mark.parametrize("beyond", ["start", "end", "zero"])
-def test_a_range_the_file_does_not_have_is_refused_with_its_line_count(
+@pytest.mark.parametrize("beyond", ["start", "zero"])
+def test_a_range_that_starts_outside_the_file_is_refused_with_its_line_count(
     layout: Layout, name: str, beyond: str
 ) -> None:
     text = FILES[name]
@@ -474,7 +477,6 @@ def test_a_range_the_file_does_not_have_is_refused_with_its_line_count(
     (layout.target / "mixed.txt").write_bytes(text.encode("utf-8"))
     attachment = {
         "start": Attachment(path="/target/mixed.txt", start_line=count + 1),
-        "end": Attachment(path="/target/mixed.txt", start_line=1, end_line=count + 5),
         "zero": Attachment(path="/target/mixed.txt", start_line=0, end_line=2),
     }[beyond]
 
@@ -489,6 +491,92 @@ def test_two_attachments_are_counted_together_against_the_cap(layout: Layout) ->
     (layout.target / "half.txt").write_text("x" * 110_000, encoding="utf-8")
     attachment = Attachment(path="/target/half.txt")
 
-    assert len(attached_text(folders, [attachment])) < MAX_ATTACHED_CHARACTERS
+    assert len(attached_text(folders, [attachment]).text) < MAX_ATTACHED_CHARACTERS
     with pytest.raises(SandboxError, match="line range"):
+        attached_text(folders, [attachment, attachment])
+
+
+def test_a_range_that_ends_past_the_last_line_attaches_up_to_the_last_line(layout: Layout) -> None:
+    (layout.target / "lines.txt").write_bytes(b"one\r\ntwo\nthree\r\nfour")
+    folders = layout.folders(output_writable=False)
+
+    middle = attached_text(
+        folders, [Attachment(path="/target/lines.txt", start_line=2, end_line=100)]
+    )
+    head = attached_text(folders, [Attachment(path="/target/lines.txt", end_line=100)])
+    exact = attached_text(folders, [Attachment(path="/target/lines.txt", start_line=4, end_line=4)])
+
+    assert middle.text == (
+        '\n\n<attached path="/target/lines.txt" lines="2-4">\ntwo\nthree\r\nfour\n</attached>'
+    )
+    assert middle.notes == ("attached lines 2-4 of '/target/lines.txt', which has 4 lines",)
+    assert head.text == (
+        '\n\n<attached path="/target/lines.txt" lines="1-4">'
+        "\none\r\ntwo\nthree\r\nfour\n</attached>"
+    )
+    assert head.notes == ("attached lines 1-4 of '/target/lines.txt', which has 4 lines",)
+    assert exact.text == '\n\n<attached path="/target/lines.txt" lines="4-4">\nfour\n</attached>'
+    assert exact.notes == ()
+
+
+def test_a_folder_attaches_the_list_of_its_entries(layout: Layout) -> None:
+    (layout.target / "pkg" / "sub").mkdir(parents=True)
+    (layout.target / "pkg" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    folders = layout.folders(output_writable=False)
+
+    plain = attached_text(folders, [Attachment(path="/target/pkg")])
+    ranged = attached_text(folders, [Attachment(path="/target/pkg", start_line=2, end_line=9)])
+    root = attached_text(folders, [Attachment(path="/target")])
+
+    note = "'/target/pkg' is a folder, so the list of its entries was attached, not the text of its files"
+    assert plain.text == '\n\n<attached path="/target/pkg" folder>\na.py\nsub/\n</attached>'
+    assert plain.notes == (note,)
+    assert ranged == plain
+    assert root.text == (
+        f'\n\n<attached path="/target" folder>\n{folders.list_files("/target")}\n</attached>'
+    )
+    assert "app.py" in root.text
+
+
+def test_a_file_and_a_folder_in_one_call_give_one_note_for_the_folder(layout: Layout) -> None:
+    (layout.target / "pkg").mkdir()
+    folders = layout.folders(output_writable=False)
+
+    attached = attached_text(
+        folders,
+        [Attachment(path="/target/app.py"), Attachment(path="/target/pkg", end_line=3)],
+    )
+
+    assert attached.text == (
+        "\n\n<attached path=\"/target/app.py\">\nquery = 'SELECT 1'\n\n</attached>"
+        '\n\n<attached path="/target/pkg" folder>\n(empty directory)\n</attached>'
+    )
+    assert attached.notes == (
+        "'/target/pkg' is a folder, so the list of its entries was attached, "
+        "not the text of its files",
+    )
+
+
+def test_a_folder_that_leads_outside_the_folders_is_refused(layout: Layout) -> None:
+    (layout.target / "link_dir_out").symlink_to(layout.outside / "sibling")
+    folders = layout.folders(output_writable=False)
+
+    for path in ["/target/link_dir_out", "/target/../outside/sibling", "/skills"]:
+        with pytest.raises(SandboxError) as refused:
+            attached_text(folders, [Attachment(path=path)])
+        assert "keep.txt" not in str(refused.value)
+
+
+def test_a_folder_list_counts_toward_the_cap(layout: Layout) -> None:
+    folder = layout.target / "wide"
+    folder.mkdir()
+    for number in range(500):
+        (folder / f"{'x' * 200}{number:03d}").write_text("", encoding="utf-8")
+    folders = layout.folders(output_writable=False)
+    attachment = Attachment(path="/target/wide")
+
+    one = attached_text(folders, [attachment])
+
+    assert 100_000 < len(one.text) < MAX_ATTACHED_CHARACTERS
+    with pytest.raises(SandboxError, match=f"{MAX_ATTACHED_CHARACTERS:,}"):
         attached_text(folders, [attachment, attachment])
