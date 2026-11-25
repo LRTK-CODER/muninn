@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -252,3 +253,47 @@ def test_the_store_creates_a_run_with_a_free_id_and_save_run_still_updates_it(en
     assert env.store.get_run(fresh.id).status is RunStatus.FAILED
     assert env.store.get_run(fresh.id).stop_reason == "stopped"
     assert env.store.get_run(existing.id) == existing
+
+
+def test_a_new_run_whose_folder_goes_away_while_it_is_being_held_draws_another_id(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = env.start()
+    drawn = env.draws(monkeypatch, "20260101-000000-0005", "20260101-000000-0006")
+    hold = LocalRunStore.hold_run
+
+    def losing_the_first_folder(self: LocalRunStore, run: Run) -> AbstractContextManager[None]:
+        if run.id == "20260101-000000-0005":
+            raise FileNotFoundError(2, "No such file or directory")
+        return hold(self, run)
+
+    monkeypatch.setattr(LocalRunStore, "hold_run", losing_the_first_folder)
+
+    new = env.operate("start", existing)
+
+    assert drawn == ["20260101-000000-0005", "20260101-000000-0006"]
+    assert new.id == "20260101-000000-0006"
+    assert new.status is RunStatus.SUCCEEDED
+
+
+def test_the_store_calls_an_id_taken_when_the_run_that_had_it_is_deleted_right_after(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = env.start()
+    connect = LocalRunStore._connect
+    opened: list[int] = []
+
+    @contextmanager
+    def deleting_before_the_second_look(self: LocalRunStore) -> Iterator[Any]:
+        opened.append(1)
+        if len(opened) == 2:
+            with connect(self) as conn:
+                conn.execute("DELETE FROM node_runs WHERE run_id = ?", (existing.id,))
+                conn.execute("DELETE FROM runs WHERE id = ?", (existing.id,))
+        with connect(self) as conn:
+            yield conn
+
+    monkeypatch.setattr(LocalRunStore, "_connect", deleting_before_the_second_look)
+
+    with pytest.raises(errors.RunIdTakenError, match=existing.id):
+        env.store.create_run(replace(existing, note="a clash"))
