@@ -16,10 +16,11 @@ EXCERPT_CHUNK_CHARACTERS = 65_536
 UNSENDABLE_MARK = "  [muninn: not UTF-8]"
 UNSENDABLE_NOTE = (
     "... muninn: a line marked [muninn: not UTF-8] holds a name that is not UTF-8. "
-    "Each character that cannot be sent is written as a \\uXXXX escape, "
-    "and the entry cannot be opened by the name as written there."
+    "Each character that cannot be sent is written as a \\uXXXX escape. "
+    "Use the name as it is written there, without the mark, to open it."
 )
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
+_BAD_BYTE_ESCAPE = re.compile(r"\\u[dD][cC]([89a-fA-F][0-9a-fA-F])")
 
 
 class SandboxError(Exception):
@@ -157,14 +158,24 @@ class SourceSandbox:
             return None
 
     def _resolve(self, path: str) -> Path:
-        candidate = (self._root / path).resolve()
-        if not candidate.is_relative_to(self._root):
-            raise SandboxError(
-                f"{self._shown(path)!r} is outside {self._mount or 'the project source'}"
-            )
-        if not candidate.exists():
-            raise SandboxError(f"{self._shown(path)!r} does not exist")
-        return candidate
+        candidate = _resolved(self._root / path)
+        if candidate is not None:
+            if not candidate.is_relative_to(self._root):
+                raise SandboxError(
+                    f"{self._shown(path)!r} is outside {self._mount or 'the project source'}"
+                )
+            if _exists(candidate):
+                return candidate
+        restored = with_bad_bytes_restored(path)
+        if restored != path and (found := self._existing_inside(restored)) is not None:
+            return found
+        raise SandboxError(f"{self._shown(path)!r} does not exist")
+
+    def _existing_inside(self, path: str) -> Path | None:
+        candidate = _resolved(self._root / path)
+        if candidate is not None and candidate.is_relative_to(self._root) and _exists(candidate):
+            return candidate
+        return None
 
     def is_directory(self, path: str) -> bool:
         return self._resolve(path).is_dir()
@@ -250,6 +261,34 @@ def sendable(reply: str) -> str:
         for line in reply.split("\n")
     ]
     return "\n".join([*lines, UNSENDABLE_NOTE])
+
+
+def _resolved(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def with_bad_bytes_restored(path: str) -> str:
+    """The path with each `\\udcXX` escape (XX from 80 to ff) turned back into its character.
+
+    A name with bytes that are not UTF-8 reaches Python with one lone surrogate, U+DC80 to U+DCFF,
+    for each such byte. `sendable` writes those as escapes, and this undoes it, so the spelling
+    that a reply shows can be used to open the entry. Other backslash text stays as it is.
+    """
+    return _BAD_BYTE_ESCAPE.sub(_restored, path)
+
+
+def _restored(found: re.Match[str]) -> str:
+    return chr(0xDC00 + int(found.group(1), 16))
 
 
 def _escaped(found: re.Match[str]) -> str:
