@@ -129,7 +129,7 @@ def show(name: Annotated[str, typer.Argument(help="Project name.")]) -> None:
             statuses[run.id],
             run.flow_name,
             local_time(run.started_at),
-            run_cost_text(store.list_node_runs(run.id)),
+            run_cost_text(store, run.id),
             visible(run.note or ""),
         )
         for run in reversed(runs[-LATEST_RUNS:])

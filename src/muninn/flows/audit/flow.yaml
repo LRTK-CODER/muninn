@@ -1,0 +1,9 @@
+name: audit
+model: codex:gpt-6-luna
+nodes:
+  - id: audit
+    kind: audit
+    model: codex:gpt-6-luna
+    skill: security-audit
+    task: task.md
+    critic_rounds: 2

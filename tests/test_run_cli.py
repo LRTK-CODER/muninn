@@ -815,6 +815,29 @@ def test_issues_left_after_review_show_in_progress_run_show_and_node_show(
     )
 
 
+def test_node_show_writes_out_a_control_character_of_an_issue_left_after_review(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    demo_answer = model.answer
+
+    def answer(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+        found = demo_answer(messages)
+        if messages[0].text == "AUTH":
+            found["endpoints"][0]["evidence"].append({"file": "api\x07\u202eviews.py", "line": 99})
+        return found
+
+    model.answer = answer
+    (store.source_dir("demo") / "api\x07\u202eviews.py").write_text("one\n", encoding="utf-8")
+
+    run_id = run_id_in(start(flow, model))
+    node = runner.invoke(app, ["node", "show", run_id, "auth"])
+
+    assert "Issues left after review:" in node.output
+    assert "\x07" not in node.output
+    assert "\u202e" not in node.output
+    assert "api\\x07\\u202eviews.py" in node.output
+
+
 def test_rerun_with_a_label_uses_it_as_the_note_of_the_new_run(
     store: LocalRunStore, flow: Path, model: ScriptedChatModel
 ) -> None:
@@ -1021,6 +1044,23 @@ def test_export_fails_for_a_run_without_findings_and_for_an_unknown_run(
     assert without.stdout == ""
     assert unknown.exit_code == 1
     assert "20200101-000000-aaaa" in unknown.stderr
+
+
+def test_export_of_a_run_whose_stored_flow_no_longer_validates_says_it_has_no_findings(
+    store: LocalRunStore, flow: Path, model: ScriptedChatModel
+) -> None:
+    run_id = run_id_in(start(flow, model))
+    stored = store.project_dir("demo") / "runs" / run_id / "flow.json"
+    document = json.loads(stored.read_text(encoding="utf-8"))
+    document["retired_key"] = True
+    stored.write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner.invoke(app, ["run", "export", run_id, "--format", "sarif"])
+
+    assert result.exit_code == 1
+    assert f"error: run {run_id} has no findings result to export" in result.stderr
+    assert result.stdout == ""
+    assert "Traceback" not in result.output
 
 
 def test_export_needs_a_format_and_refuses_an_unknown_one(

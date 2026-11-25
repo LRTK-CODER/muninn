@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
@@ -12,7 +13,11 @@ from muninn.flow.ports import NodeProgress, RunObserver, ignore_events, not_meas
 
 
 class Transcript:
-    """The messages of one node, appended to the run record as they happen.
+    """The messages of one conversation of a node, appended to the run record as they happen.
+
+    The transcript the runner makes is the node's main conversation, and its totals are the
+    node's. `subagent` opens the transcript of a sub-agent's conversation: it keeps its own totals
+    at its own price and adds each of them to the node's totals as well.
 
     `cost_usd` is None once any model reply carried no usage data. `usage` returns the
     subscription usage the model reported most recently.
@@ -31,13 +36,33 @@ class Transcript:
         self._run_id = run_id
         self._node_id = node_id
         self._price = price
+        self._write: Callable[[JsonObject], None] = partial(store.append_message, run_id, node_id)
+        self._node: Transcript = self
         self.allowance = Allowance()
         self.usage: Callable[[], Usage | None] = not_measured
         self.messages: list[BaseMessage] = []
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cached_input_tokens = 0
         self.tool_calls = 0
+        self.model_calls = 0
         self.cost_usd: float | None = 0.0
+
+    def subagent(
+        self, number: int, price: Price, usage: Callable[[], Usage | None]
+    ) -> "Transcript":
+        """The transcript of sub-agent `number`, which shares this transcript's allowance.
+
+        `usage` is the usage reader of the model the sub-agent runs on.
+        """
+        conversation = Transcript(self._store, self._run_id, self._node_id, price, self._observer)
+        conversation._write = partial(
+            self._store.append_subagent_message, self._run_id, self._node_id, number
+        )
+        conversation._node = self._node
+        conversation.allowance = self.allowance
+        conversation.usage = usage
+        return conversation
 
     def add(self, role: str, message: BaseMessage) -> BaseMessage:
         self.messages.append(message)
@@ -48,23 +73,25 @@ class Transcript:
                     {"id": call["id"], "name": call["name"], "args": call["args"]}
                     for call in message.tool_calls
                 ]
-            line_usage = self._count(message)
+            line_usage = self.count(message)
             if line_usage:
                 line["usage"] = line_usage
         if isinstance(message, ToolMessage):
             line["tool_call_id"] = message.tool_call_id
             if role == "tool":
-                self.tool_calls += 1
+                for totals in self._totals():
+                    totals.tool_calls += 1
         line["at"] = datetime.now(UTC).isoformat()
-        self._store.append_message(self._run_id, self._node_id, line)
+        self._write(line)
         if isinstance(message, AIMessage | ToolMessage):
+            node = self._node
             self._observer(
                 NodeProgress(
                     node_id=self._node_id,
                     tool=message.name if isinstance(message, ToolMessage) else None,
-                    input_tokens=self.input_tokens,
-                    output_tokens=self.output_tokens,
-                    tool_calls=self.tool_calls,
+                    input_tokens=node.input_tokens,
+                    output_tokens=node.output_tokens,
+                    tool_calls=node.tool_calls,
                     usage=self.usage(),
                 )
             )
@@ -78,12 +105,19 @@ class Transcript:
             "content": f"pass {number} of {total}",
             "at": datetime.now(UTC).isoformat(),
         }
-        self._store.append_message(self._run_id, self._node_id, line)
+        self._write(line)
 
-    def _count(self, message: AIMessage) -> JsonObject:
+    def count(self, message: AIMessage) -> JsonObject:
+        """Add a reply's usage and cost to the totals and the allowance, and return them.
+
+        `add` does this for the replies it records. Call it alone for a reply that is not recorded.
+        """
+        for totals in self._totals():
+            totals.model_calls += 1
         metadata = message.usage_metadata
         if metadata is None:
-            self.cost_usd = None
+            for totals in self._totals():
+                totals.cost_usd = None
             self.allowance.add(None)
             return {}
         usage = TokenUsage(
@@ -91,17 +125,22 @@ class Transcript:
             cached_input_tokens=(metadata.get("input_token_details") or {}).get("cache_read", 0),
             output_tokens=metadata["output_tokens"],
         )
-        self.input_tokens += usage.input_tokens
-        self.output_tokens += usage.output_tokens
+        cost = self._price.cost(usage)
+        for totals in self._totals():
+            totals.input_tokens += usage.input_tokens
+            totals.output_tokens += usage.output_tokens
+            totals.cached_input_tokens += usage.cached_input_tokens
+            if totals.cost_usd is not None:
+                totals.cost_usd += cost
+        self.allowance.add(cost)
         recorded: JsonObject = {
             "input_tokens": usage.input_tokens,
             "output_tokens": usage.output_tokens,
         }
         if usage.cached_input_tokens:
             recorded["cached_input_tokens"] = usage.cached_input_tokens
-        cost = self._price.cost(usage)
         recorded["cost_usd"] = cost
-        self.allowance.add(cost)
-        if self.cost_usd is not None:
-            self.cost_usd += cost
         return recorded
+
+    def _totals(self) -> tuple["Transcript", ...]:
+        return (self,) if self._node is self else (self, self._node)

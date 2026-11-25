@@ -5,15 +5,29 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    ValidationError,
+    model_validator,
+)
 
-from muninn.core.errors import FlowLoadError
-from muninn.core.results import RESULT_SCHEMAS, NodeResult, ToolOutput
+from muninn.core.errors import FlowLoadError, SkillNotFoundError
+from muninn.core.results import RESULT_SCHEMAS, AuditOutput, NodeResult, ToolOutput
+from muninn.core.skills import skill_digest, skill_path
 from muninn.core.tool_definition import ToolDefinition, load_tool
 
 PROVIDERS = ("anthropic", "openai", "codex")
 TOOL_NAMES = ("list_files", "read_file", "grep")
 MAX_REPEAT = 5
+MAX_SUBAGENTS = 16
+MAX_CRITIC_ROUNDS = 5
+NODE_KINDS = ("agent", "tool", "audit")
+TEXT_FILES = {"agent": "prompt", "audit": "task"}
 
 BUNDLED_FLOWS = Path(__file__).resolve().parents[1] / "flows"
 
@@ -91,7 +105,65 @@ class ToolNode(BaseModel):
         return 1
 
 
-type Node = Annotated[AgentNode | ToolNode, Field(discriminator="kind")]
+def _parsed_model_spec(value: object) -> object:
+    if isinstance(value, str):
+        return ModelSpec.parse(value)
+    if isinstance(value, ModelSpec):
+        return value
+    raise ValueError("must look like provider:model")
+
+
+type ModelSpecText = Annotated[
+    ModelSpec, BeforeValidator(_parsed_model_spec), PlainSerializer(str, return_type=str)
+]
+
+
+class SkillRef(BaseModel):
+    """A bundled skill and the digest of its files when the flow was loaded."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    digest: str
+
+
+class AuditNode(BaseModel):
+    """A main agent that follows a bundled skill and starts read-only sub-agents.
+
+    `task` holds the text of the task file the flow file names, and `skill` the skill it names.
+    `critic_rounds` is how many times muninn sends an audit back to the main agent after its own
+    final coverage critic did not accept the coverage. With 0, muninn runs no critic.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: Annotated[str, AfterValidator(_node_id)]
+    kind: Literal["audit"]
+    model: ModelSpecText
+    skill: SkillRef
+    task: str
+    max_subagents: int = Field(default=4, strict=True, ge=1, le=MAX_SUBAGENTS)
+    critic_rounds: int = Field(
+        default=0, strict=True, ge=0, le=MAX_CRITIC_ROUNDS, exclude_if=lambda value: value == 0
+    )
+    subagent_model: ModelSpecText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def result_name(self) -> str:
+        return AuditOutput.name
+
+    @property
+    def model_for_subagents(self) -> ModelSpec:
+        return self.subagent_model or self.model
+
+    @property
+    def passes(self) -> int:
+        return 1
+
+
+type Node = Annotated[AgentNode | ToolNode | AuditNode, Field(discriminator="kind")]
 
 
 class Flow(BaseModel):
@@ -114,7 +186,9 @@ class Flow(BaseModel):
     def agent_nodes(self) -> list[AgentNode]:
         return [node for node in self.nodes if isinstance(node, AgentNode)]
 
-    def model_for(self, node: AgentNode) -> ModelSpec:
+    def model_for(self, node: AgentNode | AuditNode) -> ModelSpec:
+        if isinstance(node, AuditNode):
+            return node.model
         return ModelSpec.parse(node.model or self.model)
 
 
@@ -160,13 +234,21 @@ def flow_differences(old: Flow, new: Flow) -> list[str]:
 def _node_differences(old: Flow, was: Node, new: Flow, now: Node) -> list[str]:
     if was.kind != now.kind:
         return [f"{now.id}: kind {was.kind} -> {now.kind}"]
-    differences = _field_differences(now.id, was, now, skip={"id", "model", "tool"})
-    if isinstance(was, AgentNode) and isinstance(now, AgentNode):
-        before, after = was.model or old.model, now.model or new.model
-        if before != after:
-            differences.append(f"{now.id}: model {before} -> {after}")
-    elif isinstance(was, ToolNode) and isinstance(now, ToolNode):
-        differences += _field_differences(f"{now.id}: tool", was.tool, now.tool, skip=set())
+    differences = _field_differences(now.id, was, now, skip={"id", "model", "tool", "skill"})
+    match was, now:
+        case AgentNode(), AgentNode():
+            before, after = was.model or old.model, now.model or new.model
+            if before != after:
+                differences.append(f"{now.id}: model {before} -> {after}")
+        case ToolNode(), ToolNode():
+            differences += _field_differences(f"{now.id}: tool", was.tool, now.tool, skip=set())
+        case AuditNode(), AuditNode():
+            if was.model != now.model:
+                differences.append(f"{now.id}: model {was.model} -> {now.model}")
+            if was.skill.name != now.skill.name:
+                differences.append(f"{now.id}: skill {was.skill.name} -> {now.skill.name}")
+            elif was.skill.digest != now.skill.digest:
+                differences.append(f"{now.id}: skill {now.skill.name} changed")
     return differences
 
 
@@ -176,8 +258,8 @@ def _field_differences(scope: str, old: BaseModel, new: BaseModel, skip: set[str
         before, after = getattr(old, field), getattr(new, field)
         if field in skip or before == after:
             continue
-        if field == "prompt":
-            differences.append(f"{scope}: prompt changed")
+        if field in TEXT_FILES.values():
+            differences.append(f"{scope}: {field} changed")
         else:
             differences.append(f"{scope}: {field} {_shown(before)} -> {_shown(after)}")
     return differences
@@ -218,13 +300,13 @@ def load_flow(
     tools_dir: Path | None = None,
 ) -> Flow:
     """Read a flow file. Tool nodes name a tool, found in `tools_dir` and then among the tools
-    bundled with muninn."""
+    bundled with muninn. Audit nodes name a bundled skill."""
     known = RESULT_SCHEMAS if schemas is None else schemas
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
         raise FlowLoadError(f"cannot read flow {path}: {error}") from error
-    raw = _inline_tools(_inline_prompts(raw, path.parent), path, tools_dir)
+    raw = _inline_skills(_inline_tools(_inline_prompts(raw, path.parent), path, tools_dir), path)
     try:
         flow = Flow.model_validate(raw)
     except ValidationError as error:
@@ -273,17 +355,15 @@ def _inline_prompts(raw: Any, base: Path) -> Any:
         return raw
     nodes: list[Any] = []
     for index, node in enumerate(raw["nodes"]):
-        if (
-            isinstance(node, dict)
-            and node.get("kind") == "agent"
-            and isinstance(node.get("prompt"), str)
-        ):
-            prompt_path = base / node["prompt"]
+        kind = node.get("kind") if isinstance(node, dict) else None
+        name = TEXT_FILES.get(kind) if isinstance(kind, str) else None
+        if name is not None and isinstance(node.get(name), str):
+            text_path = base / node[name]
             try:
-                node = {**node, "prompt": prompt_path.read_text(encoding="utf-8")}  # noqa: PLW2901
+                node = {**node, name: text_path.read_text(encoding="utf-8")}  # noqa: PLW2901
             except OSError as error:
                 raise FlowLoadError(
-                    f"{base}: nodes.{index}.prompt: cannot read {prompt_path}: {error}"
+                    f"{base}: nodes.{index}.{name}: cannot read {text_path}: {error}"
                 ) from error
         nodes.append(node)
     return {**raw, "nodes": nodes}
@@ -306,6 +386,23 @@ def _inline_tools(raw: Any, path: Path, tools_dir: Path | None) -> Any:
     return {**raw, "nodes": nodes}
 
 
+def _inline_skills(raw: Any, path: Path) -> Any:
+    if not isinstance(raw, dict) or not isinstance(raw.get("nodes"), list):
+        return raw
+    nodes: list[Any] = []
+    for index, node in enumerate(raw["nodes"]):
+        if isinstance(node, dict) and node.get("kind") == "audit" and "skill" in node:
+            if not isinstance(node["skill"], str):
+                raise FlowLoadError(f"{path}: nodes.{index}.skill: must be the name of a skill")
+            try:
+                folder = skill_path(node["skill"])
+            except SkillNotFoundError as error:
+                raise FlowLoadError(f"{path}: nodes.{index}.skill: {error}") from error
+            node = {**node, "skill": {"name": node["skill"], "digest": skill_digest(folder)}}  # noqa: PLW2901
+        nodes.append(node)
+    return {**raw, "nodes": nodes}
+
+
 def _describe(path: Path, error: ValidationError) -> str:
     lines = [f"invalid flow {path}"]
     for item in error.errors():
@@ -316,6 +413,6 @@ def _describe(path: Path, error: ValidationError) -> str:
 
 def _file_location(location: tuple[int | str, ...]) -> tuple[int | str, ...]:
     """The place in the flow file, without the node kind that pydantic adds after the index."""
-    if len(location) > 2 and location[0] == "nodes" and location[2] in ("agent", "tool"):
+    if len(location) > 2 and location[0] == "nodes" and location[2] in NODE_KINDS:
         return (*location[:2], *location[3:])
     return location

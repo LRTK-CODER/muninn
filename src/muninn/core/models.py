@@ -3,7 +3,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from muninn.core.errors import InvalidIdentifierError
 
@@ -93,3 +93,34 @@ class NodeRun:
 
     def __post_init__(self) -> None:
         validate_identifier(self.node_id, "node id")
+
+
+type SubagentRole = Literal["research", "general"]
+
+
+class SubagentStatus(StrEnum):
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SubagentRun:
+    """One sub-agent of an audit node: what it ran on, how it ended, and what its conversation
+    used, the calls of the summarizer that shortened it included."""
+
+    number: int
+    role: SubagentRole
+    model: str
+    billing: Billing
+    status: SubagentStatus
+    started_at: datetime
+    finished_at: datetime | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    cost_usd: float | None = 0.0
+    model_calls: int = 0
+    tool_calls: int = 0
+    error: str | None = None
+    agent_id: str | None = None

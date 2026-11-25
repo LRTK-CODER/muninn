@@ -10,11 +10,20 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from muninn.adapters.agent_engine import LangChainAgentEngine
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.docker_runner import DockerToolRunner
+from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.audit_output import (
+    audit_without_findings,
+    export_output_folder,
+    print_coverage_critics,
+    print_incomplete,
+    print_reports,
+)
 from muninn.cli.common import (
     BudgetOption,
     RepeatOption,
@@ -27,6 +36,7 @@ from muninn.cli.common import (
     visible,
 )
 from muninn.cli.flow_changes import echo_flow_changes
+from muninn.cli.history_table import print_history
 from muninn.cli.progress import RunProgress
 from muninn.core.errors import (
     FlowLoadError,
@@ -37,7 +47,7 @@ from muninn.core.errors import (
     ToolUnavailableError,
 )
 from muninn.core.flow import load_flow, resolve_flow
-from muninn.core.models import NodeRun, Run, RunStatus
+from muninn.core.models import NodeRun, Run, RunStatus, SubagentRun
 from muninn.core.pricing import Price
 from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
@@ -53,6 +63,7 @@ FAIL_ON_EXIT_CODE = 3
 
 class ExportFormat(StrEnum):
     SARIF = "sarif"
+    AUDIT = "audit"
 
 
 class FailOn(StrEnum):
@@ -96,6 +107,7 @@ def resume(
         try:
             run = engine.resume(run_id)
         except (
+            FlowLoadError,
             RunNotFoundError,
             RunNotResumableError,
             ModelUnavailableError,
@@ -177,7 +189,9 @@ def show(run_id: Annotated[str, typer.Argument(metavar="RUN")]) -> None:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
+    print_incomplete(store, run)
     _print_run(store, run)
+    print_reports(store, run)
 
 
 @run_app.command("export")
@@ -185,7 +199,14 @@ def export(
     run_id: Annotated[str, typer.Argument(metavar="RUN")],
     export_format: Annotated[ExportFormat, typer.Option("--format", help="File format to write.")],
     output: Annotated[
-        Path | None, typer.Option(help="File to write. Defaults to standard output.")
+        Path | None,
+        typer.Option(
+            "--output",
+            "--out",
+            help="File to write for sarif, which defaults to standard output. "
+            "For audit, the folder to copy the audit node's output folder to: it must not exist "
+            "or be empty.",
+        ),
     ] = None,
     fail_on: Annotated[
         FailOn | None,
@@ -195,14 +216,29 @@ def export(
         ),
     ] = None,
 ) -> None:
+    if export_format is ExportFormat.AUDIT:
+        if fail_on is not None:
+            raise typer.BadParameter(
+                "an audit has no findings list to fail on", param_hint="--fail-on"
+            )
+        if output is None:
+            raise typer.BadParameter("--format audit needs a folder", param_hint="--out")
     store = LocalRunStore(muninn_home())
     try:
         run = store.get_run(run_id)
     except RunNotFoundError as error:
         fail(str(error))
+    if export_format is ExportFormat.AUDIT and output is not None:
+        export_output_folder(store, run, output)
+        return
     nodes = store.list_node_runs(run.id)
     found = _last_result(store, run.id, nodes, Findings)
     if found is None:
+        if audit_without_findings(store, run):
+            fail(
+                f"run {run.id} has an audit node and no findings list, so there is nothing to "
+                "write as SARIF; use --format audit --out <folder> to export the audit output"
+            )
         fail(f"run {run.id} has no findings result to export")
     reports = _last_result(store, run.id, nodes, FindingReports)
     text = json.dumps(sarif_log(found, reports, version("muninn")), indent=2)
@@ -227,6 +263,14 @@ def export(
 def show_node(
     run_id: Annotated[str, typer.Argument(metavar="RUN")],
     node_id: Annotated[str, typer.Argument(metavar="NODE")],
+    subagent: Annotated[
+        int | None,
+        typer.Option(
+            "--subagent",
+            metavar="N",
+            help="Print sub-agent N of an audit node and its conversation instead.",
+        ),
+    ] = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
     try:
@@ -237,9 +281,12 @@ def show_node(
     if node_id not in nodes:
         fail(f"run {run_id} has no node {node_id!r}; nodes: {', '.join(nodes)}")
     node = nodes[node_id]
+    if subagent is not None:
+        _show_subagent(store, run_id, node_id, subagent)
+        return
     typer.echo(f"Node {node.node_id} of run {run_id}: {node.status} ({_describe(node)})")
     if node.error:
-        typer.echo(f"Error: {node.error}")
+        typer.echo(visible(f"Error: {node.error}"))
     result = store.read_node_result(run_id, node_id)
     typer.echo("\nResult:")
     typer.echo("(none)" if result is None else json.dumps(result, indent=2))
@@ -247,7 +294,7 @@ def show_node(
     if issues:
         typer.echo("\nIssues left after review:")
         for issue in issues:
-            typer.echo(f"- {issue['where']}: {issue['message']}")
+            typer.echo(visible(f"- {issue['where']}: {issue['message']}"))
     if node.kind == "tool":
         execution = store.read_node_exec(run_id, node_id)
         typer.echo("\nExecution:")
@@ -258,6 +305,53 @@ def show_node(
     typer.echo("\nConversation:")
     for message in store.read_messages(run_id, node_id):
         typer.echo(_format_message(message))
+    if node.kind == "audit":
+        _print_subagents(store, run_id, node_id)
+
+
+def _show_subagent(store: LocalRunStore, run_id: str, node_id: str, number: int) -> None:
+    records = {record.number: record for record in store.list_subagents(run_id, node_id)}
+    if number not in records:
+        known = ", ".join(str(n) for n in records) or "none"
+        fail(f"node {node_id} of run {run_id} has no sub-agent {number}; sub-agents: {known}")
+    record = records[number]
+    typer.echo(
+        f"Sub-agent {number} of node {node_id} of run {run_id}: {record.status} "
+        f"({record.role}, {record.model}, {record.billing}, {_span(record)}, tokens "
+        f"{record.input_tokens}/{record.output_tokens}, {cost_text(record.cost_usd, [])}, "
+        f"{record.model_calls} model calls, {record.tool_calls} tool calls)"
+    )
+    if record.agent_id is not None:
+        typer.echo(visible(f"Agent ID: {record.agent_id}"))
+    if record.error:
+        typer.echo(visible(f"Error: {record.error}"))
+    typer.echo("\nConversation:")
+    for message in store.read_subagent_messages(run_id, node_id, number):
+        typer.echo(_format_message(message))
+
+
+def _print_subagents(store: LocalRunStore, run_id: str, node_id: str) -> None:
+    records = store.list_subagents(run_id, node_id)
+    if not records:
+        return
+    typer.echo("")
+    print_history(
+        Console(),
+        f"Sub-agents of {node_id}",
+        ("Sub-agent", "Role", "Status", "Time", "Tokens in/out", "Cost"),
+        [
+            (
+                str(record.number),
+                record.role,
+                record.status,
+                _span(record),
+                f"{record.input_tokens}/{record.output_tokens}",
+                cost_text(record.cost_usd, []),
+            )
+            for record in records
+        ],
+        keys=("Sub-agent", "Status"),
+    )
 
 
 @node_app.command("chat")
@@ -309,6 +403,8 @@ def open_engine(
             tool_runner=DockerToolRunner(on_pull=_announce_pull),
             prices=prices,
             budget=budget,
+            agent_engine=LangChainAgentEngine(),
+            skill_scripts=NodeSkillScripts,
         )
 
 
@@ -339,7 +435,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(f"Run {run.id}: {run_status_text(store, run)}")
     typer.echo(f"Project {run.project}, flow {run.flow_name}, started {local_time(run.started_at)}")
     if run.stop_reason:
-        typer.echo(f"Stopped because: {run.stop_reason}")
+        typer.echo(visible(f"Stopped because: {run.stop_reason}"))
     table = Table("Node", "Status", "Time", "Tokens in/out", "Cost", "Tool calls", "Issues")
     for node in nodes:
         table.add_row(
@@ -355,8 +451,12 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     typer.echo(
         f"Total tokens in/out: {sum(n.input_tokens for n in nodes)}/"
         f"{sum(n.output_tokens for n in nodes)}. "
-        f"Cost: {run_cost_text(nodes)}."
+        f"Cost: {run_cost_text(store, run.id)}."
     )
+    for node in nodes:
+        if node.kind == "audit":
+            _print_subagents(store, run.id, node.node_id)
+    print_coverage_critics(store, run)
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
         _print_findings(found)
@@ -390,7 +490,7 @@ def _print_numbered(heading: str, entries: list[tuple[int, Finding]]) -> None:
 
 
 def _name(node: NodeRun) -> str:
-    return f"{node.node_id} (tool)" if node.kind == "tool" else node.node_id
+    return node.node_id if node.kind == "agent" else f"{node.node_id} ({node.kind})"
 
 
 def _describe(node: NodeRun) -> str:
@@ -409,8 +509,14 @@ def _duration(node: NodeRun) -> str:
     return f"{(node.ended_at - node.started_at).total_seconds():.1f}s"
 
 
+def _span(record: SubagentRun) -> str:
+    if record.finished_at is None:
+        return "-"
+    return f"{(record.finished_at - record.started_at).total_seconds():.1f}s"
+
+
 def _format_message(message: dict[str, Any]) -> str:
     lines = [visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
-        lines.append(f"  call {call['name']}({json.dumps(call['args'])})")
+        lines.append(f"  call {visible(call['name'])}({json.dumps(call['args'])})")
     return "\n".join(lines)

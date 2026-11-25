@@ -1,7 +1,10 @@
 import functools
 import re
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from langchain_core.tools import BaseTool, StructuredTool
 
@@ -9,25 +12,46 @@ MAX_LIST_ENTRIES = 500
 MAX_READ_LINES = 2000
 MAX_READ_CHARS = 100_000
 MAX_GREP_MATCHES = 200
+EXCERPT_CHUNK_CHARACTERS = 65_536
 
 
 class SandboxError(Exception):
     pass
 
 
-class SourceSandbox:
-    """Read-only file access confined to one directory tree."""
+class ExcerptTooLongError(SandboxError):
+    pass
 
-    def __init__(self, root: Path) -> None:
+
+@dataclass(frozen=True, slots=True)
+class Excerpt:
+    """The wanted lines of a file, unchanged.
+
+    `line_count` is the number of lines in the file.
+    """
+
+    text: str
+    line_count: int
+
+
+class SourceSandbox:
+    """Read-only file access confined to one directory tree.
+
+    `mount` is the path the tree is shown at: replies name a file as `mount/<path in the tree>`.
+    With no mount they name it by its path in the tree.
+    """
+
+    def __init__(self, root: Path, mount: str = "") -> None:
         self._root = root.resolve()
+        self._mount = mount
 
     def list_files(self, path: str = ".") -> str:
         directory = self._resolve(path)
         if not directory.is_dir():
-            raise SandboxError(f"{path!r} is not a directory")
+            raise SandboxError(f"{self._shown(path)!r} is not a directory")
         entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
         lines = [
-            entry.name + "/" if entry.is_dir() else entry.name
+            entry.name + "/" if self._is_folder(entry) else entry.name
             for entry in entries[:MAX_LIST_ENTRIES]
         ]
         if len(entries) > MAX_LIST_ENTRIES:
@@ -37,23 +61,34 @@ class SourceSandbox:
     def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
         file = self._resolve(path)
         if not file.is_file():
-            raise SandboxError(f"{path!r} is not a file")
+            raise SandboxError(f"{self._shown(path)!r} is not a file")
         if start_line < 1 or (end_line is not None and end_line < start_line):
             raise SandboxError("line range must satisfy 1 <= start_line <= end_line")
-        lines = _read_lines(file)
-        if lines is None:
-            raise SandboxError(f"{path!r} is not a UTF-8 text file")
-        last = min(end_line or len(lines), start_line + MAX_READ_LINES - 1, len(lines))
+        wanted_last = start_line + MAX_READ_LINES - 1
+        if end_line is not None:
+            wanted_last = min(end_line, wanted_last)
         out: list[str] = []
         size = 0
-        for number in range(start_line, last + 1):
-            line = f"{number}: {lines[number - 1]}"
-            size += len(line) + 1
-            if size > MAX_READ_CHARS:
-                out.append(f"... output cut at line {number - 1}; read the next range")
-                break
-            out.append(line)
-        header = f"{path} ({len(lines)} lines)"
+        cut = False
+        total = 0
+        try:
+            for batch in _line_batches(file):
+                first = total + 1
+                total += len(batch)
+                if cut or total < start_line or first > wanted_last:
+                    continue
+                low = max(start_line, first)
+                high = min(wanted_last, total)
+                for number, text in enumerate(batch[low - first : high - first + 1], start=low):
+                    size += len(str(number)) + len(text) + 3
+                    if size > MAX_READ_CHARS:
+                        out.append(f"... output cut at line {number - 1}; read the next range")
+                        cut = True
+                        break
+                    out.append(f"{number}: {text}")
+        except UnicodeDecodeError:
+            raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file") from None
+        header = f"{self._shown(path)} ({total} lines)"
         return "\n".join([header, *out]) if out else f"{header}\n(no lines in range)"
 
     def grep(self, pattern: str, path: str = ".") -> str:
@@ -65,32 +100,77 @@ class SourceSandbox:
         files = [start] if start.is_file() else sorted(self._walk(start))
         matches: list[str] = []
         for file in files:
-            lines = _read_lines(file)
-            if lines is None:
+            room = MAX_GREP_MATCHES - len(matches)
+            found: list[str] = []
+            seen = 0
+            try:
+                for batch in _line_batches(file):
+                    if len(found) < room:
+                        for number, line in enumerate(batch, start=seen + 1):
+                            if len(found) < room and expression.search(line):
+                                found.append(f"{number}:{line}")
+                    seen += len(batch)
+            except UnicodeDecodeError:
                 continue
-            for number, line in enumerate(lines, start=1):
-                if expression.search(line):
-                    matches.append(f"{file.relative_to(self._root).as_posix()}:{number}:{line}")
-                    if len(matches) >= MAX_GREP_MATCHES:
-                        matches.append(f"... stopped after {MAX_GREP_MATCHES} matches")
-                        return "\n".join(matches)
+            shown = self._shown(file.relative_to(self._root).as_posix())
+            matches.extend(f"{shown}:{match}" for match in found)
+            if len(matches) >= MAX_GREP_MATCHES:
+                matches.append(f"... stopped after {MAX_GREP_MATCHES} matches")
+                return "\n".join(matches)
         return "\n".join(matches) or "(no matches)"
+
+    def excerpt(self, path: str, start: int, end: int | None, room: int) -> Excerpt:
+        """Lines `start` to `end` (to the last line when `end` is None) of a UTF-8 file.
+
+        Lines break where `str.splitlines` breaks them, as in `read_file`. The file is read in
+        chunks to its end, so a file with bytes that are not UTF-8 anywhere is refused for every
+        range, and the text of lines outside the range is not kept. Raises ExcerptTooLongError as
+        soon as the wanted text is longer than `room` characters. A range that is not within the
+        file gives no text and the file's line count.
+        """
+        file = self._resolve(path)
+        if not file.is_file():
+            raise SandboxError(f"{self._shown(path)!r} is not a file")
+        try:
+            with file.open(encoding="utf-8", newline="") as handle:
+                return _excerpt(handle, start, end, room)
+        except UnicodeDecodeError:
+            raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file") from None
 
     def line_count(self, path: str) -> int | None:
         try:
             file = self._resolve(path)
         except (SandboxError, OSError, ValueError):
             return None
-        lines = _read_lines(file) if file.is_file() else None
-        return None if lines is None else len(lines)
+        if not file.is_file():
+            return None
+        try:
+            return sum(map(len, _line_batches(file)))
+        except UnicodeDecodeError:
+            return None
 
     def _resolve(self, path: str) -> Path:
         candidate = (self._root / path).resolve()
         if not candidate.is_relative_to(self._root):
-            raise SandboxError(f"{path!r} is outside the project source")
+            raise SandboxError(
+                f"{self._shown(path)!r} is outside {self._mount or 'the project source'}"
+            )
         if not candidate.exists():
-            raise SandboxError(f"{path!r} does not exist")
+            raise SandboxError(f"{self._shown(path)!r} does not exist")
         return candidate
+
+    def is_directory(self, path: str) -> bool:
+        return self._resolve(path).is_dir()
+
+    def _shown(self, path: str) -> str:
+        if not self._mount:
+            return path
+        inside = path.strip("/")
+        return self._mount if inside in ("", ".") else f"{self._mount}/{inside}"
+
+    def _is_folder(self, entry: Path) -> bool:
+        resolved = entry.resolve()
+        return resolved.is_relative_to(self._root) and resolved.is_dir()
 
     def _walk(self, directory: Path) -> list[Path]:
         found: list[Path] = []
@@ -101,11 +181,51 @@ class SourceSandbox:
         return found
 
 
-def _read_lines(file: Path) -> list[str] | None:
-    try:
-        return file.read_text(encoding="utf-8").splitlines()
-    except UnicodeDecodeError:
-        return None
+def _excerpt(handle: TextIO, start: int, end: int | None, room: int) -> Excerpt:
+    wanted = start >= 1 and (end is None or end >= start)
+    first = start if wanted else 1
+    last = (sys.maxsize if end is None else end) if wanted else 0
+    kept: list[str] = []
+    size = 0
+    number = 1
+    unfinished = ""
+    while True:
+        chunk = handle.read(EXCERPT_CHUNK_CHARACTERS)
+        finished = (unfinished + chunk).splitlines(keepends=True)
+        unfinished = finished.pop() if finished and chunk else ""
+        low = max(first, number)
+        high = min(last, number + len(finished) - 1)
+        if low <= high:
+            taken = finished[low - number : high - number + 1]
+            kept.extend(taken)
+            size += sum(map(len, taken))
+        number += len(finished)
+        if not chunk:
+            return Excerpt("".join(kept), number - 1)
+        if first <= number <= last:
+            held = size + len(unfinished)
+        else:
+            unfinished = unfinished[-1:]
+            held = size
+        if held > room:
+            raise ExcerptTooLongError
+
+
+def _line_batches(file: Path) -> Iterator[list[str]]:
+    """The lines of a UTF-8 file as `str.splitlines` breaks them, handed out in batches.
+
+    Raises UnicodeDecodeError, wherever in the file the bad byte is.
+    """
+    with file.open(encoding="utf-8") as handle:
+        while batch := handle.readlines(EXCERPT_CHUNK_CHARACTERS):
+            # readlines stops once the total reaches the hint: only the last line can exceed it
+            if len(batch[-1]) > EXCERPT_CHUNK_CHARACTERS:
+                oversized = batch.pop().splitlines()
+                if batch:
+                    yield "".join(batch).splitlines()
+                yield oversized
+            else:
+                yield "".join(batch).splitlines()
 
 
 def _reporting_errors(function: Callable[..., str]) -> Callable[..., str]:

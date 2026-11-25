@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Literal, Self, get_args
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_core import to_jsonable_python
 
+from muninn.core.audit import ScriptRun
 from muninn.core.models import JsonObject
 
 _PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
@@ -719,6 +720,44 @@ class ToolOutput(NodeResult):
     output: Any
 
 
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+class CoverageCritic(BaseModel):
+    """What muninn's final coverage critic did: how many times muninn sent its list back to the
+    main agent, and what its last reply named."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    corrections: int = Field(ge=0)
+    missing_units: int = Field(ge=0)
+    reassign_ids: int = Field(ge=0)
+
+    @property
+    def named(self) -> str:
+        missing = plural(self.missing_units, "missing unit")
+        return f"{missing} and {plural(self.reassign_ids, 'unit')} to reassign"
+
+
+class AuditOutput(NodeResult):
+    """A finished audit: how it ended, how many records it holds, and what the validators said."""
+
+    name: ClassVar[str] = "audit-output"
+    version: ClassVar[int] = 1
+
+    run_status: str
+    incomplete_reason: str | None
+    records: dict[str, int]
+    subagents: int = Field(ge=0)
+    ledger: ScriptRun | None
+    findings: ScriptRun | None
+    files: list[str]
+    coverage_critic: CoverageCritic | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
     schema.name: schema
     for schema in (
@@ -729,6 +768,7 @@ RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
         Report,
         FindingReports,
         ToolOutput,
+        AuditOutput,
     )
 }
 

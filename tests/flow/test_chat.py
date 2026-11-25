@@ -15,6 +15,7 @@ from muninn.core.errors import RunInProgressError, RunNotFoundError, RunNotResum
 from muninn.core.flow import Flow, load_flow
 from muninn.core.models import NodeRun, NodeStatus, Project, Run, RunStatus
 from muninn.core.pricing import TokenUsage
+from muninn.core.skills import skill_digest, skill_path
 from muninn.flow.ports import NodeFinished, NodeStarted, RunEvent, StructuredOutput
 from muninn.flow.runner import Engine
 from sample_prices import sample_price, sample_prices
@@ -437,6 +438,21 @@ def test_a_tool_node_is_refused(env: Env) -> None:
     old = env.start(flow_of(LIST_NODE, TOOL_NODE, AUTH_NODE))
 
     assert "tool node" in str(refusal(env, old.id, "noir"))
+
+
+def test_an_audit_node_is_refused(env: Env) -> None:
+    old = env.start(flow_of(LIST_NODE, AUTH_NODE))
+    audit = {
+        "id": "audit",
+        "kind": "audit",
+        "model": "codex:scripted",
+        "skill": {"name": "security-audit", "digest": skill_digest(skill_path("security-audit"))},
+        "task": "Audit it.",
+    }
+    swapped = flow_of(LIST_NODE, AUTH_NODE, audit)
+    env.store.write_flow(old.id, swapped.model_dump_json())
+
+    assert "audit node" in str(refusal(env, old.id, "audit"))
 
 
 def test_a_run_that_is_held_by_a_process_is_refused(env: Env) -> None:

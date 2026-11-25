@@ -1,0 +1,749 @@
+import json
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Self
+
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool, StructuredTool
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from muninn.core.audit import MAX_SHOWN_ID_CHARACTERS, AuditCheck, is_agent_id
+from muninn.core.errors import (
+    BudgetReachedError,
+    ModelCallError,
+    ToolUnavailableError,
+    UsageLimitError,
+)
+from muninn.core.flow import AuditNode
+from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
+from muninn.core.pricing import Price
+from muninn.core.results import AuditOutput, CoverageCritic, plural
+from muninn.flow.audit_check import check_audit_output, file_problem
+from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
+from muninn.flow.folders import (
+    Attachment,
+    Folders,
+    Root,
+    attached_text,
+    read_tools,
+    write_tools,
+)
+from muninn.flow.ports import (
+    AgentConversation,
+    AgentEngine,
+    AgentSpec,
+    CallSource,
+    ChatModel,
+    SkillScripts,
+)
+from muninn.flow.tools import SandboxError
+from muninn.flow.transcript import Transcript
+
+MAIN = "main"
+SPAWN_TOOL = "spawn_subagent"
+MAX_ERROR_CHARACTERS = 500
+MAX_CHECK_ROUNDS = 2
+CRITIC_SECTION = "## Coverage-critic waves"
+CRITIC_SOURCE = "HUNTING.md"
+INCOMPLETE_REASON = "coverage_critic_not_clean"
+MAX_UNREADABLE_CHARACTERS = 200
+
+CRITIC_PROMPT = """\
+You are the final-clean coverage critic of a security audit that muninn runs. The first \
+attachment is the section "Coverage-critic waves" of the audit skill."""
+CRITIC_PROMPT_END = """\
+Read the source under /target to judge the coverage as the section says. You write nothing and \
+run nothing. Reply with exactly the JSON that the section requires, and nothing else."""
+ARCHITECTURE_FILE = "architecture.md"
+CRITIC_FILES = (ARCHITECTURE_FILE, "coverage-ledger.json")
+
+ROLE_WORK: Mapping[SubagentRole, str] = {
+    "research": "you explore the source in focus and check facts",
+    "general": "you investigate broadly",
+}
+
+MAIN_INSTRUCTIONS = """\
+You are the main agent of a security audit that muninn runs. Follow the skill in {skill}, \
+starting with {skill}/SKILL.md.
+
+You see three folders, and no other path exists:
+- /target holds the project source. It is read-only.
+- {skill} holds the skill. It is read-only.
+- /output is your output folder. Only you can write there.
+
+You have no shell. Your tools:
+- list_files, read_file and grep read the three folders.
+- write_file writes a whole file under /output, and edit_file replaces one exact text in a file \
+under /output.
+- spawn_subagent starts a sub-agent with a role, research or general, and a prompt. Attach files \
+or line ranges to it, and muninn appends their text to the prompt unchanged. A line range that \
+ends past the end of a file is cut at the last line, and a folder attaches the list of its \
+entries; the result then starts with a line "muninn: ..." for each. A sub-agent starts with no \
+other context, can only read the three folders, cannot write files or start sub-agents, \
+and returns its result as text. The spawn_subagent calls of one reply run at the same time, at \
+most {limit} at once. spawn_subagent takes an agent_id, the canonical lowercase agent ID the \
+skill uses for the agent. Each agent_id works once, and the coverage ledger may only name an agent \
+that you started with that agent_id.
+
+The skill tells you to run two Node.js validators and to keep a sorted coverage ledger. You have \
+no shell, so muninn runs them for you. validate_coverage_ledger runs \
+`node {skill}/validate-coverage-ledger.cjs /output/coverage-ledger.json` and validate_findings \
+runs `node {skill}/validate-findings.cjs /output/findings.json`; both return the exit code and \
+output. coverage_id returns the coverage ID of a unit's canonical_refs by the skill's rule. \
+sort_coverage_ledger puts the units of /output/coverage-ledger.json in the order the validator \
+requires. No other code runs."""
+
+CRITIC_NOTICE = """
+
+After you stop, muninn runs the skill's final coverage critic itself, and sends you its reply when \
+it names missing work."""
+
+SUBAGENT_INSTRUCTIONS = """\
+You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
+your task.
+
+You see three folders, all read-only, and no other path exists:
+- /target holds the project source.
+- {skill} holds the audit skill.
+- /output holds the main agent's output.
+
+You have no shell, and no code runs. Your tools are list_files, read_file and grep. You cannot \
+write files or start sub-agents. Reply with your result as text: the main agent reads only your \
+last reply."""
+
+
+RUN_FACTS = """\
+Run facts from muninn:
+- The repository name is {repo}.
+- The source ref is {source_ref}.
+- /target is a snapshot of the source, not a Git repository: there is no commit, no dirty state \
+and no remote."""
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentModel:
+    """The model the sub-agents of an audit node run on, and its price."""
+
+    spec: str
+    chat: ChatModel
+    price: Price
+
+
+@dataclass(frozen=True, slots=True)
+class AuditTask:
+    """One start of an audit node: the node, its models, the facts about the run it belongs to,
+    and the host folders of its three roots."""
+
+    node: AuditNode
+    chat: ChatModel
+    subagent_model: SubagentModel
+    repo: str
+    source_ref: str
+    source: Path
+    skill: Path
+    output: Path
+
+    @property
+    def skill_root(self) -> str:
+        return f"/skills/{self.node.skill.name}"
+
+    @property
+    def first_message(self) -> str:
+        facts = RUN_FACTS.format(repo=self.repo, source_ref=self.source_ref)
+        return f"{self.node.task.rstrip()}\n\n{facts}"
+
+    def folders(self, *, output_writable: bool) -> Folders:
+        return Folders(
+            [
+                Root("/target", self.source, writable=False),
+                Root(self.skill_root, self.skill, writable=False),
+                Root(OUTPUT, self.output, writable=output_writable),
+            ]
+        )
+
+
+class AuditOutputRefusedError(Exception):
+    """The output folder of a finished audit did not pass muninn's check."""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = list(problems)
+        super().__init__(f"the audit output did not pass muninn's check:\n{_listed(problems)}")
+
+
+def _listed(problems: Sequence[str]) -> str:
+    return "\n".join(f"- {problem}" for problem in problems)
+
+
+def _correction(problems: Sequence[str], round_number: int) -> str:
+    return (
+        "muninn checked the output folder after you stopped, and it did not pass:\n"
+        f"{_listed(problems)}\n\n"
+        f"Fix every problem in {OUTPUT}, then finish again. muninn checks again after you stop. "
+        f"This is correction {round_number} of {MAX_CHECK_ROUNDS}; a result that still has "
+        "problems after the last one fails the audit."
+    )
+
+
+class SubagentFailedError(Exception):
+    pass
+
+
+class SpawnArguments(BaseModel):
+    role: SubagentRole = Field(
+        description="research for focused source exploration and fact checks, general for broad "
+        "investigation."
+    )
+    prompt: str = Field(description="Everything the sub-agent needs to know to do its task.")
+    attachments: list[Attachment] = Field(
+        default_factory=list,
+        description="Files, or line ranges of files, under the three folders. muninn appends "
+        "their text to the prompt unchanged. A line range that ends past the end of a file is cut "
+        "at the last line. A folder attaches the list of its entries. muninn tells you each time "
+        "in the reply.",
+    )
+    agent_id: str | None = Field(
+        default=None,
+        description="The canonical lowercase agent ID the skill gives this agent, such as "
+        "hunter-1: 1 to 64 characters of a-z, 0-9, _ and -, starting with a letter or digit. "
+        "Each agent_id can be used once in a run. The coverage ledger may only name an agent "
+        "that was started with that agent_id.",
+    )
+
+
+def run_audit(
+    task: AuditTask,
+    engine: AgentEngine,
+    scripts: SkillScripts,
+    transcript: Transcript,
+    save_subagent: Callable[[SubagentRun], None],
+) -> AuditOutput:
+    """Run the main agent until it stops, then check the output folder it wrote.
+
+    A check with problems goes back to the main conversation as a message, at most
+    MAX_CHECK_ROUNDS times. The node fails when the last check still has problems, and at once,
+    with no message, when a validator could not run.
+
+    An audit that passes the check as complete then meets muninn's final coverage critic, if the
+    node asks for rounds: see `_CoverageGate`.
+
+    `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
+    a transcript of its own, and `save_subagent` writes its record when it starts and ends.
+    """
+    meter = _Meter(transcript)
+    subagents = _Subagents(task, engine, meter, save_subagent)
+    folders = task.folders(output_writable=True)
+    instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
+    if task.node.critic_rounds:
+        instructions += CRITIC_NOTICE
+    script_tools = AuditScriptTools(folders, task.output, scripts).tools()
+    tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
+    conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
+    conversation.send(task.first_message)
+    architecture = task.node.critic_rounds > 0
+    check = _settled(
+        conversation, task.output, scripts, subagents.agent_ids, architecture=architecture
+    )
+    coverage = None
+    if task.node.critic_rounds and check.run_status == "complete" and not check.problems:
+        gate = _CoverageGate(task, subagents, conversation, scripts)
+        check, coverage = gate.run(check)
+    if check.problems or check.run_status is None:
+        raise AuditOutputRefusedError(check.problems)
+    return AuditOutput(
+        run_status=check.run_status,
+        incomplete_reason=check.incomplete_reason,
+        records=check.records,
+        subagents=subagents.started,
+        ledger=check.ledger,
+        findings=check.findings,
+        files=_files(task.output),
+        coverage_critic=coverage,
+    )
+
+
+def _settled(
+    conversation: AgentConversation,
+    output: Path,
+    scripts: SkillScripts,
+    started: Callable[[], frozenset[str]],
+    *,
+    architecture: bool,
+) -> AuditCheck:
+    check = _checked(output, scripts, started, architecture=architecture)
+    for round_number in range(1, MAX_CHECK_ROUNDS + 1):
+        if not check.problems:
+            break
+        conversation.send(_correction(check.problems, round_number))
+        check = _checked(output, scripts, started, architecture=architecture)
+    return check
+
+
+def _checked(
+    output: Path,
+    scripts: SkillScripts,
+    started: Callable[[], frozenset[str]],
+    *,
+    architecture: bool,
+) -> AuditCheck:
+    """The output check. The ledger may only name agents that `started` holds when the check runs.
+    With `architecture`, a complete audit must also have the regular file architecture.md, which
+    muninn's final coverage critic reads."""
+    check = check_audit_output(output, scripts, started())
+    for run in (check.ledger, check.findings):
+        if run is not None and run.did_not_run:
+            raise ToolUnavailableError(run.output.strip())
+    problem = file_problem(output / ARCHITECTURE_FILE) if architecture else None
+    if problem is not None and check.run_status == "complete":
+        return check.model_copy(update={"problems": [*check.problems, problem]})
+    return check
+
+
+class _Meter:
+    """The node's ModelCalls. It records each conversation in its own transcript, in order. A tool
+    reply is recorded when its tool call ends. Before every call it records the messages the call
+    sends that are not recorded yet, each once, then refuses the call if a sub-agent has failed or
+    the allowance is spent. Every reply is recorded and counted when its
+    call finishes, whatever its id. A summarizer's reply is counted in the conversation it
+    shortens.
+
+    Sub-agents call it from their own threads, so one lock guards all of it, the progress events
+    the transcripts emit included. Once a sub-agent has failed, it refuses every later call of the
+    node.
+    """
+
+    def __init__(self, transcript: Transcript) -> None:
+        self._conversations = {MAIN: transcript}
+        self._lock = threading.Lock()
+        self._recorded: set[tuple[str, str]] = set()
+        self._failure: BaseException | None = None
+
+    def open_subagent(self, name: str, number: int, model: SubagentModel) -> Transcript:
+        with self._lock:
+            transcript = self._conversations[MAIN].subagent(number, model.price, model.chat.usage)
+            self._conversations[name] = transcript
+            return transcript
+
+    def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
+        with self._lock:
+            transcript = self._conversations[conversation]
+            if source is CallSource.AGENT:
+                for message in sent:
+                    if not isinstance(message, AIMessage):
+                        self._record(conversation, message)
+            if self._failure is not None:
+                raise _again(self._failure)
+            transcript.allowance.check()
+
+    def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
+        with self._lock:
+            transcript = self._conversations[conversation]
+            if source is CallSource.AGENT:
+                transcript.add(_role(received, conversation), received)
+            else:
+                transcript.count(received)
+
+    def replied(self, conversation: str, reply: ToolMessage) -> None:
+        with self._lock:
+            self._record(conversation, reply)
+
+    def fail(self, error: BaseException) -> None:
+        with self._lock:
+            if self._failure is None:
+                self._failure = error
+
+    def _record(self, conversation: str, message: BaseMessage) -> None:
+        key = (conversation, message.id or f"{message.type}\0{message.text}")
+        if key not in self._recorded:
+            self._recorded.add(key)
+            self._conversations[conversation].add(_role(message, conversation), message)
+
+
+def _role(message: BaseMessage, conversation: str) -> str:
+    match message:
+        case SystemMessage():
+            return "system"
+        case AIMessage():
+            return "assistant"
+        case ToolMessage():
+            return "tool"
+        case _ if message.additional_kwargs.get("lc_source") == CallSource.SUMMARIZATION:
+            return "summary"
+        case _:
+            return "muninn" if conversation == MAIN else MAIN
+
+
+def _again(failure: BaseException) -> Exception:
+    if isinstance(failure, UsageLimitError):
+        return UsageLimitError(str(failure), failure.resets_at)
+    if isinstance(failure, BudgetReachedError):
+        return BudgetReachedError(str(failure))
+    return SubagentFailedError(f"stopped because a sub-agent failed: {failure}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Spawned:
+    text: str
+    failed: bool
+
+
+class _Subagents:
+    """Starts sub-agents for the main agent, no more than the node's limit at once."""
+
+    def __init__(
+        self,
+        task: AuditTask,
+        engine: AgentEngine,
+        meter: _Meter,
+        save: Callable[[SubagentRun], None],
+    ) -> None:
+        self._task = task
+        self._engine = engine
+        self._meter = meter
+        self._save = save
+        self._folders = task.folders(output_writable=False)
+        self._gate = threading.BoundedSemaphore(task.node.max_subagents)
+        self._lock = threading.Lock()
+        self._numbers: dict[str, int] = {}
+        self.started = 0
+
+    def agent_ids(self) -> frozenset[str]:
+        """The agent IDs of the sub-agents started so far, those that failed included."""
+        with self._lock:
+            return frozenset(self._numbers)
+
+    def spawn(
+        self,
+        role: SubagentRole,
+        prompt: str,
+        attachments: Sequence[Attachment] = (),
+        agent_id: str | None = None,
+    ) -> str:
+        return self.run(role, prompt, attachments, agent_id).text
+
+    def run(
+        self,
+        role: SubagentRole,
+        prompt: str,
+        attachments: Sequence[Attachment] = (),
+        agent_id: str | None = None,
+    ) -> _Spawned:
+        """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
+        says that this text reports a sub-agent that did not start or did not finish.
+
+        A sub-agent started with an `agent_id` holds that ID for the rest of the run."""
+        if agent_id is not None and not is_agent_id(agent_id):
+            return _Spawned(
+                f"error: no sub-agent started: agent_id {_shown(agent_id)} is not a canonical "
+                f"lowercase agent ID; use 1 to 64 characters of a-z, 0-9, _ and -, starting with "
+                "a letter or digit, and not con, prn, aux, nul, com1 to com9 or lpt1 to lpt9",
+                failed=True,
+            )
+        try:
+            attached = attached_text(self._folders, attachments)
+        except (SandboxError, ValueError) as error:
+            return _Spawned(f"error: no sub-agent started: {error}", failed=True)
+        except OSError as error:
+            return _Spawned(
+                f"error: no sub-agent started: an attachment cannot be read: {error.strerror}",
+                failed=True,
+            )
+        message = prompt + attached.text
+        with self._lock:
+            if agent_id is not None and agent_id in self._numbers:
+                return _Spawned(
+                    f"error: no sub-agent started: agent_id {agent_id} was already used by "
+                    f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
+                    failed=True,
+                )
+            self.started += 1
+            number = self.started
+            if agent_id is not None:
+                self._numbers[agent_id] = number
+        name = f"sub-{number}"
+        model = self._task.subagent_model
+        instructions = SUBAGENT_INSTRUCTIONS.format(
+            role=role, work=ROLE_WORK[role], skill=self._task.skill_root
+        )
+        spec = AgentSpec(name, model.chat, instructions, read_tools(self._folders))
+        with self._gate:
+            transcript = self._meter.open_subagent(name, number, model)
+            record = SubagentRun(
+                number=number,
+                role=role,
+                model=model.spec,
+                billing=model.chat.billing,
+                status=SubagentStatus.RUNNING,
+                started_at=datetime.now(UTC),
+                agent_id=agent_id,
+            )
+            self._save(record)
+
+            def end(status: SubagentStatus, error: str | None = None) -> None:
+                self._save(_ended(record, transcript, status, error))
+
+            try:
+                reply = self._engine.open(spec, self._meter).send(message)
+            except ModelCallError as error:
+                end(SubagentStatus.FAILED, str(error))
+                first_line = (str(error).splitlines() or [""])[0]
+                return _Spawned(
+                    f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}", failed=True
+                )
+            except BaseException as error:
+                end(SubagentStatus.FAILED, str(error) or type(error).__name__)
+                self._meter.fail(error)
+                raise
+            end(SubagentStatus.DONE)
+            if not attached.notes:
+                return _Spawned(reply, failed=False)
+            notes = "".join(f"muninn: {note}\n" for note in attached.notes)
+            return _Spawned(f"{notes}\n{reply}", failed=False)
+
+    def tool(self) -> BaseTool:
+        return StructuredTool.from_function(
+            func=self.spawn,
+            name=SPAWN_TOOL,
+            description="Start a sub-agent and wait for its reply. It starts with no other "
+            "context than its prompt and attachments, and can only read the three folders.",
+            args_schema=SpawnArguments,
+        )
+
+
+def _shown(text: str) -> str:
+    return repr(text[:MAX_SHOWN_ID_CHARACTERS])
+
+
+def _ended(
+    record: SubagentRun, transcript: Transcript, status: SubagentStatus, error: str | None
+) -> SubagentRun:
+    return replace(
+        record,
+        status=status,
+        finished_at=datetime.now(UTC),
+        input_tokens=transcript.input_tokens,
+        output_tokens=transcript.output_tokens,
+        cached_input_tokens=transcript.cached_input_tokens,
+        cost_usd=transcript.cost_usd,
+        model_calls=transcript.model_calls,
+        tool_calls=transcript.tool_calls,
+        error=error,
+    )
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(
+        path.relative_to(folder).as_posix()
+        for path in folder.rglob("*")
+        if path.is_file(follow_symlinks=False)
+    )
+
+
+class _CriticAnswer(BaseModel):
+    """The part of the critic's JSON that muninn reads. Other keys are ignored."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    missing_units: list[dict[str, Any]]
+    reassign_ids: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _a_clean_verdict_names_both_lists(self) -> Self:
+        if self.reassign_ids is None and not self.missing_units:
+            raise ValueError("a verdict with no missing units must also give reassign_ids")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class _CriticReply:
+    answer: _CriticAnswer
+    text: str
+
+    @property
+    def counts(self) -> tuple[int, int]:
+        return len(self.answer.missing_units), len(self.answer.reassign_ids or [])
+
+    @property
+    def clean(self) -> bool:
+        return self.counts == (0, 0)
+
+
+def _critic_reply(reply: str) -> _CriticReply | None:
+    """The first JSON object in the reply that has a list of missing units, as the critic wrote it.
+    A weak model may put a sentence before it or a code fence around it."""
+    decoder = json.JSONDecoder()
+    start = reply.find("{")
+    while start != -1:
+        try:
+            found, end = decoder.raw_decode(reply, start)
+        except (ValueError, RecursionError):
+            start = reply.find("{", start + 1)
+            continue
+        try:
+            return _CriticReply(_CriticAnswer.model_validate(found), reply[start:end])
+        except ValidationError:
+            start = reply.find("{", end)
+    return None
+
+
+def _critic_section(source: Path) -> tuple[int, int | None]:
+    """The first line of the critic's section of the skill, and its last line, which is None when
+    the section runs to the end of the file."""
+    lines = source.read_text(encoding="utf-8").split("\n")
+    first = next((n for n, line in enumerate(lines) if line.rstrip("\r") == CRITIC_SECTION), None)
+    if first is None:
+        raise ToolUnavailableError(
+            f"The skill's {CRITIC_SOURCE} has no section {CRITIC_SECTION!r}, so muninn cannot "
+            "run the final coverage critic."
+        )
+    after = next((n for n in range(first + 1, len(lines)) if lines[n].startswith("## ")), None)
+    return first + 1, after
+
+
+def _critic_correction(reply: _CriticReply, round_number: int, rounds: int) -> str:
+    return (
+        "muninn ran the final coverage critic after you stopped, and the critic did not accept "
+        f"the coverage. Its reply:\n\n{reply.text}\n\n"
+        "Do this:\n"
+        f"- Add each unit in missing_units to {OUTPUT}/coverage-ledger.json as a planned unit. "
+        "Derive its id with the coverage_id tool. A unit that is outside the review scope of this "
+        "audit, or outside the source boundary, goes in as out_of_scope with the critic's reason "
+        "instead, and gets no hunter.\n"
+        "- Start a hunter sub-agent for each planned unit, or for closely related units, and "
+        "record each hunter's result in the ledger.\n"
+        "- Validate any candidate as the skill says.\n"
+        "- Handle each id in reassign_ids as the skill says.\n"
+        "- Finish again. muninn runs the critic again after you stop.\n\n"
+        f"This is coverage round {round_number} of {rounds}."
+    )
+
+
+def _critic_last_message(reply: _CriticReply, rounds: int) -> str:
+    return (
+        "muninn ran the final coverage critic after you stopped, and after coverage round "
+        f"{rounds} of {rounds} the critic still did not accept the coverage. Its reply:\n\n"
+        f"{reply.text}\n\n"
+        f"Set run_status in {OUTPUT}/run-metadata.json to incomplete with the "
+        f"incomplete_reason {INCOMPLETE_REASON}, name the units that are still open at the top of "
+        "the report, then finish. muninn checks the output folder again after you stop."
+    )
+
+
+def _coverage(corrections: int, reply: _CriticReply) -> CoverageCritic:
+    missing, reassign = reply.counts
+    return CoverageCritic(corrections=corrections, missing_units=missing, reassign_ids=reassign)
+
+
+class _CoverageGate:
+    """muninn's own run of the skill's final coverage critic on an audit that ended as complete.
+
+    The critic is a research sub-agent started like the main agent's own, so it is recorded,
+    counted against the budget and held to the limit of sub-agents. A reply that names missing
+    units or units to reassign goes back to the main conversation, at most `critic_rounds` times,
+    and every message it sends goes through the output check again. After the last round the agent
+    is told to end the audit as incomplete. A critic that gives no readable reply twice fails the
+    node, and so does an audit that stays complete after the last message.
+    """
+
+    def __init__(
+        self,
+        task: AuditTask,
+        subagents: _Subagents,
+        conversation: AgentConversation,
+        scripts: SkillScripts,
+    ) -> None:
+        self._task = task
+        self._subagents = subagents
+        self._conversation = conversation
+        self._scripts = scripts
+        self._rounds = task.node.critic_rounds
+        self._folders = task.folders(output_writable=False)
+
+    def run(self, check: AuditCheck) -> tuple[AuditCheck, CoverageCritic]:
+        corrections = 0
+        while True:
+            reply = self._ask()
+            if reply.clean:
+                return check, _coverage(corrections, reply)
+            last = corrections == self._rounds
+            if last:
+                self._conversation.send(_critic_last_message(reply, self._rounds))
+            else:
+                corrections += 1
+                self._conversation.send(_critic_correction(reply, corrections, self._rounds))
+            check = _settled(
+                self._conversation,
+                self._task.output,
+                self._scripts,
+                self._subagents.agent_ids,
+                architecture=True,
+            )
+            if check.problems or check.run_status is None:
+                raise AuditOutputRefusedError(check.problems)
+            if check.run_status != "complete":
+                return check, _coverage(corrections, reply)
+            if last:
+                raise AuditOutputRefusedError([self._not_incomplete(_coverage(corrections, reply))])
+
+    def _not_incomplete(self, coverage: CoverageCritic) -> str:
+        return (
+            f"after {plural(self._rounds, 'coverage round')} the final coverage critic still "
+            f"named {coverage.named}, and the run did not end as incomplete with the reason "
+            f"{INCOMPLETE_REASON}."
+        )
+
+    def _ask(self) -> _CriticReply:
+        replies: list[str] = []
+        for _ in range(2):
+            prompt, attachments = self._request()
+            spawned = self._subagents.run("research", prompt, attachments)
+            read = None if spawned.failed else _critic_reply(spawned.text)
+            if read is not None:
+                return read
+            replies.append(spawned.text)
+        last = " ".join(replies[-1].split())[:MAX_UNREADABLE_CHARACTERS]
+        raise AuditOutputRefusedError(
+            [f"the final coverage critic gave no readable reply twice; the last one began: {last}"]
+        )
+
+    def _request(self) -> tuple[str, list[Attachment]]:
+        """The critic's prompt and attachments. The skill section is always attached. Each output
+        file is attached when the call still fits in the attachment limit, and otherwise the
+        prompt tells the critic to read it."""
+        first, last = _critic_section(self._task.skill / CRITIC_SOURCE)
+        attachments = [
+            Attachment(
+                path=f"{self._task.skill_root}/{CRITIC_SOURCE}", start_line=first, end_line=last
+            )
+        ]
+        attached: list[str] = []
+        left: list[str] = []
+        for name in CRITIC_FILES:
+            candidate = Attachment(path=f"{OUTPUT}/{name}")
+            if self._fits([*attachments, candidate]):
+                attachments.append(candidate)
+                attached.append(name)
+            else:
+                left.append(candidate.path)
+        return _critic_prompt(attached, left), attachments
+
+    def _fits(self, attachments: Sequence[Attachment]) -> bool:
+        try:
+            attached_text(self._folders, attachments)
+        except (SandboxError, ValueError, OSError):
+            return False
+        return True
+
+
+def _critic_prompt(attached: Sequence[str], left: Sequence[str]) -> str:
+    parts = [CRITIC_PROMPT]
+    if attached:
+        which = "attachment is" if len(attached) == 1 else "attachments are"
+        parts.append(f"The next {which} the audit's {' and '.join(attached)}.")
+    parts += [
+        f"{path} is too large to attach, so read it yourself with read_file." for path in left
+    ]
+    parts.append(CRITIC_PROMPT_END)
+    return " ".join(parts)

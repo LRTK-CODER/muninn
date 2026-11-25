@@ -197,7 +197,9 @@ def test_a_file_path_wins_over_a_bundled_name(
 
 
 def test_an_unknown_flow_reference_lists_the_bundled_names(tmp_path: Path) -> None:
-    with pytest.raises(FlowLoadError, match="not a flow file or a bundled flow; bundled: auth"):
+    with pytest.raises(
+        FlowLoadError, match="not a flow file or a bundled flow; bundled: audit, auth, authorize"
+    ):
         resolve_flow(str(tmp_path / "none.yaml"))
 
 

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -8,6 +8,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, ValidationError
 
 from muninn.core.errors import ModelUnavailableError, ToolUnavailableError, UsageLimitError
@@ -37,15 +38,26 @@ def text(content: str) -> AIMessage:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Request:
+    """One call that reached the model: what it was sent, the tools bound to it, and its reply."""
+
+    messages: list[BaseMessage]
+    tools: tuple[str, ...] | None
+    reply: AIMessage
+
+
 class ScriptedChatModel(BaseChatModel):
     """A chat model whose replies are computed from the conversation so far.
 
-    Stock LangChain fake models lack bind_tools and with_structured_output.
+    Stock LangChain fake models lack bind_tools and with_structured_output. Each reply is a copy, so
+    a reply object reused by a script gets a fresh message id every time.
     """
 
     respond: Respond
     answer: Answer
     calls: list[str] = Field(default_factory=list)
+    requests: list[Request] = Field(default_factory=list)
     failing: set[str] = Field(default_factory=set)
     limited: set[str] = Field(default_factory=set)
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
@@ -56,10 +68,14 @@ class ScriptedChatModel(BaseChatModel):
 
     def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
         self._enter(messages)
-        return ChatResult(generations=[ChatGeneration(message=self.respond(messages))])
+        reply = self.respond(messages).model_copy()
+        bound: Sequence[BaseTool] | None = kwargs.get("tools")
+        names = None if bound is None else tuple(tool.name for tool in bound)
+        self.requests.append(Request(list(messages), names, reply))
+        return ChatResult(generations=[ChatGeneration(message=reply)])
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
+        return self.bind(tools=list(tools), **kwargs)
 
     def with_structured_output(self, schema: dict[str, Any] | type, **kwargs: Any) -> Any:
         assert kwargs["include_raw"] is True
@@ -109,31 +125,36 @@ class FakeProvider:
         *,
         unavailable: str | None = None,
         providers: frozenset[str] = frozenset({"codex"}),
+        named: Mapping[str, ChatModel] | None = None,
     ) -> None:
         self._model = model
         self._unavailable = unavailable
         self._providers = providers
+        self._named = named or {}
 
     def chat_model(self, spec: ModelSpec) -> ChatModel:
         if self._model is None or spec.provider not in self._providers:
             raise ModelUnavailableError(self._unavailable or f"no provider for {spec}")
-        return self._model
+        return self._named.get(str(spec), self._model)
+
+
+def chat_for(
+    model: ScriptedChatModel,
+    billing: Billing = Billing.SUBSCRIPTION,
+    usage: Callable[[], Usage | None] = not_measured,
+) -> ChatModel:
+    return ChatModel(
+        model=model, billing=billing, usage=usage, structured_output=model.structured_output
+    )
 
 
 def provider_for(
     model: ScriptedChatModel,
     providers: frozenset[str] = frozenset({"codex"}),
     usage: Callable[[], Usage | None] = not_measured,
+    named: Mapping[str, ChatModel] | None = None,
 ) -> FakeProvider:
-    return FakeProvider(
-        ChatModel(
-            model=model,
-            billing=Billing.SUBSCRIPTION,
-            usage=usage,
-            structured_output=model.structured_output,
-        ),
-        providers=providers,
-    )
+    return FakeProvider(chat_for(model, usage=usage), providers=providers, named=named)
 
 
 @dataclass(frozen=True, slots=True)

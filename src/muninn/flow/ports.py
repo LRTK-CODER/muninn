@@ -1,11 +1,14 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.tools import BaseTool
 
+from muninn.core.audit import ScriptRun
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing, NodeStatus
 from muninn.core.tool_definition import ToolDefinition
@@ -44,6 +47,66 @@ class ModelProvider(Protocol):
         ...
 
 
+class CallSource(StrEnum):
+    """What made a model call inside a conversation: the agent, or the summarizer that shortens
+    its history."""
+
+    AGENT = "agent"
+    SUMMARIZATION = "summarization"
+
+
+class ModelCalls(Protocol):
+    """Hears about every model call an engine makes for a conversation, the summarizer's included.
+
+    The methods may be called from any thread.
+    """
+
+    def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
+        """Called before each call with the messages it sends. Raising stops the call and the run.
+
+        A refused summarizer call may be tried again, so this can be called again for it. The
+        message that stands for the older messages a summarizer removed carries `lc_source:
+        summarization` in its `additional_kwargs`.
+        """
+        ...
+
+    def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
+        """Called with the reply of each call that `starting` let through."""
+        ...
+
+    def replied(self, conversation: str, reply: ToolMessage) -> None:
+        """Called with the reply of each tool call when it ends, before the next model call.
+
+        The reply carries the id it keeps in the conversation, so `starting` sees the same message
+        later and knows it is already known.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    """One conversation: its name, such as `main` or `sub-1`, its model, its system prompt and its
+    tools. The engine adds no tool and no prompt text."""
+
+    name: str
+    model: ChatModel
+    instructions: str
+    tools: Sequence[BaseTool]
+
+
+class AgentConversation(Protocol):
+    def send(self, message: str) -> str:
+        """Give the agent a user message, run it until it stops calling tools, and return its last
+        text. A later call continues the same conversation, and the agent sees what came before."""
+        ...
+
+
+class AgentEngine(Protocol):
+    def open(self, spec: AgentSpec, calls: ModelCalls) -> AgentConversation:
+        """Open a new conversation that reports every model call it makes to `calls`."""
+        ...
+
+
 class ToolRunner(Protocol):
     def prepare(self, tool: ToolDefinition) -> None:
         """Check that the tool can run, or raise ToolUnavailableError saying why not.
@@ -55,6 +118,34 @@ class ToolRunner(Protocol):
 
     def run(self, tool: ToolDefinition, source: Path, run_id: str, node_id: str) -> ToolExecution:
         """Run the tool once on the project source and return what it did."""
+        ...
+
+
+class SkillScripts(Protocol):
+    def prepare(self) -> None:
+        """Check that the skill's scripts can run, or raise ToolUnavailableError saying why not.
+
+        This runs before any model is called.
+        """
+        ...
+
+    def validate_coverage_ledger(self, path: Path) -> ScriptRun:
+        """Run the skill's coverage ledger validator on the file."""
+        ...
+
+    def validate_findings(self, path: Path) -> ScriptRun:
+        """Run the skill's findings validator on the file."""
+        ...
+
+    def coverage_id(self, canonical_refs: Mapping[str, str]) -> str:
+        """The coverage ID of the references by the skill's rule, or ValueError with its message."""
+        ...
+
+    def sorted_ledger(self, ledger_json: str) -> str:
+        """The ledger's JSON array with its units in the order the validator requires.
+
+        Raises ValueError when the text is not a JSON array of objects with a string coverage_id.
+        """
         ...
 
 

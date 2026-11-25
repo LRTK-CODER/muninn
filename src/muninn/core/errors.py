@@ -25,6 +25,10 @@ class FlowLoadError(Exception):
     pass
 
 
+class SkillNotFoundError(Exception):
+    pass
+
+
 class ModelUnavailableError(Exception):
     pass
 

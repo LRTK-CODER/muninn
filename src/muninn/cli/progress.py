@@ -9,7 +9,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
-from muninn.cli.common import format_seconds, format_usage
+from muninn.cli.common import format_seconds, format_usage, visible
 from muninn.core.usage import Usage
 from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
 
@@ -84,7 +84,7 @@ class RunProgress:
                     f"{_issues(event.issues)}{self._limits()}"
                 )
                 if event.error:
-                    line += f"  error: {' '.join(event.error.split())}"
+                    line += visible(f"  error: {' '.join(event.error.split())}")
                 self._current = None
                 self._print(line)
 
@@ -97,7 +97,7 @@ class RunProgress:
             f"{_usage(current.tool_calls, current.input_tokens, current.output_tokens)}"
         )
         if current.last_tool:
-            line += f"  last: {current.last_tool}"
+            line += visible(f"  last: {current.last_tool}")
         limits = format_usage(self._usage, self._now())
         return f"{line}\n{limits}" if limits else line
 

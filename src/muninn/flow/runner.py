@@ -1,6 +1,7 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
@@ -17,10 +18,13 @@ from muninn.core.errors import (
     FlowLoadError,
     ModelUnavailableError,
     RunNotResumableError,
+    SkillNotFoundError,
+    ToolUnavailableError,
     UsageLimitError,
 )
 from muninn.core.flow import (
     AgentNode,
+    AuditNode,
     Flow,
     ModelSpec,
     Node,
@@ -37,21 +41,26 @@ from muninn.core.models import (
     Project,
     Run,
     RunStatus,
+    SubagentRun,
     new_run_id,
 )
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price
 from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult, ResultInParts
+from muninn.core.skills import skill_digest, skill_path
 from muninn.core.tool_execution import ToolExecution, tool_output
 from muninn.flow.agent import AgentAnswer, AgentTask, continue_conversation, run_agent
 from muninn.flow.allowance import Allowance
+from muninn.flow.audit import AuditTask, SubagentModel, run_audit
 from muninn.flow.no_tool_runner import NoToolRunner
 from muninn.flow.ports import (
+    AgentEngine,
     ChatModel,
     ModelProvider,
     NodeFinished,
     NodeStarted,
     RunObserver,
+    SkillScripts,
     ToolRunner,
     ignore_events,
 )
@@ -106,7 +115,20 @@ class ToolStep:
     source: Path
 
 
-type Step = AgentStep | ToolStep
+@dataclass(frozen=True, slots=True)
+class AuditStep:
+    position: int
+    node: AuditNode
+    spec: str
+    resolved: Resolved | None
+    subagent_spec: str
+    subagent: Resolved | None
+    source: Path
+
+
+type Step = AgentStep | ToolStep | AuditStep
+type ModelStep = AgentStep | AuditStep
+type NodeWork = Callable[[FlowState, ChatModel, Transcript], tuple[JsonObject, list[JsonObject]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +139,8 @@ class _Kept:
     messages: list[JsonObject]
     execution: JsonObject | None = None
     stderr: str | None = None
+    output: Path | None = None
+    subagents: list[tuple[SubagentRun, list[JsonObject]]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +159,8 @@ class Engine:
     tool_runner: ToolRunner = field(default_factory=NoToolRunner)
     prices: Mapping[str, Price] = field(kw_only=True)
     budget: float | None = field(default=None, kw_only=True)
+    agent_engine: AgentEngine | None = field(default=None, kw_only=True)
+    skill_scripts: Callable[[Path], SkillScripts] | None = field(default=None, kw_only=True)
 
     def start(self, project: Project, flow: Flow, note: str | None = None) -> Run:
         steps = self._steps(project.name, flow, resolve_from=0)
@@ -263,6 +289,10 @@ class Engine:
             raise RunNotResumableError(
                 f"node {node_id!r} is a tool node. Only an agent node chats."
             )
+        if isinstance(node, AuditNode):
+            raise RunNotResumableError(
+                f"node {node_id!r} is an audit node, which has no single conversation"
+            )
         if node.repeat > 1:
             raise RunNotResumableError(
                 f"node {node_id!r} ran {node.repeat} passes, so it has no single conversation"
@@ -364,15 +394,32 @@ class Engine:
                 raise RunNotResumableError(
                     f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
                 ) from error
-            execution = stderr = None
-            if isinstance(saved.nodes[position], ToolNode):
-                execution = self.store.read_node_exec(source.id, node.id)
-                stderr = self.store.read_node_stderr(source.id, node.id)
-                if execution is None or stderr is None:
-                    missing = "execution record" if execution is None else "stderr log"
-                    raise RunNotResumableError(
-                        f"run {source.id} has no saved {missing} for tool node {node.id!r}"
-                    )
+            execution = stderr = output = None
+            subagents: list[tuple[SubagentRun, list[JsonObject]]] = []
+            match saved.nodes[position]:
+                case ToolNode():
+                    execution = self.store.read_node_exec(source.id, node.id)
+                    stderr = self.store.read_node_stderr(source.id, node.id)
+                    if execution is None or stderr is None:
+                        missing = "execution record" if execution is None else "stderr log"
+                        raise RunNotResumableError(
+                            f"run {source.id} has no saved {missing} for tool node {node.id!r}"
+                        )
+                case AuditNode():
+                    output = self.store.node_output(source.id, node.id)
+                    if output is None:
+                        raise RunNotResumableError(
+                            f"run {source.id} has no output folder for audit node {node.id!r}"
+                        )
+                    subagents = [
+                        (
+                            record,
+                            self.store.read_subagent_messages(source.id, node.id, record.number),
+                        )
+                        for record in self.store.list_subagents(source.id, node.id)
+                    ]
+                case AgentNode():
+                    pass
             kept.append(
                 _Kept(
                     rows[node.id],
@@ -381,6 +428,8 @@ class Engine:
                     self.store.read_messages(source.id, node.id),
                     execution,
                     stderr,
+                    output,
+                    subagents,
                 )
             )
         return kept
@@ -397,6 +446,12 @@ class Engine:
             self.store.write_node_exec(run_id, node_id, kept.execution)
         if kept.stderr is not None:
             self.store.write_node_stderr(run_id, node_id, kept.stderr)
+        if kept.output is not None:
+            self.store.copy_node_output(kept.output, run_id, node_id)
+        for record, messages in kept.subagents:
+            self.store.save_subagent(run_id, node_id, record)
+            for message in messages:
+                self.store.append_subagent_message(run_id, node_id, record.number, message)
 
     def resume(self, run_id: str) -> Run:
         run = self.store.get_run(run_id)
@@ -467,26 +522,66 @@ class Engine:
         sandbox = SourceSandbox(source)
         steps: list[Step] = []
         for position, node in enumerate(flow.nodes):
-            if isinstance(node, ToolNode):
-                if position >= resolve_from:
-                    self.tool_runner.prepare(node.tool)
-                steps.append(ToolStep(position, node, source))
-            else:
-                steps.append(
-                    AgentStep(
-                        position=position,
-                        node=node,
-                        spec=str(flow.model_for(node)),
-                        resolved=self._resolve(node, flow.model_for(node))
-                        if position >= resolve_from
-                        else None,
-                        tools=build_tools(sandbox, node.tools),
-                        source_lines=sandbox.line_count,
+            resolving = position >= resolve_from
+            match node:
+                case ToolNode():
+                    if resolving:
+                        self.tool_runner.prepare(node.tool)
+                    steps.append(ToolStep(position, node, source))
+                case AgentNode():
+                    steps.append(
+                        AgentStep(
+                            position=position,
+                            node=node,
+                            spec=str(flow.model_for(node)),
+                            resolved=self._resolve(node, flow.model_for(node))
+                            if resolving
+                            else None,
+                            tools=build_tools(sandbox, node.tools),
+                            source_lines=sandbox.line_count,
+                        )
                     )
-                )
+                case AuditNode():
+                    if resolving:
+                        self._check_audit(node)
+                    steps.append(
+                        AuditStep(
+                            position=position,
+                            node=node,
+                            spec=str(node.model),
+                            resolved=self._resolve(node, node.model) if resolving else None,
+                            subagent_spec=str(node.model_for_subagents),
+                            subagent=self._resolve(node, node.model_for_subagents)
+                            if resolving
+                            else None,
+                            source=source,
+                        )
+                    )
         return steps
 
-    def _resolve(self, node: AgentNode, model: ModelSpec) -> Resolved:
+    def _check_audit(self, node: AuditNode) -> None:
+        if self.agent_engine is None:
+            raise ModelUnavailableError(
+                f"audit node {node.id} cannot run: the engine was given no agent engine"
+            )
+        if self.skill_scripts is None:
+            raise ToolUnavailableError(
+                f"audit node {node.id} cannot run: the engine was given no skill scripts"
+            )
+        try:
+            folder = skill_path(node.skill.name)
+            bundled = skill_digest(folder)
+        except SkillNotFoundError as error:
+            raise FlowLoadError(f"audit node {node.id} cannot run: {error}") from error
+        if bundled != node.skill.digest:
+            raise FlowLoadError(
+                f"audit node {node.id} was loaded with skill {node.skill.name} at digest "
+                f"{node.skill.digest[:12]}, but the bundled skill is now at {bundled[:12]}. "
+                "Start a new run with the current flow."
+            )
+        self.skill_scripts(folder).prepare()
+
+    def _resolve(self, node: AgentNode | AuditNode, model: ModelSpec) -> Resolved:
         price = self.prices.get(model.name)
         if price is None:
             raise ModelUnavailableError(
@@ -539,6 +634,8 @@ class Engine:
                 return self._agent_function(run_id, step, total, allowance)
             case ToolStep():
                 return self._tool_function(run_id, step, total)
+            case AuditStep():
+                return self._audit_function(run_id, step, total, allowance)
 
     def _tool_function(
         self, run_id: str, step: ToolStep, total: int
@@ -601,6 +698,61 @@ class Engine:
         node = step.node
         schema = self._schema(node)
 
+        def work(
+            state: FlowState, chat: ChatModel, transcript: Transcript
+        ) -> tuple[JsonObject, list[JsonObject]]:
+            answer = _run_passes(
+                AgentTask(node, schema, state["_results"], state["_issues"], step.source_lines),
+                chat,
+                step.tools,
+                transcript,
+            )
+            return answer.result, [issue.to_json() for issue in answer.issues]
+
+        return self._model_function(run_id, step, total, allowance, work)
+
+    def _audit_function(
+        self, run_id: str, step: AuditStep, total: int, allowance: Allowance
+    ) -> RunnableLambda[FlowState, dict[str, Any]]:
+        node = step.node
+
+        def work(
+            state: FlowState, chat: ChatModel, transcript: Transcript
+        ) -> tuple[JsonObject, list[JsonObject]]:
+            if self.agent_engine is None or self.skill_scripts is None:
+                raise NodeFailedError(node.id, "the engine cannot run audit nodes")
+            if step.subagent is None:
+                raise NodeFailedError(node.id, "no model was resolved for the sub-agents")
+            skill = skill_path(node.skill.name)
+            run = self.store.get_run(run_id)
+            task = AuditTask(
+                node=node,
+                chat=chat,
+                subagent_model=SubagentModel(
+                    step.subagent_spec, step.subagent.chat, step.subagent.price
+                ),
+                repo=run.project,
+                source_ref=run.source_snapshot,
+                source=step.source,
+                skill=skill,
+                output=self.store.fresh_node_output(run_id, node.id),
+            )
+            result = run_audit(
+                task,
+                self.agent_engine,
+                self.skill_scripts(skill),
+                transcript,
+                partial(self.store.save_subagent, run_id, node.id),
+            )
+            return result.to_json(), []
+
+        return self._model_function(run_id, step, total, allowance, work)
+
+    def _model_function(
+        self, run_id: str, step: ModelStep, total: int, allowance: Allowance, work: NodeWork
+    ) -> RunnableLambda[FlowState, dict[str, Any]]:
+        node = step.node
+
         def run_node(state: FlowState) -> dict[str, Any]:
             resolved = step.resolved
             if resolved is None:
@@ -650,16 +802,10 @@ class Engine:
             record(NodeStatus.RUNNING)
             self.observer(NodeStarted(node.id, step.position, total))
             try:
-                answer = _run_passes(
-                    AgentTask(node, schema, state["_results"], state["_issues"], step.source_lines),
-                    chat,
-                    step.tools,
-                    transcript,
-                )
-                issues = [issue.to_json() for issue in answer.issues]
+                result, issues = work(state, chat, transcript)
                 if issues:
                     self.store.write_node_issues(run_id, node.id, issues)
-                self.store.write_node_result(run_id, node.id, answer.result)
+                self.store.write_node_result(run_id, node.id, result)
             except KeyboardInterrupt:
                 record(NodeStatus.FAILED, "interrupted")
                 raise
@@ -670,14 +816,14 @@ class Engine:
                 record(NodeStatus.FAILED, str(error))
                 raise NodeFailedError(node.id, str(error)) from error
             record(NodeStatus.SUCCEEDED, issues=len(issues))
-            return {"_results": {node.id: answer.result}, "_issues": {node.id: issues}}
+            return {"_results": {node.id: result}, "_issues": {node.id: issues}}
 
         return RunnableLambda(run_node, name=node.id)
 
 
 def _pending(run_id: str, step: Step) -> NodeRun:
     match step:
-        case AgentStep():
+        case AgentStep() | AuditStep():
             return NodeRun(
                 run_id=run_id,
                 node_id=step.node.id,
