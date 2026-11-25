@@ -10,7 +10,7 @@ from fakes import ScriptedChatModel, text, tool_call
 from muninn.adapters.agent_engine import LangChainAgentEngine
 from muninn.core.errors import BudgetReachedError
 from muninn.core.models import Billing
-from muninn.flow.ports import AgentSpec, CallSource, ChatModel
+from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel
 from traced_memory import kept_by
 
 INSTRUCTIONS = "You are the scripted agent."
@@ -371,3 +371,128 @@ def test_a_tool_reply_is_reported_when_its_tool_ends_and_the_model_gets_the_same
         AIMessage,
         ToolMessage,
     ]
+
+
+TASK = "TASK-7f3a: audit the target and write every file."
+CORRECTION = "CORRECTION-9c1e: also cover units u3 and u4."
+SUMMARY = "SUMMARY-b2d4 of the reading"
+TOO_LONG = "too long to summarize"
+LARGE = 12_000
+
+
+def reader() -> BaseTool:
+    def read(size: int) -> str:
+        return "x" * size
+
+    return StructuredTool.from_function(func=read, name="read", description="Read a file.")
+
+
+def reading_model(plan: list[int]) -> ScriptedChatModel:
+    """An agent that reads one file of the next size in `plan` per call, then answers."""
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if is_summary_request(messages):
+            return text(SUMMARY)
+        if not plan:
+            return text("done")
+        return tool_call("read", {"size": plan.pop(0)}, f"c{len(model.requests)}")
+
+    model = ScriptedChatModel(respond=respond, answer=unused)
+    return model
+
+
+def reading_conversation(model: ScriptedChatModel, kept: int) -> AgentConversation:
+    engine = LangChainAgentEngine(summary_trigger_tokens=20_000, summary_kept_messages=kept)
+    return engine.open(AgentSpec("main", chat(model), INSTRUCTIONS, [reader()]), Recorder())
+
+
+def agent_requests(model: ScriptedChatModel) -> list[list[BaseMessage]]:
+    return [each.messages for each in model.requests if not is_summary_request(each.messages)]
+
+
+def request_after_first_summary(model: ScriptedChatModel) -> list[BaseMessage]:
+    summarized = [n for n, each in enumerate(model.requests) if is_summary_request(each.messages)]
+    assert summarized, "no summarizer call was made"
+    return model.requests[summarized[0] + 1].messages
+
+
+def holding(messages: Sequence[BaseMessage], needle: str) -> list[int]:
+    return [n for n, message in enumerate(messages) if needle in message.text]
+
+
+def test_a_summary_of_a_long_history_is_written_by_the_summarizer_and_not_by_a_fallback() -> None:
+    model = reading_model([LARGE] * 12)
+
+    reply = reading_conversation(model, kept=4).send(TASK)
+
+    after = request_after_first_summary(model)
+    summarizer_request = next(
+        each.messages for each in model.requests if is_summary_request(each.messages)
+    )
+    assert reply == "done"
+    assert holding(after, SUMMARY)
+    assert TASK in summarizer_request[0].text
+    assert not any(holding(request, TOO_LONG) for request in agent_requests(model))
+
+
+def test_the_task_stays_word_for_word_and_once_before_the_summary() -> None:
+    model = reading_model([LARGE] * 12)
+
+    reading_conversation(model, kept=4).send(TASK)
+
+    after = request_after_first_summary(model)
+    [task] = holding(after, TASK)
+    [summary] = holding(after, SUMMARY)
+    assert isinstance(after[task], HumanMessage)
+    assert after[task].text == TASK
+    assert task < summary
+
+
+def test_the_task_is_still_there_once_after_two_summaries() -> None:
+    model = reading_model([LARGE] * 24)
+
+    reading_conversation(model, kept=4).send(TASK)
+
+    summaries = [each for each in model.requests if is_summary_request(each.messages)]
+    last = agent_requests(model)[-1]
+    assert len(summaries) >= 2
+    assert len(holding(last, TASK)) == 1
+    assert len(holding(last, SUMMARY)) == 1
+    assert not any(holding(request, TOO_LONG) for request in agent_requests(model))
+
+
+def test_a_correction_before_the_kept_messages_stays_between_the_summary_and_them() -> None:
+    plan = [LARGE] * 2
+    model = reading_model(plan)
+    conversation = reading_conversation(model, kept=4)
+    conversation.send(TASK)
+    plan.extend([LARGE] * 12)
+
+    conversation.send(CORRECTION)
+
+    after = request_after_first_summary(model)
+    [task] = holding(after, TASK)
+    [summary] = holding(after, SUMMARY)
+    [correction] = holding(after, CORRECTION)
+    assert after[correction].text == CORRECTION
+    assert isinstance(after[correction], HumanMessage)
+    assert task < summary < correction
+    assert len(after) - 1 - correction == 4
+    assert not any(isinstance(message, HumanMessage) for message in after[correction + 1 :])
+
+
+def test_a_correction_among_the_kept_messages_appears_once() -> None:
+    plan = [100]
+    model = reading_model(plan)
+    conversation = reading_conversation(model, kept=4)
+    conversation.send(TASK)
+    plan.append(100_000)
+
+    conversation.send(CORRECTION)
+
+    after = request_after_first_summary(model)
+    [task] = holding(after, TASK)
+    [summary] = holding(after, SUMMARY)
+    [correction] = holding(after, CORRECTION)
+    assert task < summary < correction
+    assert len(after) - 1 - correction == 2
