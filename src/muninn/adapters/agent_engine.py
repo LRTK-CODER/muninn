@@ -14,6 +14,7 @@ from langchain_core.messages import (
     RemoveMessage,
     ToolMessage,
 )
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import Runnable, RunnableConfig
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
@@ -27,6 +28,7 @@ SUMMARY_TRIGGER_TOKENS = 100_000
 SUMMARY_KEPT_MESSAGES = 20
 RECURSION_LIMIT = 1_000_000
 SUMMARY_SOURCE = "summarization"
+CONTEXT_LIMIT_CODE = "context_length_exceeded"
 TOO_LONG_TO_SUMMARIZE = (
     "Here is a summary of the conversation to date:\n\n"
     "The earlier conversation was too long to summarize and is not shown."
@@ -71,6 +73,17 @@ def _is_summary(message: BaseMessage) -> bool:
     return message.additional_kwargs.get("lc_source") == SUMMARY_SOURCE
 
 
+def _refused_as_too_long(error: ModelCallError) -> bool:
+    """Whether the provider refused the call for the context limit. The adapters keep the provider's
+    error as the cause: LangChain's overflow error, or with status 400 an error that carries only
+    the provider's code."""
+    cause = error.__cause__
+    return (
+        isinstance(cause, ContextOverflowError)
+        or getattr(cause, "code", None) == CONTEXT_LIMIT_CODE
+    )
+
+
 class _KeepsHumanMessages(SummarizationMiddleware):
     """Summarizes like LangChain's middleware, then puts back the first and the latest human
     message, word for word, so a summary never replaces muninn's task or its latest instruction.
@@ -78,9 +91,10 @@ class _KeepsHumanMessages(SummarizationMiddleware):
     The summarizer still reads both. After a summary the messages are: the first, the summary, the
     latest when it is not the first and not among the kept messages, then the kept messages.
 
-    No summary is made when it could replace only those two messages. When the model refuses the
-    summary prompt as too long, the messages it would have replaced are dropped and a line that
-    says so stands where the summary would.
+    No summary is made when it could replace only those two messages, and a summary that is not
+    shorter than the messages it replaces is not used. When the model refuses the summary prompt as
+    too long, the messages it would have replaced are dropped and a line that says so stands where
+    the summary would.
     """
 
     @override
@@ -101,7 +115,7 @@ class _KeepsHumanMessages(SummarizationMiddleware):
         try:
             update = super().before_model(state, runtime)
         except ModelCallError as error:
-            if not isinstance(error.__cause__, ContextOverflowError):
+            if not _refused_as_too_long(error):
                 raise
             too_long = HumanMessage(
                 TOO_LONG_TO_SUMMARIZE, additional_kwargs={"lc_source": SUMMARY_SOURCE}
@@ -111,6 +125,13 @@ class _KeepsHumanMessages(SummarizationMiddleware):
         if update is None:
             return None
         removal, summary, *kept = update["messages"]
+        replaced = [
+            message
+            for message in messages[:cutoff]
+            if message is not first and message is not latest
+        ]
+        if count_tokens_approximately([summary]) >= count_tokens_approximately(replaced):
+            return None
         kept_ids = {message.id for message in kept}
         before_summary = [first] if first.id not in kept_ids else []
         after_summary = [latest] if latest is not first and latest.id not in kept_ids else []
