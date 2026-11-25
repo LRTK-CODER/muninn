@@ -1,6 +1,6 @@
 import json
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from enum import Enum
 from pathlib import Path
 
@@ -8,6 +8,7 @@ from muninn.core.audit import (
     VERDICTS,
     AuditCheck,
     ScriptRun,
+    agent_id_problems,
     confirmed_problems,
     fingerprint_problems,
     unfinished_unit_problems,
@@ -34,8 +35,16 @@ class _Unreadable:
 _UNREADABLE = _Unreadable()
 
 
-def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
-    """Judge a finished audit output folder. Bad content becomes problems, never an exception."""
+def check_audit_output(
+    output_dir: Path,
+    scripts: SkillScripts,
+    started_agent_ids: Collection[str] | None = None,
+) -> AuditCheck:
+    """Judge a finished audit output folder. Bad content becomes problems, never an exception.
+
+    With `started_agent_ids`, every agent a ledger unit or one of its archived attempts names must
+    be one of them. With None the folder is judged without a run behind it, and that rule is off.
+    """
     problems: list[str] = []
     run_status, incomplete_reason = _run_state(output_dir / METADATA_FILE, problems)
     may_be_absent = run_status == "incomplete" and incomplete_reason is not None
@@ -56,6 +65,8 @@ def check_audit_output(output_dir: Path, scripts: SkillScripts) -> AuditCheck:
         problems += confirmed_problems(records)
     if units is not _UNREADABLE and records is not _UNREADABLE:
         problems += fingerprint_problems(records, units, complete=run_status == "complete")
+    if units is not _UNREADABLE and started_agent_ids is not None:
+        problems += agent_id_problems(units, started_agent_ids)
     if units is not _UNREADABLE and run_status == "complete":
         problems += unfinished_unit_problems(units)
     return AuditCheck(

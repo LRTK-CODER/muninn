@@ -85,6 +85,7 @@ def auditor(files: dict[str, str]) -> Callable[[dict[str, Any]], Reply]:
         "role": "research",
         "prompt": SUB_PROMPT,
         "attachments": [{"path": "/target/api_views/users.py"}],
+        "agent_id": "hunter-1",
     }
     after: dict[str | None, Reply | None] = {
         None: batched_call_reply([("read_file", {"path": SKILL_FILE, "end_line": 5})]),
@@ -181,9 +182,11 @@ def test_the_bundled_audit_flow_runs_to_an_output_that_passes_the_real_validator
     assert output.findings is not None
     assert output.findings.passed
     scripts = NodeSkillScripts(skill_path("security-audit"))
-    check = check_audit_output(audited.output_folder, scripts)
-    assert check.problems == []
     subagents = store.list_subagents(run.id, "audit")
+    started = {sub.agent_id for sub in subagents if sub.agent_id is not None}
+    check = check_audit_output(audited.output_folder, scripts, started)
+    assert check.problems == []
+    assert [sub.agent_id for sub in subagents] == ["hunter-1", None]
     assert [(sub.role, sub.status) for sub in subagents] == [("research", SubagentStatus.DONE)] * 2
     assert output.coverage_critic is not None
     assert output.coverage_critic.model_dump() == {

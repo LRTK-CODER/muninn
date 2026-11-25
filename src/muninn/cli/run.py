@@ -321,6 +321,8 @@ def _show_subagent(store: LocalRunStore, run_id: str, node_id: str, number: int)
         f"{record.input_tokens}/{record.output_tokens}, {cost_text(record.cost_usd, [])}, "
         f"{record.model_calls} model calls, {record.tool_calls} tool calls)"
     )
+    if record.agent_id is not None:
+        typer.echo(visible(f"Agent ID: {record.agent_id}"))
     if record.error:
         typer.echo(visible(f"Error: {record.error}"))
     typer.echo("\nConversation:")
