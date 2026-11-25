@@ -1,7 +1,7 @@
 import functools
 import re
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -64,20 +64,31 @@ class SourceSandbox:
             raise SandboxError(f"{self._shown(path)!r} is not a file")
         if start_line < 1 or (end_line is not None and end_line < start_line):
             raise SandboxError("line range must satisfy 1 <= start_line <= end_line")
-        lines = _read_lines(file)
-        if lines is None:
-            raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file")
-        last = min(end_line or len(lines), start_line + MAX_READ_LINES - 1, len(lines))
+        wanted_last = start_line + MAX_READ_LINES - 1
+        if end_line is not None:
+            wanted_last = min(end_line, wanted_last)
         out: list[str] = []
         size = 0
-        for number in range(start_line, last + 1):
-            line = f"{number}: {lines[number - 1]}"
-            size += len(line) + 1
-            if size > MAX_READ_CHARS:
-                out.append(f"... output cut at line {number - 1}; read the next range")
-                break
-            out.append(line)
-        header = f"{self._shown(path)} ({len(lines)} lines)"
+        cut = False
+        total = 0
+        try:
+            for batch in _line_batches(file):
+                first = total + 1
+                total += len(batch)
+                if cut or total < start_line or first > wanted_last:
+                    continue
+                low = max(start_line, first)
+                high = min(wanted_last, total)
+                for number, text in enumerate(batch[low - first : high - first + 1], start=low):
+                    size += len(str(number)) + len(text) + 3
+                    if size > MAX_READ_CHARS:
+                        out.append(f"... output cut at line {number - 1}; read the next range")
+                        cut = True
+                        break
+                    out.append(f"{number}: {text}")
+        except UnicodeDecodeError:
+            raise SandboxError(f"{self._shown(path)!r} is not a UTF-8 text file") from None
+        header = f"{self._shown(path)} ({total} lines)"
         return "\n".join([header, *out]) if out else f"{header}\n(no lines in range)"
 
     def grep(self, pattern: str, path: str = ".") -> str:
@@ -89,16 +100,23 @@ class SourceSandbox:
         files = [start] if start.is_file() else sorted(self._walk(start))
         matches: list[str] = []
         for file in files:
-            lines = _read_lines(file)
-            if lines is None:
+            room = MAX_GREP_MATCHES - len(matches)
+            found: list[str] = []
+            seen = 0
+            try:
+                for batch in _line_batches(file):
+                    if len(found) < room:
+                        for number, line in enumerate(batch, start=seen + 1):
+                            if len(found) < room and expression.search(line):
+                                found.append(f"{number}:{line}")
+                    seen += len(batch)
+            except UnicodeDecodeError:
                 continue
-            for number, line in enumerate(lines, start=1):
-                if expression.search(line):
-                    shown = self._shown(file.relative_to(self._root).as_posix())
-                    matches.append(f"{shown}:{number}:{line}")
-                    if len(matches) >= MAX_GREP_MATCHES:
-                        matches.append(f"... stopped after {MAX_GREP_MATCHES} matches")
-                        return "\n".join(matches)
+            shown = self._shown(file.relative_to(self._root).as_posix())
+            matches.extend(f"{shown}:{match}" for match in found)
+            if len(matches) >= MAX_GREP_MATCHES:
+                matches.append(f"... stopped after {MAX_GREP_MATCHES} matches")
+                return "\n".join(matches)
         return "\n".join(matches) or "(no matches)"
 
     def excerpt(self, path: str, start: int, end: int | None, room: int) -> Excerpt:
@@ -124,8 +142,12 @@ class SourceSandbox:
             file = self._resolve(path)
         except (SandboxError, OSError, ValueError):
             return None
-        lines = _read_lines(file) if file.is_file() else None
-        return None if lines is None else len(lines)
+        if not file.is_file():
+            return None
+        try:
+            return sum(map(len, _line_batches(file)))
+        except UnicodeDecodeError:
+            return None
 
     def _resolve(self, path: str) -> Path:
         candidate = (self._root / path).resolve()
@@ -189,11 +211,21 @@ def _excerpt(handle: TextIO, start: int, end: int | None, room: int) -> Excerpt:
             raise ExcerptTooLongError
 
 
-def _read_lines(file: Path) -> list[str] | None:
-    try:
-        return file.read_text(encoding="utf-8").splitlines()
-    except UnicodeDecodeError:
-        return None
+def _line_batches(file: Path) -> Iterator[list[str]]:
+    """The lines of a UTF-8 file as `str.splitlines` breaks them, handed out in batches.
+
+    Raises UnicodeDecodeError, wherever in the file the bad byte is.
+    """
+    with file.open(encoding="utf-8") as handle:
+        while batch := handle.readlines(EXCERPT_CHUNK_CHARACTERS):
+            # readlines stops once the total reaches the hint: only the last line can exceed it
+            if len(batch[-1]) > EXCERPT_CHUNK_CHARACTERS:
+                oversized = batch.pop().splitlines()
+                if batch:
+                    yield "".join(batch).splitlines()
+                yield oversized
+            else:
+                yield "".join(batch).splitlines()
 
 
 def _reporting_errors(function: Callable[..., str]) -> Callable[..., str]:
