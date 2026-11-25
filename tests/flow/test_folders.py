@@ -16,6 +16,7 @@ from folder_cases import (
     Case,
     first_turn,
     judged,
+    list_with_unencodable_name,
     plant_output,
     snapshot,
     stray_paths,
@@ -583,3 +584,61 @@ def test_a_folder_list_counts_toward_the_cap(layout: Layout) -> None:
     assert 100_000 < len(one.text) < MAX_ATTACHED_CHARACTERS
     with pytest.raises(SandboxError, match=f"{MAX_ATTACHED_CHARACTERS:,}"):
         attached_text(folders, [attachment, attachment])
+
+
+def test_a_folder_listing_with_a_name_that_is_not_utf8_is_refused(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (layout.target / "pkg").mkdir()
+    list_with_unencodable_name(monkeypatch, layout.target / "pkg")
+    folders = layout.folders(output_writable=False)
+
+    with pytest.raises(SandboxError) as refused:
+        attached_text(folders, [Attachment(path="/target/pkg")])
+
+    assert "'/target/pkg'" in str(refused.value)
+    assert "not UTF-8" in str(refused.value)
+
+
+def test_folder_listings_stop_at_the_cap_before_the_next_one_is_built(layout: Layout) -> None:
+    folder = layout.target / "wide"
+    folder.mkdir()
+    for number in range(500):
+        (folder / f"{'x' * 200}{number:03d}").write_text("", encoding="utf-8")
+    folders = layout.folders(output_writable=False)
+
+    with traced_peak() as peak:
+        with pytest.raises(SandboxError, match=f"{MAX_ATTACHED_CHARACTERS:,}"):
+            attached_text(folders, [Attachment(path="/target/wide")] * 100)
+        used = peak()
+
+    assert used < MEMORY_MARGIN
+
+
+def test_an_empty_file_attaches_for_a_range_that_starts_at_line_one(layout: Layout) -> None:
+    (layout.target / "empty.py").write_bytes(b"")
+    folders = layout.folders(output_writable=False)
+
+    whole = attached_text(folders, [Attachment(path="/target/empty.py")])
+    for end in (None, 1, 50):
+        attached = attached_text(
+            folders, [Attachment(path="/target/empty.py", start_line=1, end_line=end)]
+        )
+        assert (
+            attached.text == whole.text == '\n\n<attached path="/target/empty.py">\n\n</attached>'
+        )
+        assert attached.notes == ("'/target/empty.py' is empty",)
+    assert whole.notes == ()
+
+
+@pytest.mark.parametrize("end", [None, 3])
+def test_an_empty_file_is_refused_for_a_range_that_starts_after_line_one(
+    layout: Layout, end: int | None
+) -> None:
+    (layout.target / "empty.py").write_bytes(b"")
+
+    with pytest.raises(SandboxError, match="which has 0 lines"):
+        attached_text(
+            layout.folders(output_writable=False),
+            [Attachment(path="/target/empty.py", start_line=2, end_line=end)],
+        )

@@ -27,6 +27,7 @@ from folder_cases import (
     SUBAGENT_CASES,
     first_turn,
     judged,
+    list_with_unencodable_name,
     plant_output,
     snapshot,
     stray_paths,
@@ -565,6 +566,50 @@ def test_a_folder_starts_the_sub_agent_with_its_list_and_tells_the_main_agent(en
         "muninn: '/target/pkg' is a folder, so the list of its entries was attached, "
         "not the text of its files\n\nanswer to UNIT-1"
     ]
+
+
+def test_a_folder_listing_with_a_name_that_is_not_utf8_starts_no_sub_agent(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (env.store.source_dir("demo") / "pkg").mkdir()
+    list_with_unencodable_name(monkeypatch, env.store.source_dir("demo") / "pkg")
+    env.script.main = [
+        lambda messages: calls(spawn("UNIT-1", attachments=[{"path": "/target/pkg"}])),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [reply] = main_replies(env)
+    assert reply.startswith("error: no sub-agent started")
+    assert "'/target/pkg'" in reply
+    assert "not UTF-8" in reply
+    assert env.requests("research") == []
+
+
+def test_an_empty_file_with_start_line_one_starts_the_sub_agent_and_tells_the_main_agent(
+    env: Env,
+) -> None:
+    (env.store.source_dir("demo") / "__init__.py").write_bytes(b"")
+    env.script.main = [
+        lambda messages: calls(
+            spawn(
+                "UNIT-1",
+                attachments=[{"path": "/target/__init__.py", "start_line": 1, "end_line": None}],
+            )
+        ),
+        lambda messages: valid_output_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [request] = env.requests("research")
+    assert (
+        request.messages[1].text == 'UNIT-1\n\n<attached path="/target/__init__.py">\n\n</attached>'
+    )
+    assert main_replies(env) == ["muninn: '/target/__init__.py' is empty\n\nanswer to UNIT-1"]
 
 
 def test_the_reply_is_unchanged_when_an_attachment_needed_no_change(env: Env) -> None:

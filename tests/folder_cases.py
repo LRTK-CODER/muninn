@@ -1,8 +1,11 @@
 import hashlib
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+import pytest
 
 SECRET = "OUTSIDE-SECRET"
 SKILL = "/skills/security-audit"
@@ -164,3 +167,20 @@ def snapshot(*folders: Path) -> dict[str, str]:
 
 def stray_paths() -> set[str]:
     return {path for path in STRAY_PATHS if os.path.lexists(path)}
+
+
+def list_with_unencodable_name(monkeypatch: pytest.MonkeyPatch, folder: Path) -> str:
+    """Make `folder` list one more entry, whose name is not UTF-8, and return that name.
+
+    The test file system cannot hold such a name, but a Linux one can.
+    """
+    name = os.fsdecode(b"notes\xff.txt")
+    listed = Path.iterdir
+
+    def iterdir(self: Path) -> Iterator[Path]:
+        yield from listed(self)
+        if self.resolve() == folder.resolve():
+            yield self / name
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    return name
