@@ -3,12 +3,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import pytest
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 
 from fakes import ScriptedChatModel, text, tool_call
 from muninn.adapters.agent_engine import LangChainAgentEngine
-from muninn.core.errors import BudgetReachedError
+from muninn.core.errors import BudgetReachedError, ModelCallError
 from muninn.core.models import Billing
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel
 from traced_memory import kept_by
@@ -390,12 +391,14 @@ def reader() -> BaseTool:
     return StructuredTool.from_function(func=read, name="read", description="Read a file.")
 
 
-def reading_model(plan: list[int]) -> ScriptedChatModel:
+def reading_model(
+    plan: list[int], summarize: Callable[[], AIMessage] = lambda: text(SUMMARY)
+) -> ScriptedChatModel:
     """An agent that reads one file of the next size in `plan` per call, then answers."""
 
     def respond(messages: Sequence[BaseMessage]) -> AIMessage:
         if is_summary_request(messages):
-            return text(SUMMARY)
+            return summarize()
         if not plan:
             return text("done")
         return tool_call("read", {"size": plan.pop(0)}, f"c{len(model.requests)}")
@@ -499,3 +502,55 @@ def test_a_correction_among_the_kept_messages_appears_once() -> None:
     [correction] = holding(after, CORRECTION)
     assert task < summary < correction
     assert len(after) - 1 - correction == 2
+
+
+def test_a_summary_that_could_only_replace_the_task_is_not_made() -> None:
+    model = reading_model([100, 100])
+    task = f"{TASK} {'y' * 100_000}"
+
+    reply = reading_conversation(model, kept=4).send(task)
+
+    last = agent_requests(model)[-1]
+    assert reply == "done"
+    assert not [each for each in model.requests if is_summary_request(each.messages)]
+    assert [type(message) for message in last] == [
+        SystemMessage,
+        HumanMessage,
+        AIMessage,
+        ToolMessage,
+        AIMessage,
+        ToolMessage,
+    ]
+    assert last[1].text == task
+
+
+def too_long() -> AIMessage:
+    raise ModelCallError("the API returned status 400: too long") from ContextOverflowError("long")
+
+
+def unavailable() -> AIMessage:
+    raise ModelCallError("the API returned status 500: unavailable")
+
+
+def test_a_summary_the_model_refuses_as_too_long_drops_the_older_messages_and_keeps_the_task() -> (
+    None
+):
+    model = reading_model([LARGE] * 8, summarize=too_long)
+
+    reply = reading_conversation(model, kept=4).send(TASK)
+
+    last = agent_requests(model)[-1]
+    [task] = holding(last, TASK)
+    [line] = holding(last, TOO_LONG)
+    assert reply == "done"
+    assert last[task].text == TASK
+    assert task < line
+    assert len(last) < 2 * 8
+    assert not any(holding(request, SUMMARY) for request in agent_requests(model))
+
+
+def test_a_summary_call_that_fails_for_another_reason_still_fails_the_conversation() -> None:
+    model = reading_model([LARGE] * 8, summarize=unavailable)
+
+    with pytest.raises(ModelCallError, match="status 500"):
+        reading_conversation(model, kept=4).send(TASK)
