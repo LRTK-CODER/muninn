@@ -600,19 +600,27 @@ def test_a_folder_listing_with_a_name_that_is_not_utf8_is_refused(
     assert "not UTF-8" in str(refused.value)
 
 
-def test_folder_listings_stop_at_the_cap_before_the_next_one_is_built(layout: Layout) -> None:
+def test_folder_listings_stop_at_the_cap_before_the_next_one_is_built(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
     folder = layout.target / "wide"
     folder.mkdir()
     for number in range(500):
         (folder / f"{'x' * 200}{number:03d}").write_text("", encoding="utf-8")
     folders = layout.folders(output_writable=False)
+    read: list[Path] = []
+    iterdir = Path.iterdir
 
-    with traced_peak() as peak:
-        with pytest.raises(SandboxError, match=f"{MAX_ATTACHED_CHARACTERS:,}"):
-            attached_text(folders, [Attachment(path="/target/wide")] * 100)
-        used = peak()
+    def counted(directory: Path) -> Iterator[Path]:
+        read.append(directory)
+        return iterdir(directory)
 
-    assert used < MEMORY_MARGIN
+    monkeypatch.setattr(Path, "iterdir", counted)
+
+    with pytest.raises(SandboxError, match=f"{MAX_ATTACHED_CHARACTERS:,}"):
+        attached_text(folders, [Attachment(path="/target/wide")] * 100)
+
+    assert len(read) == 2
 
 
 def test_an_empty_file_attaches_for_a_range_that_starts_at_line_one(layout: Layout) -> None:
