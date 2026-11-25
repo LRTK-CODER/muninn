@@ -204,19 +204,18 @@ class LocalRunStore:
             _remove_tree(removal.directory)
 
     def create_run(self, run: Run) -> None:
-        try:
-            with self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", _run_row(run)
-                )
-        except sqlite3.IntegrityError:
-            with self._connect() as conn:
-                row = conn.execute("SELECT project FROM runs WHERE id = ?", (run.id,)).fetchone()
-            if row is None:
-                raise
-            if row["project"] != run.project:
-                self._drop_empty_run_dir(run)
-            raise RunIdTakenError(f"run id {run.id} is taken") from None
+        with self._connect() as conn:
+            created = conn.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                _run_row(run),
+            ).rowcount
+        if created:
+            return
+        with self._connect() as conn:
+            row = conn.execute("SELECT project FROM runs WHERE id = ?", (run.id,)).fetchone()
+        if row is None or row["project"] != run.project:
+            self._drop_empty_run_dir(run)
+        raise RunIdTakenError(f"run id {run.id} is taken")
 
     def _drop_empty_run_dir(self, run: Run) -> None:
         directory = self._run_dir(run)

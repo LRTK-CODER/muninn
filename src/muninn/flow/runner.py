@@ -250,8 +250,9 @@ class Engine:
             return self._execute(run, steps, None, self._seed_state(run.id, steps, earlier))
 
     def _create_run(self, held: ExitStack, run: Run) -> Run:
-        """Hold a new run and write its row. An id that is taken, or held by another process,
-        is drawn again. The run stays held until `held` closes."""
+        """Hold a new run and write its row. An id that is taken, or held by another process, or
+        whose folder another process removed while it was being held, is drawn again. The run
+        stays held until `held` closes."""
         for attempt in range(RUN_ID_ATTEMPTS):
             if attempt:
                 run = replace(run, id=new_run_id(_now()))
@@ -259,7 +260,7 @@ class Engine:
                 try:
                     trial.enter_context(self.store.hold_run(run))
                     self.store.create_run(run)
-                except (RunIdTakenError, RunInProgressError):
+                except (RunIdTakenError, RunInProgressError, FileNotFoundError):
                     continue
                 held.enter_context(trial.pop_all())
                 return run
