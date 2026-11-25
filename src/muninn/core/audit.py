@@ -12,6 +12,7 @@ NOT_RUN = -1
 AGENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RESERVED_AGENT_ID = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$")
 MAX_SHOWN_ID_CHARACTERS = 80
+MAX_SHOWN_AGENT_IDS = 5
 
 
 class ScriptRun(BaseModel):
@@ -164,9 +165,10 @@ def agent_id_problems(ledger_units: object, started: Collection[str]) -> list[st
             continue
         coverage_id = unit.get("coverage_id")
         name = coverage_id if isinstance(coverage_id, str) else f"at position {index}"
-        names = " and ".join(
-            f"agent_id {agent_id[:MAX_SHOWN_ID_CHARACTERS]}" for agent_id in missing
-        )
+        shown = missing[:MAX_SHOWN_AGENT_IDS]
+        names = " and ".join(f"agent_id {agent_id[:MAX_SHOWN_ID_CHARACTERS]}" for agent_id in shown)
+        if len(missing) > len(shown):
+            names += f" and {len(missing) - len(shown)} more"
         one = len(missing) == 1
         problems.append(
             f"Coverage ledger unit {name} names {names}, but no sub-agent was started with "
@@ -178,14 +180,10 @@ def agent_id_problems(ledger_units: object, started: Collection[str]) -> list[st
 
 
 def _named_agent_ids(unit: dict[object, object]) -> list[str]:
-    found: list[str] = []
     attempts = unit.get("attempts")
     entries = [unit, *(attempts if isinstance(attempts, list) else [])]
-    for entry in entries:
-        agent_id = entry.get("agent_id") if isinstance(entry, dict) else None
-        if isinstance(agent_id, str) and agent_id not in found:
-            found.append(agent_id)
-    return found
+    named = (entry.get("agent_id") for entry in entries if isinstance(entry, dict))
+    return list(dict.fromkeys(agent_id for agent_id in named if isinstance(agent_id, str)))
 
 
 def _capped(problems: list[str]) -> list[str]:
