@@ -158,25 +158,23 @@ class SourceSandbox:
             return None
 
     def _resolve(self, path: str) -> Path:
-        candidate = (self._root / path).resolve()
-        if not candidate.is_relative_to(self._root):
-            raise SandboxError(
-                f"{self._shown(path)!r} is outside {self._mount or 'the project source'}"
-            )
-        if candidate.exists():
-            return candidate
+        candidate = _resolved(self._root / path)
+        if candidate is not None:
+            if not candidate.is_relative_to(self._root):
+                raise SandboxError(
+                    f"{self._shown(path)!r} is outside {self._mount or 'the project source'}"
+                )
+            if _exists(candidate):
+                return candidate
         restored = with_bad_bytes_restored(path)
         if restored != path and (found := self._existing_inside(restored)) is not None:
             return found
         raise SandboxError(f"{self._shown(path)!r} does not exist")
 
     def _existing_inside(self, path: str) -> Path | None:
-        try:
-            candidate = (self._root / path).resolve()
-            if candidate.is_relative_to(self._root) and candidate.exists():
-                return candidate
-        except (OSError, ValueError):
-            pass
+        candidate = _resolved(self._root / path)
+        if candidate is not None and candidate.is_relative_to(self._root) and _exists(candidate):
+            return candidate
         return None
 
     def is_directory(self, path: str) -> bool:
@@ -263,6 +261,20 @@ def sendable(reply: str) -> str:
         for line in reply.split("\n")
     ]
     return "\n".join([*lines, UNSENDABLE_NOTE])
+
+
+def _resolved(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except (OSError, ValueError):
+        return False
 
 
 def with_bad_bytes_restored(path: str) -> str:
