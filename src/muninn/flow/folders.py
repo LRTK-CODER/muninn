@@ -25,17 +25,31 @@ class Root:
 
 
 class Attachment(BaseModel):
-    """A file, or a range of its lines, whose text muninn appends to a sub-agent's prompt."""
+    """A file, a range of its lines, or a folder, whose text muninn appends to a sub-agent's
+    prompt. A folder gives the list of its entries."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    path: str = Field(description="A file under one of the folders, such as /target/app.py.")
+    path: str = Field(
+        description="A file, or a folder, under one of the folders, such as /target/app.py. "
+        "A folder attaches the list of its entries, not the text of its files."
+    )
     start_line: int | None = Field(
         default=None, description="First line to attach, 1-based. Leave it out to start at line 1."
     )
     end_line: int | None = Field(
-        default=None, description="Last line to attach. Leave it out to end at the last line."
+        default=None,
+        description="Last line to attach. Leave it out to end at the last line. "
+        "A line past the end of the file attaches up to the last line.",
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Attached:
+    """The text to append to a prompt, and what muninn did differently from the attachments."""
+
+    text: str
+    notes: tuple[str, ...]
 
 
 class Folders:
@@ -62,6 +76,10 @@ class Folders:
     def list_files(self, path: str) -> str:
         _, sandbox, inside = self._split(path)
         return sandbox.list_files(inside)
+
+    def is_directory(self, path: str) -> bool:
+        _, sandbox, inside = self._split(path)
+        return sandbox.is_directory(inside)
 
     def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
         _, sandbox, inside = self._split(path)
@@ -160,37 +178,66 @@ def _too_long() -> SandboxError:
     )
 
 
-def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> str:
+def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> Attached:
     """The text to append to a prompt: each attached file, or its line range, unchanged.
 
-    Each one sits inside a marker that names its path and range. Raises SandboxError for a path the
-    folders refuse, a file that is not UTF-8 text, a range the file does not have, or a total above
-    MAX_ATTACHED_CHARACTERS. A file is read in chunks to its end, or until the limit is passed.
+    Each one sits inside a marker that names its path and range. A range that ends past the last
+    line is cut at the last line, and a folder gives the list of its entries; each of these adds a
+    note. Raises SandboxError for a path the folders refuse, a file that is not UTF-8 text, a range
+    that starts outside the file, or a total above MAX_ATTACHED_CHARACTERS. A file is read in
+    chunks to its end, or until the limit is passed.
     """
     parts: list[str] = []
+    notes: list[str] = []
     used = 0
     for attachment in attachments:
         marker = f"path={json.dumps(attachment.path)}"
-        start = 1 if attachment.start_line is None else attachment.start_line
-        room = MAX_ATTACHED_CHARACTERS - used - len(_attached(marker, ""))
-        try:
-            excerpt = folders.excerpt(attachment.path, start, attachment.end_line, room)
-        except ExcerptTooLongError:
-            raise _too_long() from None
-        if attachment.start_line is not None or attachment.end_line is not None:
-            count = excerpt.line_count
-            end = count if attachment.end_line is None else attachment.end_line
-            if not 1 <= start <= end <= count:
+        if folders.is_directory(attachment.path):
+            marker += " folder"
+            body = folders.list_files(attachment.path)
+            try:
+                body.encode("utf-8")
+            except UnicodeEncodeError:
                 raise SandboxError(
-                    f"lines {start}-{end} are not in {attachment.path!r}, which has {count} lines"
-                )
-            marker += f' lines="{start}-{end}"'
-        part = _attached(marker, excerpt.text)
+                    f"{attachment.path!r} has an entry whose name is not UTF-8, "
+                    "so its list cannot be attached"
+                ) from None
+            notes.append(
+                f"{attachment.path!r} is a folder, so the list of its entries was attached, "
+                "not the text of its files"
+            )
+        else:
+            start = 1 if attachment.start_line is None else attachment.start_line
+            room = MAX_ATTACHED_CHARACTERS - used - len(_attached(marker, ""))
+            try:
+                excerpt = folders.excerpt(attachment.path, start, attachment.end_line, room)
+            except ExcerptTooLongError:
+                raise _too_long() from None
+            body = excerpt.text
+            if attachment.start_line is not None or attachment.end_line is not None:
+                count = excerpt.line_count
+                end = count if attachment.end_line is None else attachment.end_line
+                if count == 0 and start == 1:
+                    notes.append(f"{attachment.path!r} is empty")
+                else:
+                    if not 1 <= start <= count or end < start:
+                        raise SandboxError(
+                            f"lines {start}-{end} are not in {attachment.path!r}, "
+                            f"which has {count} lines"
+                        )
+                    if end > count:
+                        end = count
+                        notes.append(
+                            f"attached lines {start}-{end} of {attachment.path!r}, "
+                            f"which has {count} lines"
+                        )
+                    marker += f' lines="{start}-{end}"'
+        part = _attached(marker, body)
         parts.append(part)
         used += len(part)
-    if used > MAX_ATTACHED_CHARACTERS:
-        raise _too_long()
-    return "".join(parts)
+        if used > MAX_ATTACHED_CHARACTERS:
+            raise _too_long()
+    return Attached("".join(parts), tuple(notes))
 
 
 def read_tools(folders: Folders) -> list[BaseTool]:

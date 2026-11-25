@@ -137,6 +137,9 @@ class SourceSandbox:
             raise SandboxError(f"{self._shown(path)!r} does not exist")
         return candidate
 
+    def is_directory(self, path: str) -> bool:
+        return self._resolve(path).is_dir()
+
     def _shown(self, path: str) -> str:
         if not self._mount:
             return path
