@@ -771,3 +771,185 @@ def test_the_reason_of_a_failed_update_is_shown_with_control_characters_written_
     assert result.exit_code == 1
     assert "\x1b" not in result.stderr
     assert "\\x1bc\\x07" in result.stderr
+
+
+def broken_run(
+    store: LocalRunStore, model: ScriptedChatModel, script: Script, tmp_path: Path, how: str
+) -> str:
+    script.results = [given(USERS, BOOKS)]
+    if how == "failed":
+        model.failing = {"REPORT"}
+    else:
+        model.limited = {"REPORT"}
+    flow = write_flow(tmp_path / "flow")
+    started = runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(flow)],
+        obj={"model_provider": provider_for(model)},
+    )
+    assert started.exit_code != 0
+    [run] = store.list_runs()
+    assert run.status in (RunStatus.FAILED, RunStatus.STOPPED)
+    assert row(store, run.id, "report").status is NodeStatus.FAILED
+    model.failing, model.limited = set(), set()
+    model.calls.clear()
+    script.structured.clear()
+    return run.id
+
+
+@pytest.mark.parametrize("how", ["failed", "limited"])
+def test_an_update_of_an_earlier_node_works_when_a_later_node_of_the_source_did_not_succeed(
+    store: LocalRunStore,
+    model: ScriptedChatModel,
+    script: Script,
+    tmp_path: Path,
+    how: str,
+) -> None:
+    source = broken_run(store, model, script, tmp_path, how)
+    script.replies = [text(NOTED)]
+    script.results = [given(USERS)]
+
+    result = tell(model, source, "auth", "--message", INFORMATION)
+
+    assert result.exit_code == 0, result.stderr
+    new = new_run_id(result)
+    assert store.get_run(new).status is RunStatus.SUCCEEDED
+    assert model.calls == ["AUTH", "AUTH", "REPORT", "REPORT"]
+    assert row(store, new, "report").status is NodeStatus.SUCCEEDED
+
+    asked = runner.invoke(
+        app,
+        ["node", "chat", source, "auth", "--message", "Is that all?"],
+        obj={"model_provider": provider_for(model)},
+    )
+
+    assert asked.exit_code == 1
+    assert "Only a run that succeeded" in asked.stderr
+
+
+def test_a_resume_of_an_update_does_not_run_a_later_node_that_finished_before_a_checkpoint_failed(
+    store: LocalRunStore,
+    model: ScriptedChatModel,
+    script: Script,
+    old_run: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script.results = [given(USERS)]
+    restore = trouble_in_the_checkpoint_write(monkeypatch, 3, OSError("disk full"), when="before")
+
+    result = tell(model, old_run, "list", "--message", INFORMATION)
+    restore()
+
+    assert result.exit_code == 1
+    new = new_run_id(result)
+    assert store.get_run(new).status is RunStatus.FAILED
+    assert model.calls == ["LIST", "LIST", "AUTH", "AUTH", "AUTH"]
+    model.calls.clear()
+
+    resumed = resume(model, new)
+
+    assert resumed.exit_code == 0, resumed.stderr
+    assert model.calls == ["REPORT", "REPORT"]
+    assert store.get_run(new).status is RunStatus.SUCCEEDED
+
+
+TOOL_DEFINITION = f"name: scanner\nimage: scanner:1@sha256:{'a' * 64}\nrun: [scanner]\n"
+
+
+def test_an_update_whose_later_tool_node_cannot_be_set_up_is_an_error_and_makes_no_run(
+    store: LocalRunStore,
+    model: ScriptedChatModel,
+    script: Script,
+    tmp_path: Path,
+    muninn_home: Path,
+    fake_docker: Any,
+) -> None:
+    (muninn_home / "tools").mkdir(parents=True)
+    (muninn_home / "tools" / "scanner.yaml").write_text(TOOL_DEFINITION, encoding="utf-8")
+    flow = write_flow(tmp_path / "flow")
+    flow.write_text(
+        flow.read_text(encoding="utf-8").replace(
+            "  - id: report\n",
+            "  - id: scanner\n    kind: tool\n    tool: scanner\n  - id: report\n",
+        ),
+        encoding="utf-8",
+    )
+    script.results = [given(USERS, BOOKS)]
+    started = runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(flow)],
+        obj={"model_provider": provider_for(model)},
+    )
+    assert started.exit_code == 0, started.output
+    [source] = store.list_runs()
+    model.calls.clear()
+    fake_docker.touch("server_down")
+    script.replies = [text(NOTED)]
+
+    result = tell(model, source.id, "auth", "--message", INFORMATION)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Docker cannot be reached" in result.stderr
+    assert model.calls == []
+    assert store.list_runs() == [source]
+
+
+@pytest.mark.parametrize("trouble", [KeyboardInterrupt(), OSError("disk full")])
+def test_a_resume_of_an_update_whose_flow_was_never_saved_is_refused_without_a_traceback(
+    store: LocalRunStore,
+    model: ScriptedChatModel,
+    script: Script,
+    old_run: str,
+    monkeypatch: pytest.MonkeyPatch,
+    trouble: BaseException,
+) -> None:
+    write = LocalRunStore.write_flow
+
+    def troubled(self: LocalRunStore, run_id: str, text: str) -> None:
+        if run_id != old_run:
+            raise trouble
+        write(self, run_id, text)
+
+    monkeypatch.setattr(LocalRunStore, "write_flow", troubled)
+
+    result = tell(model, old_run, "auth", "--message", INFORMATION)
+    monkeypatch.setattr(LocalRunStore, "write_flow", write)
+
+    new = new_run_id(result)
+    assert store.get_run(new).status in (RunStatus.STOPPED, RunStatus.FAILED)
+
+    refused = resume(model, new)
+
+    assert refused.exit_code == 1
+    assert isinstance(refused.exception, SystemExit)
+    assert f"again from run {old_run}" in refused.stderr
+    assert model.calls == []
+
+
+@pytest.mark.parametrize(
+    ("trouble", "code", "status"),
+    [(KeyboardInterrupt(), 130, RunStatus.STOPPED), (OSError("disk full"), 1, RunStatus.FAILED)],
+)
+def test_the_answer_is_printed_when_the_checkpoint_write_after_the_new_result_fails(
+    store: LocalRunStore,
+    model: ScriptedChatModel,
+    script: Script,
+    old_run: str,
+    monkeypatch: pytest.MonkeyPatch,
+    trouble: BaseException,
+    code: int,
+    status: RunStatus,
+) -> None:
+    script.replies = [text(NOTED)]
+    script.results = [given(USERS)]
+    restore = trouble_in_the_checkpoint_write(monkeypatch, 3, trouble, when="before")
+
+    result = tell(model, old_run, "auth", "--message", INFORMATION)
+    restore()
+
+    assert result.exit_code == code, result.stderr
+    assert result.stdout == NOTED + "\n"
+    new = new_run_id(result)
+    assert store.get_run(new).status is status
+    assert f"Run {new}: {status}." in result.stderr
