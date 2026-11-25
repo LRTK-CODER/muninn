@@ -1,4 +1,3 @@
-import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -337,7 +336,7 @@ def test_a_failed_exchange_ends_the_run_failed_with_nothing_to_resume(env: Env) 
     assert env.store.read_node_result(new.id, "auth") == env.store.read_node_result(old.id, "auth")
     users = [m for m in env.store.read_messages(new.id, "auth") if m["role"] == "user"]
     assert [m["content"] for m in users] == [QUESTION]
-    with pytest.raises(RunNotResumableError, match="nothing to resume"):
+    with pytest.raises(RunNotResumableError, match="Ask again from run"):
         env.engine.resume(new.id)
 
 
@@ -349,7 +348,7 @@ def test_a_usage_limit_stops_the_run_with_nothing_to_resume(env: Env) -> None:
 
     assert new.status is RunStatus.STOPPED
     assert new.stop_reason == "usage limit reached for AUTH"
-    with pytest.raises(RunNotResumableError, match="nothing to resume"):
+    with pytest.raises(RunNotResumableError, match="Ask again from run"):
         env.engine.resume(new.id)
 
 
@@ -367,31 +366,44 @@ def test_an_interrupt_stops_the_run(env: Env) -> None:
     assert new.stop_reason == "interrupted"
 
 
-def test_an_interrupt_between_the_checkpoint_writes_leaves_nothing_a_resume_would_run(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("trouble", "status", "reason"),
+    [
+        (KeyboardInterrupt(), RunStatus.STOPPED, "interrupted"),
+        (OSError("disk full"), RunStatus.FAILED, "disk full"),
+    ],
+)
+def test_a_trouble_between_the_checkpoint_writes_ends_the_run_and_leaves_nothing_to_resume(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    trouble: BaseException,
+    status: RunStatus,
+    reason: str,
 ) -> None:
     old = env.start()
+    before = (record_of(env, old.id), files_of(env, old.id))
     saver = type(env.engine.checkpointer)
     put = saver.put
     writes: list[str] = []
 
-    def interrupted_after_the_second_write(self: Any, *args: Any, **kwargs: Any) -> Any:
+    def troubled_after_the_second_write(self: Any, *args: Any, **kwargs: Any) -> Any:
         written = put(self, *args, **kwargs)
         writes.append("put")
         if len(writes) == 2:
-            raise KeyboardInterrupt
+            raise trouble
         return written
 
-    monkeypatch.setattr(saver, "put", interrupted_after_the_second_write)
-    with pytest.raises(KeyboardInterrupt):
-        env.engine.chat(old.id, "auth", QUESTION)
+    monkeypatch.setattr(saver, "put", troubled_after_the_second_write)
+    new = env.engine.chat(old.id, "auth", QUESTION).run
     monkeypatch.setattr(saver, "put", put)
-    [new] = [run for run in env.store.list_runs() if run.id != old.id]
     calls = len(env.model.calls)
 
-    with contextlib.suppress(RunNotResumableError):
+    assert new.status is status
+    assert new.stop_reason == reason
+    assert env.store.get_run(new.id).status is status
+    assert (record_of(env, old.id), files_of(env, old.id)) == before
+    with pytest.raises(RunNotResumableError, match="Ask again from run"):
         env.engine.resume(new.id)
-
     assert len(env.model.calls) == calls
 
 
@@ -405,7 +417,7 @@ def test_a_reached_budget_stops_the_run_before_the_next_call(env: Env) -> None:
     assert new.stop_reason is not None
     assert new.stop_reason.startswith("budget of $0.00001 reached")
     assert len(sent) == 1
-    with pytest.raises(RunNotResumableError, match="nothing to resume"):
+    with pytest.raises(RunNotResumableError, match="Ask again from run"):
         env.engine.resume(new.id)
 
 
