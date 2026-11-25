@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from langchain_core.tools import BaseTool
 
-from folder_cases import UNSENDABLE_NOTE, list_with_unencodable_name
+from folder_cases import UNSENDABLE_MARK, UNSENDABLE_NOTE, list_with_unencodable_name
 from muninn.flow.tools import (
     EXCERPT_CHUNK_CHARACTERS,
     SandboxError,
@@ -326,6 +326,7 @@ def test_the_note_constant_holds_the_line_the_agent_is_shown() -> None:
     from muninn.flow import tools as module
 
     assert module.UNSENDABLE_NOTE == UNSENDABLE_NOTE
+    assert module.UNSENDABLE_MARK == UNSENDABLE_MARK
 
 
 def test_a_reply_that_can_be_sent_comes_back_as_the_same_string() -> None:
@@ -344,7 +345,9 @@ def test_list_files_escapes_a_name_that_is_not_utf8_and_says_so(
 
     reply = tools["list_files"].invoke({})
 
-    assert reply == "README.md\napi/\nimage.bin\nnotes\\udcff.txt\n" + UNSENDABLE_NOTE
+    assert reply == (
+        "README.md\napi/\nimage.bin\nnotes\\udcff.txt" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
+    )
     reply.encode("utf-8")
 
 
@@ -356,7 +359,7 @@ def test_a_tool_reply_with_a_lone_surrogate_is_escaped_and_says_so(
 
     reply = tools["grep"].invoke({"pattern": "hit"})
 
-    assert reply == "bad\\udcff.py:1:hit\n" + UNSENDABLE_NOTE
+    assert reply == "bad\\udcff.py:1:hit" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
     reply.encode("utf-8")
 
 
@@ -366,7 +369,9 @@ def test_an_error_reply_with_a_lone_surrogate_is_escaped_and_says_so(source: Pat
     reply = tools["grep"].invoke({"pattern": "[\udcff-a"})
 
     assert reply == (
-        "error: invalid regular expression: bad character range \\udcff-a at position 1\n"
+        "error: invalid regular expression: bad character range \\udcff-a at position 1"
+        + UNSENDABLE_MARK
+        + "\n"
         + UNSENDABLE_NOTE
     )
     reply.encode("utf-8")
@@ -415,7 +420,9 @@ def test_a_real_file_with_a_name_that_is_not_utf8_is_listed_escaped_with_the_not
 
     reply = tools["list_files"].invoke({})
 
-    assert reply == "README.md\napi/\nimage.bin\nnotes\\udcff.txt\n" + UNSENDABLE_NOTE
+    assert reply == (
+        "README.md\napi/\nimage.bin\nnotes\\udcff.txt" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
+    )
     reply.encode("utf-8")
 
 
@@ -427,7 +434,7 @@ def test_a_real_file_with_a_name_that_is_not_utf8_is_named_escaped_by_grep(
 
     reply = tools["grep"].invoke({"pattern": "^hit$"})
 
-    assert reply == "notes\\udcff.txt:1:hit\n" + UNSENDABLE_NOTE
+    assert reply == "notes\\udcff.txt:1:hit" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
     reply.encode("utf-8")
 
 
@@ -439,3 +446,53 @@ def test_reading_a_normal_file_next_to_a_name_that_is_not_utf8_is_unchanged(
     tools = {t.name: t for t in build_tools(sandbox, ["read_file"])}
 
     assert tools["read_file"].invoke({"path": "README.md"}) == sandbox.read_file("README.md")
+
+
+def test_an_error_reply_with_such_a_character_still_starts_with_error_and_marks_its_first_line(
+    source: Path,
+) -> None:
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["grep"])}
+
+    reply = tools["grep"].invoke({"pattern": "[\udcff-a"})
+
+    assert reply.startswith("error: ")
+    assert reply.split("\n")[0].endswith(UNSENDABLE_MARK)
+
+
+def test_a_name_that_is_not_utf8_is_told_apart_from_one_that_spells_its_escape(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (source / "notes\\udcff.txt").write_text("hit\n", encoding="utf-8")
+    list_with_unencodable_name(monkeypatch, source)
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["list_files"])}
+
+    lines = tools["list_files"].invoke({}).split("\n")
+
+    assert lines[3:5] == ["notes\\udcff.txt", "notes\\udcff.txt" + UNSENDABLE_MARK]
+    assert lines[3] != lines[4]
+
+
+def test_a_real_file_with_a_name_that_is_not_utf8_is_told_apart_from_its_escape_twin(
+    source_with_a_name_that_is_not_utf8: tuple[Path, str],
+) -> None:
+    source, _ = source_with_a_name_that_is_not_utf8
+    (source / "notes\\udcff.txt").write_text("miss\n", encoding="utf-8")
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["list_files", "grep"])}
+
+    listing = tools["list_files"].invoke({}).split("\n")
+    matches = tools["grep"].invoke({"pattern": "^hit$"})
+
+    assert listing[3:5] == ["notes\\udcff.txt", "notes\\udcff.txt" + UNSENDABLE_MARK]
+    assert listing[3] != listing[4]
+    assert matches == "notes\\udcff.txt:1:hit" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
+
+
+def test_a_long_reply_that_can_be_sent_is_checked_without_copying_it() -> None:
+    from muninn.flow.tools import sendable
+
+    reply = "x" * 15_000_000
+
+    used, result = peak_of(lambda: sendable(reply))
+
+    assert result is reply
+    assert used < 1_000_000

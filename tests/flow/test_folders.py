@@ -11,6 +11,7 @@ from folder_cases import (
     SECOND_TURN,
     SECRET,
     SUBAGENT_CASES,
+    UNSENDABLE_MARK,
     UNSENDABLE_NOTE,
     Case,
     first_turn,
@@ -600,7 +601,7 @@ def test_the_list_files_tool_escapes_a_name_that_is_not_utf8_and_says_so(
 
     listing = tools["list_files"].invoke({"path": "/target/pkg"})
 
-    assert listing == "notes\\udcff.txt\n" + UNSENDABLE_NOTE
+    assert listing == "notes\\udcff.txt" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
     listing.encode("utf-8")
 
 
@@ -612,7 +613,9 @@ def test_the_error_reply_of_a_folder_tool_with_a_lone_surrogate_is_escaped_and_s
     reply = tools["grep"].invoke({"pattern": "[\udcff-a", "path": "/target"})
 
     assert reply == (
-        "error: invalid regular expression: bad character range \\udcff-a at position 1\n"
+        "error: invalid regular expression: bad character range \\udcff-a at position 1"
+        + UNSENDABLE_MARK
+        + "\n"
         + UNSENDABLE_NOTE
     )
     reply.encode("utf-8")

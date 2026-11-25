@@ -12,9 +12,11 @@ from muninn.flow.tools import SourceSandbox, build_tools
 
 SECRET = "OUTSIDE-SECRET"
 SKILL = "/skills/security-audit"
+UNSENDABLE_MARK = "  [muninn: not UTF-8]"
 UNSENDABLE_NOTE = (
-    "... muninn: a name in this reply is not UTF-8. Each character that cannot be sent is "
-    "written as a \\uXXXX escape, and the entry cannot be opened by the name as written here."
+    "... muninn: a line marked [muninn: not UTF-8] holds a name that is not UTF-8. "
+    "Each character that cannot be sent is written as a \\uXXXX escape, "
+    "and the entry cannot be opened by the name as written there."
 )
 STRAY_PATHS = ("/notes.md", "/.notes", "/outputx", "/record", "/target", "/output")
 
