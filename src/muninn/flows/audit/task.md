@@ -1,6 +1,12 @@
 Use the security-audit skill in /skills/security-audit in full audit mode on the codebase in /target. Profile: standard. There are no prior runs. Write the output to /output, which is outside the target.
 
-This run is non-interactive: do not ask questions, and where the skill would ask, take its default. No OS sandbox that meets the skill's execution controls is available and you have no shell, so do not run target code and apply the skill's rule for that case.
+This run is non-interactive: do not ask questions, and where the skill would ask, take its default.
+
+No OS sandbox that meets the skill's execution controls is available and you have no shell, so no target code runs in this audit. That does not stop the audit. The skill's rule for this case is to work from the source and to report the missing sandbox as a `needs_validation` blocker. Apply it this way:
+
+- Carry out all six phases of the skill by reading the source: reconnaissance with its seeded coverage ledger, the coverage-led hunting waves with their critics, candidate validation, the structured output, independent record verification, and the report.
+- Record a lead that the source supports and that only a run could settle as `needs_validation`. Its blocker is the missing sandbox, and it carries a safe validation plan. Write no `confirmed` record: muninn refuses one.
+- Do not end the run as `incomplete`, skip a phase, or leave `coverage-ledger.json` or `findings.json` empty because there is no sandbox, no `scratch/` or `artifacts/` folder, or no promotion procedure. `incomplete` remains for the other cases that the skill names, such as a budget that runs out.
 
 How this platform maps to the skill:
 
