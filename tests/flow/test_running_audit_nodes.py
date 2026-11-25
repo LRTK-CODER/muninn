@@ -2057,7 +2057,7 @@ def test_an_error_text_that_holds_a_clean_verdict_is_not_taken_as_the_critic_ver
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     [_, correction] = muninn_messages(env, run)
     assert "coverage round 1 of 2" in correction
-    assert len(critic_requests(env)) == 3
+    assert env.script.critic_calls == 3
     result = audit_result(env, run)
     assert result.coverage_critic is not None
     assert result.coverage_critic.corrections == 1
