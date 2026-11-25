@@ -1,3 +1,4 @@
+import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -364,6 +365,34 @@ def test_an_interrupt_stops_the_run(env: Env) -> None:
 
     assert new.status is RunStatus.STOPPED
     assert new.stop_reason == "interrupted"
+
+
+def test_an_interrupt_between_the_checkpoint_writes_leaves_nothing_a_resume_would_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = env.start()
+    saver = type(env.engine.checkpointer)
+    put = saver.put
+    writes: list[str] = []
+
+    def interrupted_after_the_second_write(self: Any, *args: Any, **kwargs: Any) -> Any:
+        written = put(self, *args, **kwargs)
+        writes.append("put")
+        if len(writes) == 2:
+            raise KeyboardInterrupt
+        return written
+
+    monkeypatch.setattr(saver, "put", interrupted_after_the_second_write)
+    with pytest.raises(KeyboardInterrupt):
+        env.engine.chat(old.id, "auth", QUESTION)
+    monkeypatch.setattr(saver, "put", put)
+    [new] = [run for run in env.store.list_runs() if run.id != old.id]
+    calls = len(env.model.calls)
+
+    with contextlib.suppress(RunNotResumableError):
+        env.engine.resume(new.id)
+
+    assert len(env.model.calls) == calls
 
 
 def test_a_reached_budget_stops_the_run_before_the_next_call(env: Env) -> None:

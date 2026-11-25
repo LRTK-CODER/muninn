@@ -116,6 +116,38 @@ def test_a_failed_exchange_exits_1_and_prints_no_answer(
     assert "resume" not in result.stderr.lower()
 
 
+REFUSAL = "I can't help with that."
+
+
+def refused() -> AIMessage:
+    return AIMessage(
+        content=[{"type": "refusal", "refusal": REFUSAL}],
+        usage_metadata={"input_tokens": 100, "output_tokens": 5, "total_tokens": 105},
+    )
+
+
+def test_a_reply_without_answer_text_is_not_reported_as_an_answer(
+    store: LocalRunStore, model: ScriptedChatModel, old_run: str
+) -> None:
+    answers_with(model, refused())
+
+    result = chat(model, old_run, "auth", "--message", QUESTION)
+
+    assert result.exit_code != 0 or result.stdout.strip() != ""
+
+
+def test_a_refusal_in_the_reply_is_not_lost(
+    store: LocalRunStore, model: ScriptedChatModel, old_run: str
+) -> None:
+    answers_with(model, refused())
+
+    result = chat(model, old_run, "auth", "--message", QUESTION)
+
+    new = new_run_id(result)
+    stored = " ".join(str(line["content"]) for line in store.read_messages(new, "auth"))
+    assert REFUSAL in result.stdout + result.stderr + stored
+
+
 def test_a_reached_budget_exits_130_before_the_next_call(
     store: LocalRunStore, model: ScriptedChatModel, old_run: str
 ) -> None:
