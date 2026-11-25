@@ -76,6 +76,34 @@ def ledger_unit(
     return unit
 
 
+def attempt_of(agent_id: str) -> dict[str, Any]:
+    return {
+        "wave": 1,
+        "status": "covered",
+        "agent_id": agent_id,
+        "reviewed_paths": ["src/router.ts"],
+        "local_checks": [source_check(agent_id)],
+        "result_fingerprints": [],
+        "unresolved": [],
+        "reassignment_reason": "The first hunter stopped before the handler.",
+    }
+
+
+def reassigned_ledger(scripts: SkillScripts, fingerprints: tuple[str, ...], old: str) -> str:
+    """A ledger whose first unit was reassigned: hunter-2 owns it now, `old` owned it before."""
+    units = [
+        ledger_unit(scripts.coverage_id(refs), refs, fingerprints[index : index + 1])
+        for index, refs in enumerate(ALL_REFS)
+    ]
+    units[0].update(
+        wave=2,
+        agent_id="hunter-2",
+        attempts=[attempt_of(old)],
+        local_checks=[source_check("hunter-2")],
+    )
+    return scripts.sorted_ledger(json.dumps(units))
+
+
 def source_point(
     kind: str = "entrypoint", file: str = "src/handler.c", line: int = 10
 ) -> dict[str, Any]:

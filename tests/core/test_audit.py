@@ -1,5 +1,8 @@
+import re
+
 import pytest
 
+from muninn.core import audit as core_audit
 from muninn.core.audit import (
     NOT_RUN,
     OUTPUT_CAP_BYTES,
@@ -9,6 +12,7 @@ from muninn.core.audit import (
     unfinished_unit_problems,
 )
 from muninn.core.results import RESULT_SCHEMAS, AuditOutput, parse_result
+from muninn.core.skills import skill_path
 
 
 def unit(coverage_id: str, *fingerprints: str) -> dict[str, object]:
@@ -258,3 +262,121 @@ def test_the_confirmed_problems_are_capped() -> None:
     assert len(problems) == 21
     assert "fp-0" in problems[0]
     assert "5 more problems" in problems[-1]
+
+
+def owned(coverage_id: str, agent_id: str | None, *attempts: str) -> dict[str, object]:
+    return {
+        "coverage_id": coverage_id,
+        "agent_id": agent_id,
+        "attempts": [{"agent_id": earlier} for earlier in attempts],
+    }
+
+
+@pytest.mark.parametrize(
+    "agent_id",
+    ["hunter-1", "a", "0", "a_b-c", "x" * 64, "conn", "com0", "lpt10", "nulls"],
+)
+def test_a_canonical_lowercase_agent_id_is_accepted(agent_id: str) -> None:
+    assert core_audit.is_agent_id(agent_id)
+
+
+REFUSED_AGENT_IDS = ["", "Hunter-1", "hunter 1", "hunter/1", "../x", "-a", "_a", "x" * 65]
+REFUSED_AGENT_IDS += [
+    "a\n",
+    "caf\u00e9",
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "com1",
+    "com9",
+    "lpt1",
+    "lpt9",
+]
+
+
+@pytest.mark.parametrize("agent_id", REFUSED_AGENT_IDS)
+def test_an_agent_id_the_skill_would_refuse_is_refused(agent_id: str) -> None:
+    assert not core_audit.is_agent_id(agent_id)
+
+
+def skill_pattern(name: str) -> str:
+    source = (skill_path("security-audit") / "validate-coverage-ledger.cjs").read_text("utf-8")
+    found = re.search(rf"^const {name} = /(.*)/;$", source, re.MULTILINE)
+    assert found is not None
+    return found.group(1)
+
+
+def test_the_agent_id_rule_is_the_skills_rule() -> None:
+    assert core_audit.AGENT_ID_PATTERN.pattern == skill_pattern("AGENT_ID_PATTERN")
+    assert core_audit.RESERVED_AGENT_ID.pattern == skill_pattern("WINDOWS_RESERVED_AGENT_ID")
+
+
+def test_a_unit_whose_agent_was_started_has_no_problem() -> None:
+    units = [owned("u1", "hunter-1"), owned("u2", "hunter-2", "hunter-1")]
+
+    assert core_audit.agent_id_problems(units, {"hunter-1", "hunter-2"}) == []
+
+
+@pytest.mark.parametrize("status", ["planned", "deferred", "out_of_scope"])
+def test_a_unit_with_no_agent_has_no_problem(status: str) -> None:
+    unit = {**owned("u1", None), "status": status}
+
+    assert core_audit.agent_id_problems([unit, {"coverage_id": "u2"}], set()) == []
+
+
+def test_a_unit_whose_agent_was_not_started_is_named_with_the_id_and_what_to_do() -> None:
+    problems = core_audit.agent_id_problems(
+        [owned("u1", "hunter1"), owned("u2", "hunter-2")], {"hunter-2"}
+    )
+
+    assert len(problems) == 1
+    assert "u1" in problems[0]
+    assert "hunter1" in problems[0]
+    assert "no sub-agent was started with that agent_id" in problems[0]
+    assert "spawn_subagent" in problems[0]
+    assert "pass agent_id" in problems[0]
+    assert "correct the ledger" in problems[0]
+
+
+def test_an_agent_in_an_attempt_that_was_not_started_is_a_problem_of_its_unit() -> None:
+    problems = core_audit.agent_id_problems([owned("u1", "hunter-2", "old-1")], {"hunter-2"})
+
+    assert len(problems) == 1
+    assert "u1" in problems[0]
+    assert "old-1" in problems[0]
+    assert "hunter-2" not in problems[0]
+
+
+def test_one_unit_with_two_unstarted_agents_is_one_problem_naming_both() -> None:
+    problems = core_audit.agent_id_problems(
+        [owned("u1", "hunter-2", "old-1", "old-1", "old-2")], set()
+    )
+
+    assert len(problems) == 1
+    assert problems[0].count("old-1") == 1
+    assert all(name in problems[0] for name in ("hunter-2", "old-1", "old-2"))
+
+
+def test_a_unit_without_a_coverage_id_is_named_by_position() -> None:
+    problems = core_audit.agent_id_problems([owned("u1", None), {"agent_id": "ghost-1"}], set())
+
+    assert len(problems) == 1
+    assert "position 1" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "units",
+    [None, "units", {}, [1, None, "x", {"agent_id": 5}, {"agent_id": [], "attempts": "x"}]],
+)
+def test_agent_id_problems_never_raise_on_malformed_shapes(units: object) -> None:
+    assert core_audit.agent_id_problems(units, set()) == []
+
+
+def test_agent_id_problems_are_capped_with_a_count_of_the_rest() -> None:
+    units = [owned(f"u{index}", f"ghost-{index}") for index in range(25)]
+
+    problems = core_audit.agent_id_problems(units, set())
+
+    assert len(problems) == 21
+    assert "5 more" in problems[20]

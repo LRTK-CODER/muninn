@@ -559,6 +559,29 @@ def test_sub_agent_records_replace_by_number_and_list_in_number_order(
     assert started.list_subagents(RUN_ID, "other") == []
 
 
+def test_a_sub_agent_record_keeps_its_agent_id(started: LocalRunStore) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1, agent_id="hunter-1"))
+    started.save_subagent(RUN_ID, "audit", subagent(2))
+
+    [first, second] = started.list_subagents(RUN_ID, "audit")
+
+    assert (first.agent_id, second.agent_id) == ("hunter-1", None)
+
+
+def test_a_sub_agent_record_stored_without_an_agent_id_still_loads(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1))
+    [path] = muninn_home.rglob("agent.json")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored.pop("agent_id", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [record] = started.list_subagents(RUN_ID, "audit")
+
+    assert record.agent_id is None
+
+
 def test_each_sub_agent_has_its_own_conversation(started: LocalRunStore) -> None:
     started.append_message(RUN_ID, "audit", {"role": "muninn", "content": "task"})
     started.append_subagent_message(RUN_ID, "audit", 1, {"role": "main", "content": "one"})

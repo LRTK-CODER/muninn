@@ -2,6 +2,7 @@ import json
 import re
 import shutil
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -264,6 +265,61 @@ def test_node_show_with_a_sub_agent_number_prints_only_that_conversation(
     assert f"[assistant] answer to {prompt}" in shown.output
     assert [p for p in SUB_PROMPTS if p in shown.output] == [prompt]
     assert TASK not in shown.output
+
+
+def show_subagent(run_id: str, number: int = 1) -> str:
+    shown = runner.invoke(app, ["node", "show", run_id, "audit", "--subagent", str(number)])
+    assert shown.exit_code == 0, shown.output
+    return shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_with_a_sub_agent_number_prints_its_agent_id(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, *_] = store.list_subagents(run.id, "audit")
+    store.save_subagent(run.id, "audit", replace(first, agent_id="hunter-1"))
+
+    lines = show_subagent(run.id, first.number).splitlines()
+
+    assert lines[0].startswith(f"Sub-agent {first.number} of node audit of run {run.id}: done (")
+    assert lines[1] == "Agent ID: hunter-1"
+    assert lines[2:4] == ["", "Conversation:"]
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_writes_out_a_control_character_in_a_stored_agent_id(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, *_] = store.list_subagents(run.id, "audit")
+    store.save_subagent(run.id, "audit", replace(first, agent_id="hunter\x1b[2J"))
+
+    output = show_subagent(run.id, first.number)
+
+    assert "\x1b" not in output
+    assert "Agent ID: hunter\\x1b[2J" in output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_of_a_sub_agent_without_an_agent_id_prints_no_such_line(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, *_] = store.list_subagents(run.id, "audit")
+    assert replace(first, agent_id=None) == first
+
+    lines = show_subagent(run.id, first.number).splitlines()
+
+    assert "Agent ID" not in "\n".join(lines)
+    assert lines[1:3] == ["", "Conversation:"]
 
 
 @pytest.mark.usefixtures("skill_copy")

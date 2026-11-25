@@ -15,8 +15,10 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from audit_fixtures import (
+    ALL_REFS,
     confirmed_record,
     needs_validation_record,
+    reassigned_ledger,
     rejected_record,
     valid_ledger,
     valid_records,
@@ -2167,3 +2169,216 @@ def test_the_correction_sends_a_unit_outside_the_scope_to_the_ledger_as_out_of_s
     assert "out_of_scope" in correction
     assert "outside the review scope" in correction
     assert "no hunter" in correction
+
+
+HUNTER = "hunter-1"
+SCRIPTS = NodeSkillScripts(skill_path("security-audit"))
+
+
+def hunt(agent_id: str | None = HUNTER, prompt: str = "HUNT check the router") -> tuple[str, Any]:
+    return spawn(prompt, **({} if agent_id is None else {"agent_id": agent_id}))
+
+
+def unhunted_writes(*, architecture: bool = False) -> AIMessage:
+    return output_writes(valid_records(), architecture=architecture)
+
+
+def unit_ids() -> list[str]:
+    return [SCRIPTS.coverage_id(refs) for refs in ALL_REFS]
+
+
+def test_a_ledger_unit_that_names_an_agent_nobody_started_goes_back_with_the_unit_and_the_id(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: unhunted_writes(),
+        stop,
+        lambda messages: calls(hunt()),
+        stop,
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, correction] = muninn_messages(env, run)
+    assert task == first_message(run)
+    assert correction.startswith("muninn checked the output folder after you stopped")
+    for coverage_id in unit_ids():
+        assert f"Coverage ledger unit {coverage_id} names agent_id {HUNTER}" in correction
+    assert "no sub-agent was started with that agent_id" in correction
+    assert "spawn_subagent" in correction
+    assert "This is correction 1 of 2" in correction
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.agent_id == HUNTER
+
+
+def test_a_ledger_that_still_names_an_agent_nobody_started_after_two_rounds_fails_the_node(
+    env: Env,
+) -> None:
+    env.script.main = [lambda messages: unhunted_writes(), stop]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.error is not None
+    assert "did not pass muninn's check" in node.error
+    assert f"names agent_id {HUNTER}" in node.error
+    assert env.store.read_node_result(run.id, "audit") is None
+
+
+def test_a_unit_whose_agent_was_started_passes_with_no_correction(env: Env) -> None:
+    env.script.main = [lambda messages: calls(hunt()), lambda messages: unhunted_writes()]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.agent_id, record.status) == (HUNTER, SubagentStatus.DONE)
+
+
+def test_a_sub_agent_started_without_an_agent_id_has_none_and_the_call_is_as_before(
+    env: Env,
+) -> None:
+    env.script.main = [lambda messages: calls(hunt(None)), stop]
+
+    env.start()
+
+    assert main_replies(env) == ["answer to HUNT check the router"]
+    [record] = env.store.list_subagents(env.store.list_runs()[-1].id, "audit")
+    assert record.agent_id is None
+
+
+def test_a_sub_agent_that_started_and_failed_still_counts_as_started(env: Env) -> None:
+    env.script.sub = fail_unit_two(ModelCallError("API call failed: overloaded"))
+    env.script.main = [
+        lambda messages: calls(hunt(HUNTER, "UNIT-2 hunt")),
+        lambda messages: unhunted_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.agent_id, record.status) == (HUNTER, SubagentStatus.FAILED)
+
+
+def test_a_sub_agent_that_was_refused_adds_no_agent_id(env: Env) -> None:
+    refused = spawn("UNIT-1", attachments=[{"path": "/target/nope.py"}], agent_id=HUNTER)
+    env.script.main = [
+        lambda messages: calls(refused),
+        lambda messages: unhunted_writes(),
+        stop,
+        lambda messages: calls(hunt()),
+        stop,
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert f"names agent_id {HUNTER}" in correction
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.agent_id == HUNTER
+
+
+def test_a_second_call_with_the_same_agent_id_starts_no_sub_agent(env: Env) -> None:
+    env.script.main = [
+        lambda messages: calls(hunt()),
+        lambda messages: calls(hunt(HUNTER, "HUNT again")),
+        lambda messages: unhunted_writes(),
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [reply] = [output.text for output in tool_outputs(env.requests("main")[2].messages)][1:]
+    assert reply.startswith("error: no sub-agent started: ")
+    assert HUNTER in reply
+    assert len(env.requests("research", "general")) == 1
+    assert [r.agent_id for r in env.store.list_subagents(run.id, "audit")] == [HUNTER]
+
+
+def test_two_calls_of_one_reply_with_the_same_agent_id_start_one_sub_agent(env: Env) -> None:
+    env.script.main = [lambda messages: calls(hunt(), hunt(HUNTER, "HUNT twice")), stop]
+
+    env.start()
+
+    replies = sorted(reply[:30] for reply in main_replies(env))
+    assert replies[1:] == ["error: no sub-agent started: "]
+    assert len(env.requests("research", "general")) == 1
+
+
+@pytest.mark.parametrize(
+    "agent_id", ["Hunter-1", "hunter 1", "hunter/1", "../x", "", "con", "nul", "x" * 65]
+)
+def test_an_agent_id_the_skill_would_refuse_starts_no_sub_agent(env: Env, agent_id: str) -> None:
+    env.script.main = [lambda messages: calls(hunt(agent_id)), stop]
+
+    env.start()
+
+    [reply] = main_replies(env)
+    assert reply.startswith("error: no sub-agent started: ")
+    assert "agent_id" in reply
+    assert env.requests("research", "general") == []
+    assert env.store.list_subagents(env.store.list_runs()[-1].id, "audit") == []
+
+
+def reassigned_writes() -> AIMessage:
+    ledger = reassigned_ledger(SCRIPTS, FINGERPRINTS, "old-1")
+    return output_writes(valid_records(), ledger=ledger)
+
+
+def test_an_agent_of_an_archived_attempt_that_nobody_started_goes_back_the_same_way(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: calls(hunt(HUNTER), hunt("hunter-2", "HUNT again")),
+        lambda messages: reassigned_writes(),
+        stop,
+        lambda messages: calls(hunt("old-1", "HUNT the first attempt")),
+        stop,
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert f"Coverage ledger unit {unit_ids()[0]} names agent_id old-1" in correction
+    assert HUNTER not in correction
+    assert "hunter-2" not in correction
+
+
+def complete_hunted(messages: Sequence[BaseMessage]) -> AIMessage:
+    writes = output_writes(valid_records(), architecture=True)
+    return calls(hunt(), *[(call["name"], call["args"]) for call in writes.tool_calls])
+
+
+def test_the_final_critic_has_no_agent_id_and_a_ledger_naming_an_unstarted_id_is_still_refused(
+    env: Env,
+) -> None:
+    ghosts = valid_ledger(SCRIPTS, FINGERPRINTS).replace(HUNTER, "ghost-9")
+    env.script.main = [
+        complete_hunted,
+        stop,
+        lambda messages: output_writes(valid_records(), architecture=True, ledger=ghosts),
+        stop,
+        lambda messages: output_writes(valid_records(), architecture=True),
+        stop,
+    ]
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, coverage_round, ghost_round] = muninn_messages(env, run)
+    assert "coverage round 1 of 2" in coverage_round
+    assert "names agent_id ghost-9" in ghost_round
+    assert len(critic_requests(env)) == 2
+    assert [(r.number, r.agent_id) for r in env.store.list_subagents(run.id, "audit")] == [
+        (1, HUNTER),
+        (2, None),
+        (3, None),
+    ]
