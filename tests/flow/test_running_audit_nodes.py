@@ -412,7 +412,7 @@ def test_the_tokens_and_cost_of_the_node_count_every_model_call(env: Env) -> Non
     assert roles.count("assistant") == len(env.requests("main"))
 
 
-def test_the_summary_replaces_older_messages_in_later_main_calls(env: Env) -> None:
+def test_the_summary_replaces_older_messages_but_not_the_task_in_later_main_calls(env: Env) -> None:
     env.script.main = [
         lambda messages: calls(("read_file", {"path": "/target/app.py"})),
         lambda messages: calls(("read_file", {"path": "/target/db.py"})),
@@ -421,10 +421,11 @@ def test_the_summary_replaces_older_messages_in_later_main_calls(env: Env) -> No
 
     run = env.start(summary_trigger_tokens=1)
 
-    last = env.requests("main")[-1].messages
-    assert any("SUMMARY of the audit so far" in message.text for message in last)
-    assert first_message(run) not in [message.text for message in last]
-    assert len(last) <= 2 + KEPT
+    last = [str(message.text) for message in env.requests("main")[-1].messages]
+    [summary] = [at for at, text in enumerate(last) if "SUMMARY of the audit so far" in text]
+    assert last.count(first_message(run)) == 1
+    assert last.index(first_message(run)) < summary
+    assert len(last) <= 3 + KEPT
     lines = env.store.read_messages(run.id, "audit")
     assert [line["content"] for line in lines].count(first_message(run)) == 1
 
