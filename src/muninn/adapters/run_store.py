@@ -14,6 +14,7 @@ from muninn.core.errors import (
     ProjectChangedError,
     ProjectExistsError,
     ProjectNotFoundError,
+    RunIdTakenError,
     RunInProgressError,
     RunNotFoundError,
 )
@@ -202,6 +203,28 @@ class LocalRunStore:
         if removal.directory is not None:
             _remove_tree(removal.directory)
 
+    def create_run(self, run: Run) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", _run_row(run)
+                )
+        except sqlite3.IntegrityError:
+            with self._connect() as conn:
+                row = conn.execute("SELECT project FROM runs WHERE id = ?", (run.id,)).fetchone()
+            if row is None:
+                raise
+            if row["project"] != run.project:
+                self._drop_empty_run_dir(run)
+            raise RunIdTakenError(f"run id {run.id} is taken") from None
+
+    def _drop_empty_run_dir(self, run: Run) -> None:
+        directory = self._run_dir(run)
+        with suppress(OSError):
+            if [entry.name for entry in directory.iterdir()] == [LOCK_FILE]:
+                (directory / LOCK_FILE).unlink()
+                directory.rmdir()
+
     def save_run(self, run: Run) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -211,18 +234,7 @@ class LocalRunStore:
                     note = excluded.note, status = excluded.status,
                     stop_reason = excluded.stop_reason, ended_at = excluded.ended_at
                 """,
-                (
-                    run.id,
-                    run.project,
-                    run.flow_name,
-                    run.flow_sha256,
-                    run.source_snapshot,
-                    run.note,
-                    run.status,
-                    run.stop_reason,
-                    _text(run.started_at),
-                    _text(run.ended_at),
-                ),
+                _run_row(run),
             )
 
     def hold_run(self, run: Run) -> AbstractContextManager[None]:
@@ -429,6 +441,21 @@ class LocalRunStore:
 
     def _node_path(self, run_id: str, node_id: str) -> Path:
         return self._run_path(run_id) / "nodes" / validate_identifier(node_id, "node id")
+
+
+def _run_row(run: Run) -> tuple[str | None, ...]:
+    return (
+        run.id,
+        run.project,
+        run.flow_name,
+        run.flow_sha256,
+        run.source_snapshot,
+        run.note,
+        run.status,
+        run.stop_reason,
+        _text(run.started_at),
+        _text(run.ended_at),
+    )
 
 
 def _quoted(identifier: str) -> str:
