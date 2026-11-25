@@ -15,6 +15,7 @@ from muninn.core.models import JsonObject, Run, RunStatus
 runner = CliRunner()
 
 QUESTION = "Why is /users/v1 marked authenticated?"
+INFORMATION = "There is also a books endpoint, and it is public."
 NOTICE_SAVED = "muninn saved your last structured answer"
 
 
@@ -38,6 +39,11 @@ def scanned(store: LocalRunStore, data_root: Path, flow: Path, model: ScriptedCh
 def ask(store: LocalRunStore, model: ScriptedChatModel, run: Run) -> Run:
     with open_engine(store, provider_for(model)) as engine:
         return engine.chat(run.id, "auth", QUESTION).run
+
+
+def tell(store: LocalRunStore, model: ScriptedChatModel, run: Run) -> Run:
+    with open_engine(store, provider_for(model)) as engine:
+        return engine.chat(run.id, "auth", INFORMATION, update=True).run
 
 
 @pytest.mark.parametrize("trouble", ["failing", "limited"])
@@ -120,6 +126,8 @@ def test_a_question_that_succeeded_does_not_change_what_the_scan_reports(
 
 
 QUESTION_NOTE = "chat with auth of 20261125-114504-e864"
+UPDATE_NOTE = "update by chat with auth of 20261125-114504-e864"
+MARK_NOTES = [QUESTION_NOTE, UPDATE_NOTE]
 
 
 def refused_before_anything_runs(
@@ -131,12 +139,14 @@ def refused_before_anything_runs(
     assert model.calls == []
 
 
-def test_a_scan_label_that_looks_like_the_note_of_a_question_is_refused(
+@pytest.mark.parametrize("note", MARK_NOTES)
+def test_a_scan_label_that_looks_like_the_note_of_a_question_or_an_update_is_refused(
     store: LocalRunStore,
     data_root: Path,
     flow: Path,
     model: ScriptedChatModel,
     fetches: list[str],
+    note: str,
 ) -> None:
     result = runner.invoke(
         app,
@@ -144,7 +154,7 @@ def test_a_scan_label_that_looks_like_the_note_of_a_question_is_refused(
             "bench",
             "scan",
             "--label",
-            QUESTION_NOTE,
+            note,
             "--flow",
             str(flow),
             "--data-root",
@@ -157,12 +167,14 @@ def test_a_scan_label_that_looks_like_the_note_of_a_question_is_refused(
     refused_before_anything_runs(store, model, result, 0)
 
 
-def test_a_new_label_of_a_bench_rerun_that_looks_like_the_note_of_a_question_is_refused(
+@pytest.mark.parametrize("note", MARK_NOTES)
+def test_a_new_bench_rerun_label_that_looks_like_a_question_or_update_note_is_refused(
     store: LocalRunStore,
     data_root: Path,
     flow: Path,
     model: ScriptedChatModel,
     fetches: list[str],
+    note: str,
 ) -> None:
     arguments = ["--label", "base", "--flow", str(flow), "--data-root", str(data_root)]
     based = runner.invoke(
@@ -175,7 +187,7 @@ def test_a_new_label_of_a_bench_rerun_that_looks_like_the_note_of_a_question_is_
 
     result = runner.invoke(
         app,
-        ["bench", "rerun", *arguments, "--from", "report", "--as", QUESTION_NOTE],
+        ["bench", "rerun", *arguments, "--from", "report", "--as", note],
         obj={"model_provider": provider_for(model)},
         env={"COLUMNS": "200"},
     )
@@ -183,12 +195,14 @@ def test_a_new_label_of_a_bench_rerun_that_looks_like_the_note_of_a_question_is_
     refused_before_anything_runs(store, model, result, 1)
 
 
-def test_a_run_rerun_label_that_looks_like_the_note_of_a_question_is_refused(
+@pytest.mark.parametrize("note", MARK_NOTES)
+def test_a_run_rerun_label_that_looks_like_the_note_of_a_question_or_an_update_is_refused(
     store: LocalRunStore,
     data_root: Path,
     flow: Path,
     model: ScriptedChatModel,
     fetches: list[str],
+    note: str,
 ) -> None:
     original = scanned(store, data_root, flow, model)
     model.calls.clear()
@@ -197,7 +211,7 @@ def test_a_run_rerun_label_that_looks_like_the_note_of_a_question_is_refused(
         app,
         [
             *["run", "rerun", original.id, "--from", "report"],
-            *["--flow", str(flow), "--label", QUESTION_NOTE],
+            *["--flow", str(flow), "--label", note],
         ],
         obj={"model_provider": provider_for(model)},
         env={"COLUMNS": "200"},
@@ -274,3 +288,82 @@ def test_a_rerun_that_keeps_a_chatted_node_is_not_the_run_of_another_flow_versio
         rf"fakeshop\s+│ {original.id}\s+│ only runs of another flow version\s+│ skipped",
         result.output,
     )
+
+
+@pytest.mark.parametrize("trouble", ["failing", "limited", None])
+def test_an_update_that_failed_stopped_or_succeeded_does_not_change_what_the_scan_reports(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+    trouble: str | None,
+) -> None:
+    original = scanned(store, data_root, flow, model)
+    before = scan(data_root, flow, model)
+    if trouble is not None:
+        getattr(model, trouble).add("AUTH")
+    told = tell(store, model, original)
+    assert (told.status is RunStatus.SUCCEEDED) == (trouble is None)
+    getattr(model, trouble or "failing").clear()
+    calls = len(model.calls)
+
+    after = scan(data_root, flow, model)
+
+    assert after.exit_code == 0, after.output
+    assert after.output == before.output
+    assert re.search(rf"fakeshop\s+│ {original.id}\s+│ already scanned\s+│ skipped", after.output)
+    assert len(model.calls) == calls
+
+
+def test_an_update_is_left_out_of_the_score_by_its_mark_and_the_run_before_it_is_scored(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    fakeshop: Case,
+) -> None:
+    original = scanned(store, data_root, flow, model)
+    told = tell(store, model, original)
+    assert told.status is RunStatus.SUCCEEDED
+    assert human_nodes(store, told.id) == ["auth"]
+
+    found, skipped = latest_scorable_run(store, fakeshop)
+
+    assert found is not None
+    assert found.run.id == original.id
+    [skip] = skipped
+    assert skip.run_id == told.id
+    assert "'auth'" in skip.reason
+    assert original.id in skip.reason
+
+
+def test_an_update_whose_person_message_is_gone_is_still_left_out_by_its_mark(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    fakeshop: Case,
+) -> None:
+    original = scanned(store, data_root, flow, model)
+    told = tell(store, model, original)
+    path = (
+        store.project_dir(original.project)
+        / "runs"
+        / told.id
+        / "nodes"
+        / "auth"
+        / "conversation.jsonl"
+    )
+    lines = [line for line in path.read_text().splitlines() if '"role": "user"' not in line]
+    path.write_text("\n".join(lines) + "\n")
+    assert human_nodes(store, told.id) == []
+
+    found, skipped = latest_scorable_run(store, fakeshop)
+
+    assert found is not None
+    assert found.run.id == original.id
+    assert [skip.run_id for skip in skipped] == [told.id]
