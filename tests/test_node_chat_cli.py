@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,7 @@ from demo import SCHEMAS, create_project, demo_model, write_flow
 from fakes import ScriptedChatModel, provider_for, text, tool_call
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
+from muninn.core.errors import ModelCallError
 from muninn.core.models import RunStatus
 from muninn.core.results import RESULT_SCHEMAS
 
@@ -172,6 +173,34 @@ def test_a_refusal_in_the_reply_is_not_lost(
     new = new_run_id(result)
     stored = " ".join(str(line["content"]) for line in store.read_messages(new, "auth"))
     assert REFUSAL in result.stdout + result.stderr + stored
+
+
+ESCAPE = "\x1bc\x07"
+
+
+def raises(error: Exception) -> Callable[[Sequence[BaseMessage]], AIMessage]:
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        raise error
+
+    return respond
+
+
+@pytest.mark.parametrize("trouble", ["refusal", "provider error"])
+def test_a_control_character_in_the_reason_of_a_failed_chat_is_written_out(
+    store: LocalRunStore, model: ScriptedChatModel, old_run: str, trouble: str
+) -> None:
+    if trouble == "refusal":
+        reply = AIMessage(content=[{"type": "refusal", "refusal": f"no {ESCAPE} thanks"}])
+        answers_with(model, reply)
+    else:
+        model.respond = raises(ModelCallError(f"provider said {ESCAPE}"))
+
+    result = chat(model, old_run, "auth", "--message", QUESTION)
+
+    assert result.exit_code == 1
+    assert "\x1b" not in result.stderr
+    assert "\x07" not in result.stderr
+    assert "\\x1bc\\x07" in result.stderr
 
 
 def test_a_reached_budget_exits_130_before_the_next_call(

@@ -5,7 +5,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from benchmarks.scoring.answers import Case
-from benchmarks.scoring.runs import latest_scorable_run
+from benchmarks.scoring.runs import human_nodes, latest_scorable_run
 from fakes import ScriptedChatModel, provider_for, text
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
@@ -204,3 +204,73 @@ def test_a_run_rerun_label_that_looks_like_the_note_of_a_question_is_refused(
     )
 
     refused_before_anything_runs(store, model, result, 1)
+
+
+def rerun_after(
+    data_root: Path, flow: Path, model: ScriptedChatModel, asked: Run, *arguments: str
+) -> Result:
+    return runner.invoke(
+        app,
+        ["run", "rerun", asked.id, "--from", "report", "--flow", str(flow), *arguments],
+        obj={"model_provider": provider_for(model)},
+        env={"COLUMNS": "200"},
+    )
+
+
+def test_a_rerun_that_keeps_a_chatted_node_does_not_fill_the_quota_of_a_label(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    original = scanned(store, data_root, flow, model)
+    default = model.respond
+    model.respond = lambda messages: text("Because token_required guards it.")
+    asked = ask(store, model, original)
+    model.respond = default
+    kept = rerun_after(data_root, flow, model, asked, "--label", "wanted")
+    assert kept.exit_code == 0, kept.output
+    [rerun] = [run for run in store.list_runs() if run.note == "wanted"]
+    assert rerun.status is RunStatus.SUCCEEDED
+    assert human_nodes(store, rerun.id) == ["auth"]
+
+    result = runner.invoke(
+        app,
+        [
+            *["bench", "scan", "--set", "dev", "--label", "wanted", "--runs", "1"],
+            *["--flow", str(flow), "--data-root", str(data_root)],
+        ],
+        obj={"model_provider": provider_for(model)},
+        env={"COLUMNS": "200"},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert re.search(r"fakeshop\s+│ \S+\s+│ started\s+│ succeeded", result.output)
+    runs = [run for run in store.list_runs() if run.note == "wanted"]
+    assert [human_nodes(store, run.id) for run in runs] == [["auth"], []]
+
+
+def test_a_rerun_that_keeps_a_chatted_node_is_not_the_run_of_another_flow_version(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+) -> None:
+    original = scanned(store, data_root, flow, model)
+    default = model.respond
+    model.respond = lambda messages: text("Because token_required guards it.")
+    asked = ask(store, model, original)
+    model.respond = default
+    (flow.parent / "prompts" / "report.md").write_text("REPORT2", encoding="utf-8")
+    kept = rerun_after(data_root, flow, model, asked)
+    assert kept.exit_code == 0, kept.output
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert re.search(
+        rf"fakeshop\s+│ {original.id}\s+│ only runs of another flow version\s+│ skipped",
+        result.output,
+    )
