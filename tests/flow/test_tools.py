@@ -6,7 +6,12 @@ from typing import Any
 import pytest
 from langchain_core.tools import BaseTool
 
-from folder_cases import UNSENDABLE_MARK, UNSENDABLE_NOTE, list_with_unencodable_name
+from folder_cases import (
+    UNSENDABLE_MARK,
+    UNSENDABLE_NOTE,
+    KoreanNames,
+    list_with_unencodable_name,
+)
 from muninn.flow.tools import (
     EXCERPT_CHUNK_CHARACTERS,
     SandboxError,
@@ -496,3 +501,225 @@ def test_a_long_reply_that_can_be_sent_is_checked_without_copying_it() -> None:
 
     assert result is reply
     assert used < 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("written", "turned_back"),
+    [
+        ("a\\udcbc.py", "a\udcbc.py"),
+        ("\\udcbc\\udcb3\\udcc1\\udca4.py", "\udcbc\udcb3\udcc1\udca4.py"),
+        ("dir\\udcbc/file\\udcb3.py", "dir\udcbc/file\udcb3.py"),
+        ("a\\uDCBC.py", "a\udcbc.py"),
+        ("a\\udcBc.py", "a\udcbc.py"),
+        ("a\\uDcFF.py", "a\udcff.py"),
+        ("a\\udc80", "a\udc80"),
+        ("a\\udcff", "a\udcff"),
+        ("a\\udc7f.py", "a\\udc7f.py"),
+        ("a\\udc00.py", "a\\udc00.py"),
+        ("a\\udd80.py", "a\\udd80.py"),
+        ("a\\udb80.py", "a\\udb80.py"),
+        ("a\\ue080.py", "a\\ue080.py"),
+        ("a\\udcf.py", "a\\udcf.py"),
+        ("a\\udcgg.py", "a\\udcgg.py"),
+        ("a\\udcbc\\udc7f.py", "a\udcbc\\udc7f.py"),
+        ("x\\y\\udcffz", "x\\y\udcffz"),
+        ("a\\\\udcff.py", "a\\\udcff.py"),
+        ("a\\udcffff.py", "a\udcffff.py"),
+        ("\\n\\t\\x41.py", "\\n\\t\\x41.py"),
+        ("plain/path.py", "plain/path.py"),
+        ("", ""),
+    ],
+)
+def test_the_escapes_of_bytes_that_are_not_utf8_are_turned_back_into_those_bytes(
+    written: str, turned_back: str
+) -> None:
+    from muninn.flow.tools import with_bad_bytes_restored
+
+    assert with_bad_bytes_restored(written) == turned_back
+
+
+def test_a_file_whose_own_name_spells_an_escape_is_read_by_that_name(source: Path) -> None:
+    (source / "notes\\udcff.txt").write_text("hit\n", encoding="utf-8")
+    sandbox = SourceSandbox(source)
+    tools = {t.name: t for t in build_tools(sandbox, ["list_files", "read_file", "grep"])}
+
+    assert tools["read_file"].invoke({"path": "notes\\udcff.txt"}) == (
+        "notes\\udcff.txt (1 lines)\n1: hit"
+    )
+    assert tools["grep"].invoke({"pattern": "hit", "path": "notes\\udcff.txt"}) == (
+        "notes\\udcff.txt:1:hit"
+    )
+    assert sandbox.line_count("notes\\udcff.txt") == 1
+    assert not sandbox.is_directory("notes\\udcff.txt")
+    assert tools["list_files"].invoke({}) == "README.md\napi/\nimage.bin\nnotes\\udcff.txt"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "missing\\udcff.txt",
+        "api/missing\\udcbc\\udcb3.py",
+        "\\udcff",
+        "README.md\\udcff",
+        "\\udc7f.txt",
+        "\\udd80.txt",
+        "api\\udcbc/users.py",
+    ],
+)
+def test_a_path_with_an_escape_that_matches_nothing_gives_the_error_of_a_missing_path(
+    source: Path, written: str
+) -> None:
+    sandbox = SourceSandbox(source)
+    tools = {t.name: t for t in build_tools(sandbox, ["list_files", "read_file", "grep"])}
+    message = f"{written!r} does not exist"
+
+    for call in (
+        lambda: sandbox.read_file(written),
+        lambda: sandbox.list_files(written),
+        lambda: sandbox.grep("x", written),
+        lambda: sandbox.excerpt(written, 1, None, 100),
+        lambda: sandbox.is_directory(written),
+    ):
+        with pytest.raises(SandboxError) as refused:
+            call()
+        assert str(refused.value) == message
+    assert sandbox.line_count(written) is None
+    assert tools["read_file"].invoke({"path": written}) == f"error: {message}"
+    assert tools["list_files"].invoke({"path": written}) == f"error: {message}"
+    assert tools["grep"].invoke({"pattern": "x", "path": written}) == f"error: {message}"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "\\udcff/../../secret.txt",
+        "api/\\udcbc/../../../secret.txt",
+        "../secret.txt\\udcff",
+        "\\udcbc\\udcb3/../../secret.txt",
+    ],
+)
+def test_a_path_that_leaves_the_source_through_an_escaped_spelling_is_refused(
+    source: Path, written: str
+) -> None:
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["read_file", "grep"])}
+
+    for answer in (
+        tools["read_file"].invoke({"path": written}),
+        tools["grep"].invoke({"pattern": "outside", "path": written}),
+    ):
+        assert answer.startswith("error: ")
+        assert "outside-secret" not in answer
+
+
+def test_a_name_that_is_not_utf8_and_points_out_of_the_source_is_refused_when_spelled_escaped(
+    source: Path, tmp_path: Path
+) -> None:
+    name = os.fsdecode(b"link\xff")
+    outside_folder = tmp_path / "outside-folder"
+    outside_folder.mkdir()
+    (outside_folder / "inner.txt").write_text("outside-secret\n", encoding="utf-8")
+    try:
+        (source / name).symlink_to(tmp_path / "secret.txt")
+        (source / os.fsdecode(b"dir\xff")).symlink_to(outside_folder)
+    except OSError as error:
+        pytest.skip(f"this file system refuses a file name that is not UTF-8: {error}")
+    tools = {
+        t.name: t for t in build_tools(SourceSandbox(source), ["list_files", "read_file", "grep"])
+    }
+
+    answers = [
+        tools["read_file"].invoke({"path": "link\\udcff"}),
+        tools["grep"].invoke({"pattern": "outside", "path": "link\\udcff"}),
+        tools["list_files"].invoke({"path": "dir\\udcff"}),
+        tools["read_file"].invoke({"path": "dir\\udcff/inner.txt"}),
+        tools["grep"].invoke({"pattern": "outside", "path": "dir\\udcff"}),
+    ]
+
+    for answer in answers:
+        assert answer.startswith("error: ")
+        assert "outside-secret" not in answer
+
+
+def test_the_shown_spelling_of_a_folder_with_a_name_that_is_not_utf8_lists_what_is_in_it(
+    source: Path,
+) -> None:
+    names = KoreanNames(source)
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["list_files"])}
+
+    root = tools["list_files"].invoke({})
+    inside = tools["list_files"].invoke({"path": names.folder_shown})
+
+    assert root == (
+        "README.md\napi/\nimage.bin\n"
+        + names.folder_shown
+        + "/"
+        + UNSENDABLE_MARK
+        + "\n"
+        + UNSENDABLE_NOTE
+    )
+    assert inside == names.file_shown + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
+    assert tools["list_files"].invoke({"path": names.folder_shown + "/"}) == inside
+
+
+def test_the_shown_spelling_of_a_file_with_a_name_that_is_not_utf8_is_read(source: Path) -> None:
+    names = KoreanNames(source)
+    shown = f"{names.folder_shown}/{names.file_shown}"
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["read_file"])}
+
+    reply = tools["read_file"].invoke({"path": shown})
+
+    assert (
+        reply
+        == f"{shown} (3 lines)\n1: first\n2: SECRET_KEY = 'in a file with an EUC-KR name'\n3: last"
+    )
+    reply.encode("utf-8")
+
+
+def test_the_shown_spelling_of_a_file_with_a_name_that_is_not_utf8_is_read_by_line_range(
+    source: Path,
+) -> None:
+    names = KoreanNames(source)
+    shown = f"{names.folder_shown}/{names.file_shown}"
+    sandbox = SourceSandbox(source)
+    tools = {t.name: t for t in build_tools(sandbox, ["read_file"])}
+
+    assert tools["read_file"].invoke({"path": shown, "start_line": 2, "end_line": 2}) == (
+        f"{shown} (3 lines)\n2: SECRET_KEY = 'in a file with an EUC-KR name'"
+    )
+    assert sandbox.line_count(shown) == 3
+    assert sandbox.excerpt(shown, 3, None, 100).text == "last\n"
+    assert not sandbox.is_directory(shown)
+    assert sandbox.is_directory(names.folder_shown)
+
+
+@pytest.mark.parametrize("scope", ["file", "folder"])
+def test_grep_with_the_shown_spelling_of_a_name_that_is_not_utf8_finds_the_line(
+    source: Path, scope: str
+) -> None:
+    names = KoreanNames(source)
+    shown = f"{names.folder_shown}/{names.file_shown}"
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["grep"])}
+
+    reply = tools["grep"].invoke(
+        {"pattern": "^SECRET_KEY", "path": shown if scope == "file" else names.folder_shown}
+    )
+
+    assert reply == (
+        f"{shown}:2:SECRET_KEY = 'in a file with an EUC-KR name'"
+        + UNSENDABLE_MARK
+        + "\n"
+        + UNSENDABLE_NOTE
+    )
+
+
+def test_a_file_with_the_literal_spelling_is_opened_before_the_name_that_is_not_utf8(
+    source: Path,
+) -> None:
+    names = KoreanNames(source)
+    shown = f"{names.folder_shown}/{names.file_shown}"
+    (source / names.folder_shown).mkdir()
+    (source / names.folder_shown / names.file_shown).write_text("literal\n", encoding="utf-8")
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["read_file", "grep"])}
+
+    assert tools["read_file"].invoke({"path": shown}) == f"{shown} (1 lines)\n1: literal"
+    assert tools["grep"].invoke({"pattern": "literal", "path": shown}) == f"{shown}:1:literal"

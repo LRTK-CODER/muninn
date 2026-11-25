@@ -15,8 +15,8 @@ SKILL = "/skills/security-audit"
 UNSENDABLE_MARK = "  [muninn: not UTF-8]"
 UNSENDABLE_NOTE = (
     "... muninn: a line marked [muninn: not UTF-8] holds a name that is not UTF-8. "
-    "Each character that cannot be sent is written as a \\uXXXX escape, "
-    "and the entry cannot be opened by the name as written there."
+    "Each character that cannot be sent is written as a \\uXXXX escape. "
+    "Use the name as it is written there, without the mark, to open it."
 )
 STRAY_PATHS = ("/notes.md", "/.notes", "/outputx", "/record", "/target", "/output")
 
@@ -193,6 +193,28 @@ def list_with_unencodable_name(monkeypatch: pytest.MonkeyPatch, folder: Path) ->
 
     monkeypatch.setattr(Path, "iterdir", iterdir)
     return name
+
+
+class KoreanNames:
+    """A folder and a file in it, both named in EUC-KR, and the spelling the file tools show."""
+
+    def __init__(self, root: Path) -> None:
+        self.folder = os.fsdecode("폴더".encode("euc-kr"))
+        self.file = os.fsdecode("설정.py".encode("euc-kr"))
+        self.folder_shown = shown_spelling("폴더")
+        self.file_shown = shown_spelling("설정") + ".py"
+        try:
+            (root / self.folder).mkdir()
+            (root / self.folder / self.file).write_text(
+                "first\nSECRET_KEY = 'in a file with an EUC-KR name'\nlast\n", encoding="utf-8"
+            )
+        except OSError as error:
+            pytest.skip(f"this file system refuses a file name that is not UTF-8: {error}")
+
+
+def shown_spelling(text: str) -> str:
+    """How the file tools write `text` once it is a name in EUC-KR: one `\\udcXX` per byte."""
+    return "".join(f"\\udc{byte:02x}" for byte in text.encode("euc-kr"))
 
 
 def strings_in(value: Any) -> Iterator[str]:

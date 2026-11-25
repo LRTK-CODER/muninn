@@ -14,6 +14,7 @@ from folder_cases import (
     UNSENDABLE_MARK,
     UNSENDABLE_NOTE,
     Case,
+    KoreanNames,
     first_turn,
     judged,
     list_with_unencodable_name,
@@ -603,6 +604,21 @@ def test_the_list_files_tool_escapes_a_name_that_is_not_utf8_and_says_so(
 
     assert listing == "notes\\udcff.txt" + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE
     listing.encode("utf-8")
+
+
+def test_the_audit_tools_read_the_shown_spelling_of_a_name_that_is_not_utf8(
+    layout: Layout,
+) -> None:
+    names = KoreanNames(layout.target)
+    shown = f"/target/{names.folder_shown}/{names.file_shown}"
+    tools = by_name(read_tools(layout.folders(output_writable=False)))
+
+    reply = tools["read_file"].invoke({"path": shown})
+
+    assert (
+        reply
+        == f"{shown} (3 lines)\n1: first\n2: SECRET_KEY = 'in a file with an EUC-KR name'\n3: last"
+    )
 
 
 def test_the_error_reply_of_a_folder_tool_with_a_lone_surrogate_is_escaped_and_says_so(
