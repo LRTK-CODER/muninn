@@ -528,14 +528,23 @@ def too_long() -> AIMessage:
     raise ModelCallError("the API returned status 400: too long") from ContextOverflowError("long")
 
 
+class RefusedWithCodeError(Exception):
+    code = "context_length_exceeded"
+
+
+def too_long_by_code() -> AIMessage:
+    raise ModelCallError("Codex returned status 400: too long") from RefusedWithCodeError("long")
+
+
 def unavailable() -> AIMessage:
     raise ModelCallError("the API returned status 500: unavailable")
 
 
-def test_a_summary_the_model_refuses_as_too_long_drops_the_older_messages_and_keeps_the_task() -> (
-    None
-):
-    model = reading_model([LARGE] * 8, summarize=too_long)
+@pytest.mark.parametrize("refusal", [too_long, too_long_by_code])
+def test_a_summary_the_model_refuses_as_too_long_drops_the_older_messages_and_keeps_the_task(
+    refusal: Callable[[], AIMessage],
+) -> None:
+    model = reading_model([LARGE] * 8, summarize=refusal)
 
     reply = reading_conversation(model, kept=4).send(TASK)
 
@@ -554,3 +563,24 @@ def test_a_summary_call_that_fails_for_another_reason_still_fails_the_conversati
 
     with pytest.raises(ModelCallError, match="status 500"):
         reading_conversation(model, kept=4).send(TASK)
+
+
+def test_a_summary_longer_than_what_it_replaces_is_not_used() -> None:
+    model = reading_model([100, 100, 100_000], summarize=lambda: text(SUMMARY + "z" * 60_000))
+
+    reply = reading_conversation(model, kept=4).send(TASK)
+
+    last = agent_requests(model)[-1]
+    assert reply == "done"
+    assert [each for each in model.requests if is_summary_request(each.messages)]
+    assert not holding(last, SUMMARY)
+    assert [type(message) for message in last] == [
+        SystemMessage,
+        HumanMessage,
+        AIMessage,
+        ToolMessage,
+        AIMessage,
+        ToolMessage,
+        AIMessage,
+        ToolMessage,
+    ]

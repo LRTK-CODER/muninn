@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import chatgpt_oauth
@@ -277,6 +278,35 @@ def test_a_server_error_becomes_a_model_call_error_and_is_not_retried(
         model_for(provider).invoke([HumanMessage("x")])
 
     assert len(server.requests) == 1
+
+
+CONTEXT_OVERFLOW = {
+    "type": "invalid_request_error",
+    "code": "context_length_exceeded",
+    "message": "Your input exceeds the context window of this model.",
+}
+
+
+def test_a_context_overflow_sent_as_a_stream_error_event_keeps_langchains_overflow_error_as_cause(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(stream_error_reply(CONTEXT_OVERFLOW))
+
+    with pytest.raises(ModelCallError, match="exceeds the context window") as raised:
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert isinstance(raised.value.__cause__, ContextOverflowError)
+
+
+def test_a_context_overflow_sent_with_status_400_keeps_the_providers_code_on_its_cause(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(error_reply(400, CONTEXT_OVERFLOW))
+
+    with pytest.raises(ModelCallError, match="status 400") as raised:
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert getattr(raised.value.__cause__, "code", None) == "context_length_exceeded"
 
 
 def test_other_rate_limits_are_not_usage_limits(provider: CodexProvider, server: FakeCodex) -> None:
