@@ -35,6 +35,7 @@ from muninn.core.flow import (
     rerun_flow,
 )
 from muninn.core.models import (
+    ChatKind,
     JsonObject,
     NodeRun,
     NodeStatus,
@@ -45,13 +46,20 @@ from muninn.core.models import (
     chat_mark,
     chat_note,
     new_run_id,
+    update_note,
 )
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price
 from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult, ResultInParts
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.tool_execution import ToolExecution, tool_output
-from muninn.flow.agent import AgentAnswer, AgentTask, continue_conversation, run_agent
+from muninn.flow.agent import (
+    AgentAnswer,
+    AgentTask,
+    continue_conversation,
+    give_result_again,
+    run_agent,
+)
 from muninn.flow.allowance import Allowance
 from muninn.flow.audit import AuditTask, SubagentModel, run_audit
 from muninn.flow.no_tool_runner import NoToolRunner
@@ -152,6 +160,15 @@ class ChatAnswer:
 
 
 @dataclass(frozen=True, slots=True)
+class _Exchange:
+    status: RunStatus
+    reason: str | None
+    text: str | None
+    result: JsonObject | None = None
+    issues: list[JsonObject] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
 class Engine:
     store: RunStore
     provider: ModelProvider
@@ -223,19 +240,31 @@ class Engine:
         graph = self._graph(run_id, steps, Allowance())
         config = graph.update_state(_config(run_id), {"_results": {}, "_issues": {}}, as_node=START)
         for node in kept:
-            node_id = node.row.node_id
-            config = graph.update_state(
-                config,
-                {"_results": {node_id: node.result}, "_issues": {node_id: node.issues}},
-                as_node=node_id,
-            )
+            config = self._seed_node(graph, config, node.row.node_id, node.result, node.issues)
         return config
 
-    def chat(self, source_run_id: str, node_id: str, message: str) -> "ChatAnswer":
+    @staticmethod
+    def _seed_node(
+        graph: CompiledStateGraph[FlowState, None, FlowState, FlowState],
+        config: RunnableConfig,
+        node_id: str,
+        result: JsonObject,
+        issues: list[JsonObject],
+    ) -> RunnableConfig:
+        return graph.update_state(
+            config,
+            {"_results": {node_id: result}, "_issues": {node_id: issues}},
+            as_node=node_id,
+        )
+
+    def chat(
+        self, source_run_id: str, node_id: str, message: str, *, update: bool = False
+    ) -> "ChatAnswer":
         """Ask a finished agent node a question in its own conversation, in a new run.
 
-        Every node of the old run is copied before the model is called, so the new run has
-        nothing left to resume whatever the exchange does. The old run is not written."""
+        A question copies every node of the old run before the model is called, so the new run
+        has nothing left to resume whatever the exchange does. With `update` the node then gives
+        its result again, and the nodes after it run again with it. The old run is not written."""
         if not message.strip():
             raise RunNotResumableError("the message is empty")
         source = self.store.get_run(source_run_id)
@@ -254,38 +283,75 @@ class Engine:
             earlier_messages = rebuild_conversation(kept.messages)
         except UnknownRoleError as error:
             raise RunNotResumableError(f"node {node_id!r}: {error}") from error
-        steps = self._steps(source.project, saved, resolve_from=len(saved.nodes))
+        steps = self._steps(
+            source.project, saved, resolve_from=index if update else len(saved.nodes)
+        )
         [step] = [s for s in steps if isinstance(s, AgentStep) and s.node.id == node_id]
-        resolved = self._resolve(node, saved.model_for(node))
+        resolved = step.resolved or self._resolve(node, saved.model_for(node))
         run = Run(
             id=new_run_id(_now()),
             project=source.project,
             flow_name=source.flow_name,
             flow_sha256=source.flow_sha256,
             source_snapshot=source.source_snapshot,
-            note=chat_note(node_id, source.id),
+            note=(update_note if update else chat_note)(node_id, source.id),
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
+        allowance = Allowance(self.budget)
         with self.store.hold_run(run):
             self.store.save_run(run)
             try:
                 self.store.write_flow(run.id, text)
-                for each in copied:
+                if not update:
+                    for each in copied:
+                        self._copy_node(run.id, each)
+                    self._seed_state(run.id, steps, copied)
+                    done = self._exchange(
+                        run, step, len(steps), resolved, kept, earlier_messages, message, allowance
+                    )
+                    return self._ended(run, done.status, done.reason, done.text)
+                before = copied[:index]
+                for each in before:
                     self._copy_node(run.id, each)
-                self._seed_state(run.id, steps, copied)
-                return self._exchange(
-                    run, step, len(steps), resolved, kept, earlier_messages, message
+                self._copy_messages(run.id, kept)
+                self._mark_pending(run.id, steps[index + 1 :])
+                config = self._seed_state(run.id, steps, before)
+                task = AgentTask(
+                    step.node,
+                    self._schema(step.node),
+                    {each.row.node_id: each.result for each in before},
+                    {each.row.node_id: each.issues for each in before},
+                    step.source_lines,
                 )
+                done = self._exchange(
+                    run,
+                    step,
+                    len(steps),
+                    resolved,
+                    kept,
+                    earlier_messages,
+                    message,
+                    allowance,
+                    task,
+                )
+                if done.status is not RunStatus.SUCCEEDED or done.result is None:
+                    return self._ended(run, done.status, done.reason, done.text)
+                graph = self._graph(run.id, steps, Allowance())
+                config = self._seed_node(graph, config, node_id, done.result, done.issues)
+                finished = self._execute(run, steps, None, config, allowance)
+                return ChatAnswer(finished, done.text)
             except KeyboardInterrupt:
                 return self._ended(run, RunStatus.STOPPED, "interrupted")
             except Exception as error:  # noqa: BLE001
                 return self._ended(run, RunStatus.FAILED, str(error))
 
-    def _ended(self, run: Run, status: RunStatus, reason: str) -> "ChatAnswer":
+    def _ended(
+        self, run: Run, status: RunStatus, reason: str | None, text: str | None = None
+    ) -> "ChatAnswer":
         finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
         self.store.save_run(finished)
-        return ChatAnswer(finished, None)
+        return ChatAnswer(finished, text)
 
     def _chat_node(self, source: Run, saved: Flow, node_id: str) -> AgentNode:
         if source.status is not RunStatus.SUCCEEDED:
@@ -326,13 +392,16 @@ class Engine:
         kept: _Kept,
         earlier_messages: list[BaseMessage],
         message: str,
-    ) -> "ChatAnswer":
+        allowance: Allowance,
+        task: AgentTask | None = None,
+    ) -> _Exchange:
         node, chat = step.node, resolved.chat
         transcript = Transcript(self.store, run.id, node.id, resolved.price, self.observer)
         transcript.usage = chat.usage
-        transcript.allowance = Allowance(self.budget)
+        transcript.allowance = allowance
         transcript.messages = earlier_messages
         started = _now()
+        issues = kept.issues if task is None else []
 
         def record(status: NodeStatus, error: str | None = None) -> None:
             ended = None if status is NodeStatus.RUNNING else _now()
@@ -364,18 +433,25 @@ class Engine:
                         tool_calls=transcript.tool_calls,
                         error=error,
                         usage=transcript.usage(),
-                        issues=len(kept.issues),
+                        issues=len(issues),
                     )
                 )
 
         record(NodeStatus.RUNNING)
         self.observer(NodeStarted(node.id, step.position, total))
-        status, reason, answer = RunStatus.SUCCEEDED, None, None
+        status, reason, answer, result = RunStatus.SUCCEEDED, None, None, None
         try:
             for notice in saved_result_notice(earlier_messages, kept.result, node.tools):
                 transcript.add("muninn", notice)
             transcript.add("user", HumanMessage(message))
             answer = continue_conversation(chat.model, step.tools, transcript)
+            if task is not None:
+                given = give_result_again(task, chat.model, transcript, chat.structured_output)
+                issues = [issue.to_json() for issue in given.issues]
+                if issues:
+                    self.store.write_node_issues(run.id, node.id, issues)
+                self.store.write_node_result(run.id, node.id, given.result)
+                result = given.result
         except KeyboardInterrupt:
             status, reason = RunStatus.STOPPED, "interrupted"
         except (UsageLimitError, BudgetReachedError) as error:
@@ -383,9 +459,11 @@ class Engine:
         except Exception as error:  # noqa: BLE001
             status, reason = RunStatus.FAILED, str(error)
         record(NodeStatus.SUCCEEDED if reason is None else NodeStatus.FAILED, reason)
-        finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
-        self.store.save_run(finished)
-        return ChatAnswer(finished, answer)
+        return _Exchange(status, reason, answer, result, issues if task is not None else [])
+
+    def _copy_messages(self, run_id: str, kept: _Kept) -> None:
+        for message in kept.messages:
+            self.store.append_message(run_id, kept.row.node_id, message)
 
     def _reusable(self, source: Run, saved: Flow, flow: Flow, index: int) -> list[_Kept]:
         rows = {row.node_id: row for row in self.store.list_node_runs(source.id)}
@@ -454,8 +532,7 @@ class Engine:
         self.store.write_node_result(run_id, node_id, kept.result)
         if kept.issues:
             self.store.write_node_issues(run_id, node_id, kept.issues)
-        for message in kept.messages:
-            self.store.append_message(run_id, node_id, message)
+        self._copy_messages(run_id, kept)
         if kept.execution is not None:
             self.store.write_node_exec(run_id, node_id, kept.execution)
         if kept.stderr is not None:
@@ -474,7 +551,8 @@ class Engine:
 
     def _resume(self, run: Run) -> Run:
         run_id = run.id
-        if (mark := chat_mark(run)) is not None:
+        mark = chat_mark(run)
+        if mark is not None and mark.kind is ChatKind.QUESTION:
             raise RunNotResumableError(
                 f"run {run_id} is a question to node {mark.node_id!r} of run "
                 f"{mark.source_run_id}, so it has nothing to resume. "
@@ -483,11 +561,17 @@ class Engine:
         flow = Flow.model_validate_json(self.store.read_flow(run_id))
         unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
         graph = self._graph(run_id, unresolved, Allowance())
-        results = graph.get_state(_config(run_id)).values.get("_results", {})
+        results = self._saved_results(graph, run_id, update=mark is not None)
         first = self._first_stale(unresolved, results)
         if first is None:
             raise RunNotResumableError(
                 f"nothing to resume: run {run_id} has a valid result for every node"
+            )
+        if mark is not None and mark.node_id not in [s.node.id for s in unresolved[:first]]:
+            raise RunNotResumableError(
+                f"run {run_id} is an update to node {mark.node_id!r} of run "
+                f"{mark.source_run_id}, and the node has no new result yet, so no later node may "
+                f"run. Tell the node again from run {mark.source_run_id}."
             )
         for step in unresolved[first:]:
             if any(
@@ -516,12 +600,36 @@ class Engine:
         self.store.save_run(run)
         return self._execute(run, steps, None, fork.config)
 
+    @staticmethod
+    def _saved_results(
+        graph: CompiledStateGraph[FlowState, None, FlowState, FlowState],
+        run_id: str,
+        *,
+        update: bool,
+    ) -> Mapping[str, JsonObject]:
+        """The results the checkpoints of a run hold.
+
+        `get_state` also shows the writes of an `update_state` call whose checkpoint was never
+        saved, so an update run is read from its newest saved checkpoint instead."""
+        if not update:
+            results: Mapping[str, JsonObject] = graph.get_state(_config(run_id)).values.get(
+                "_results", {}
+            )
+            return results
+        newest = next(iter(graph.get_state_history(_config(run_id))), None)
+        return {} if newest is None else newest.values.get("_results", {})
+
     def _execute(
-        self, run: Run, steps: Sequence[Step], graph_input: FlowState | None, config: RunnableConfig
+        self,
+        run: Run,
+        steps: Sequence[Step],
+        graph_input: FlowState | None,
+        config: RunnableConfig,
+        allowance: Allowance | None = None,
     ) -> Run:
         status, reason = RunStatus.SUCCEEDED, None
         try:
-            graph = self._graph(run.id, steps, Allowance(self.budget))
+            graph = self._graph(run.id, steps, allowance or Allowance(self.budget))
             graph.invoke(graph_input, config, durability="sync")
         except KeyboardInterrupt:
             status, reason = RunStatus.STOPPED, "interrupted"

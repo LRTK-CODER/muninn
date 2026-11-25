@@ -12,6 +12,7 @@ type JsonObject = dict[str, Any]
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _CHAT_NOTE = re.compile(rf"chat with ({_IDENTIFIER.pattern}) of ({_RUN_ID.pattern})")
+_UPDATE_NOTE = re.compile(rf"update by chat with ({_IDENTIFIER.pattern}) of ({_RUN_ID.pattern})")
 
 
 def validate_identifier(value: str, what: str) -> str:
@@ -75,24 +76,38 @@ class Run:
             raise InvalidIdentifierError(f"invalid run id {self.id!r}")
 
 
+class ChatKind(StrEnum):
+    QUESTION = "question"
+    UPDATE = "update"
+
+
 @dataclass(frozen=True, slots=True)
 class ChatMark:
     node_id: str
     source_run_id: str
+    kind: ChatKind = ChatKind.QUESTION
 
 
 def chat_note(node_id: str, source_run_id: str) -> str:
     return f"chat with {node_id} of {source_run_id}"
 
 
+def update_note(node_id: str, source_run_id: str) -> str:
+    return f"update by chat with {node_id} of {source_run_id}"
+
+
 def note_is_chat_mark(note: str) -> bool:
-    return _CHAT_NOTE.fullmatch(note) is not None
+    return _CHAT_NOTE.fullmatch(note) is not None or _UPDATE_NOTE.fullmatch(note) is not None
 
 
 def chat_mark(run: Run) -> ChatMark | None:
-    """The node and the source run of a run that is a question to a finished node, or None."""
-    found = _CHAT_NOTE.fullmatch(run.note) if run.note is not None else None
-    return ChatMark(found[1], found[2]) if found else None
+    """The kind, node and source run of a run that `node chat` made, or None."""
+    if run.note is None:
+        return None
+    for pattern, kind in ((_CHAT_NOTE, ChatKind.QUESTION), (_UPDATE_NOTE, ChatKind.UPDATE)):
+        if found := pattern.fullmatch(run.note):
+            return ChatMark(found[1], found[2], kind)
+    return None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -31,7 +31,7 @@ from muninn.cli.common import (
     fail,
     local_time,
     model_provider,
-    refuse_question_note,
+    refuse_chat_note,
     run_cost_text,
     run_status_text,
     visible,
@@ -138,7 +138,7 @@ def rerun(  # noqa: PLR0913
     repeat: RepeatOption = None,
     budget: BudgetOption = None,
 ) -> None:
-    refuse_question_note("--label", label)
+    refuse_chat_note("--label", label)
     store = LocalRunStore(muninn_home())
     try:
         source = store.get_run(run_id)
@@ -357,24 +357,34 @@ def _print_subagents(store: LocalRunStore, run_id: str, node_id: str) -> None:
 
 
 @node_app.command("chat")
-def chat_node(
+def chat_node(  # noqa: PLR0913
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(metavar="RUN")],
     node_id: Annotated[str, typer.Argument(metavar="NODE")],
     message: Annotated[
         str, typer.Option("--message", help="What to ask or tell the node, in its own session.")
     ],
+    *,
+    update: Annotated[
+        bool,
+        typer.Option(
+            "--update",
+            help="Ask the node for its result again after its answer, and run the nodes after "
+            "it again with that result.",
+        ),
+    ] = False,
     budget: BudgetOption = None,
 ) -> None:
-    """Ask a finished agent node a question. The answer goes to standard output.
+    """Ask a finished agent node a question, or tell it something. The answer goes to standard
+    output.
 
     This makes a new run that copies the old one and adds the exchange to the node's
-    conversation. The old run does not change and no other node runs again.
+    conversation. The old run does not change. Without --update no other node runs again.
     """
     store = LocalRunStore(muninn_home())
     with open_engine(store, model_provider(ctx), budget) as engine:
         try:
-            answered = engine.chat(run_id, node_id, message)
+            answered = engine.chat(run_id, node_id, message, update=update)
         except (
             RunNotFoundError,
             RunNotResumableError,
@@ -383,9 +393,10 @@ def chat_node(
         ) as error:
             fail(str(error))
     run = answered.run
-    typer.echo(f"New run {run.id}: chat with {node_id} of {run_id}", err=True)
-    if run.status is RunStatus.SUCCEEDED and answered.text is not None:
+    typer.echo(f"New run {run.id}: {run.note}", err=True)
+    if answered.text is not None:
         typer.echo(visible(answered.text))
+    if run.status is RunStatus.SUCCEEDED and answered.text is not None:
         return
     typer.echo(visible(f"Run {run.id}: {run.status}. {run.stop_reason}"), err=True)
     raise typer.Exit(1 if run.status is RunStatus.FAILED else INTERRUPTED_EXIT_CODE)

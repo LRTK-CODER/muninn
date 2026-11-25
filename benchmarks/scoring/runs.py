@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from benchmarks.scoring.answers import Case
 from benchmarks.scoring.authorization import AuthorizationCase
 from benchmarks.scoring.vulnerabilities import VulnerabilityCase
-from muninn.core.models import Run, RunStatus, chat_mark
+from muninn.core.models import ChatKind, Run, RunStatus, chat_mark
 from muninn.core.ports import RunStore
 from muninn.core.results import EndpointAuth, EndpointControls, Findings, NodeResult
 
@@ -79,8 +79,9 @@ def _check_finished(store: RunStore, run: Run) -> None:
     if run.status is RunStatus.RUNNING:
         raise RunNotScorableError(f"run {run.id} is still running")
     if (mark := chat_mark(run)) is not None:
+        what = "an update to" if mark.kind is ChatKind.UPDATE else "a question to"
         raise RunNotScorableError(
-            f"run {run.id} is a question to node {mark.node_id!r} of run {mark.source_run_id}, "
+            f"run {run.id} is {what} node {mark.node_id!r} of run {mark.source_run_id}, "
             "so it is left out"
         )
     touched = human_nodes(store, run.id)

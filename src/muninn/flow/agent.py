@@ -23,6 +23,10 @@ MAX_REVIEW_ROUNDS = 2
 FINAL_INSTRUCTION = (
     "You are done with tools. Give the final result of this node as the structured answer."
 )
+RESULT_AGAIN = (
+    "Give the result of this node again as the structured answer. Take into account what the "
+    "person told you. Give the full result, not only the entries that changed."
+)
 KEPT_EARLIER = "muninn kept this earlier result of yours, not your last answer:"
 
 STRUCTURED_OUTPUT: Mapping[StructuredOutput, dict[str, Any]] = {
@@ -84,6 +88,20 @@ def continue_conversation(
     return reply.text
 
 
+def give_result_again(
+    task: AgentTask,
+    chat_model: BaseChatModel,
+    transcript: Transcript,
+    structured_output: StructuredOutput,
+) -> AgentAnswer:
+    """Ask a node for its result again after a person talked to it.
+
+    The review starts from nothing: no earlier result is kept, so the entries the model dropped
+    stay dropped, and the second look is not asked."""
+    transcript.add("muninn", HumanMessage(RESULT_AGAIN))
+    return _answer(task, chat_model, transcript, structured_output, set(), second_look=False)
+
+
 def _no_answer(reply: BaseMessage) -> str:
     refusals = [
         str(block["refusal"])
@@ -120,12 +138,14 @@ def _use_tools(
     raise AgentError(f"no final answer after {MAX_MODEL_CALLS} model calls")
 
 
-def _answer(
+def _answer(  # noqa: PLR0913
     task: AgentTask,
     chat_model: BaseChatModel,
     transcript: Transcript,
     structured_output: StructuredOutput,
     read_files: Collection[str],
+    *,
+    second_look: bool = True,
 ) -> AgentAnswer:
     schema = task.schema
     ask = _asker(chat_model, schema, structured_output)
@@ -154,7 +174,7 @@ def _answer(
     if best is None or raw is None:
         raise AgentError(mismatch)
     result, issues = best
-    question = result.second_look_question(task.earlier, read_files)
+    question = result.second_look_question(task.earlier, read_files) if second_look else None
     if question is not None:
         if result is not last:
             question = f"{KEPT_EARLIER}\n{json.dumps(result.to_json())}\n\n{question}"

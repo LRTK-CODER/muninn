@@ -98,7 +98,7 @@ def _succeeded(runs: list[Run]) -> int:
     return sum(run.status is RunStatus.SUCCEEDED for run in runs)
 
 
-def _is_question(store: LocalRunStore, run: Run) -> bool:
+def _is_chat_run(store: LocalRunStore, run: Run) -> bool:
     return chat_mark(run) is not None or bool(human_nodes(store, run.id))
 
 
@@ -110,7 +110,7 @@ def project_runs(setup: ScanSetup, name: str) -> list[Run]:
         if run.flow_name == setup.flow.name
         and (setup.label is None or run.note == setup.label)
         and run.flow_sha256 in versions
-        and not _is_question(setup.store, run)
+        and not _is_chat_run(setup.store, run)
     ]
 
 
@@ -144,7 +144,7 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
             (
                 run
                 for run in reversed(store.list_runs(name))
-                if run.flow_name == flow.name and not _is_question(store, run)
+                if run.flow_name == flow.name and not _is_chat_run(store, run)
             ),
             None,
         )
