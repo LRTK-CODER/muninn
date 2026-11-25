@@ -25,6 +25,7 @@ PROVIDERS = ("anthropic", "openai", "codex")
 TOOL_NAMES = ("list_files", "read_file", "grep")
 MAX_REPEAT = 5
 MAX_SUBAGENTS = 16
+MAX_CRITIC_ROUNDS = 5
 NODE_KINDS = ("agent", "tool", "audit")
 TEXT_FILES = {"agent": "prompt", "audit": "task"}
 
@@ -130,6 +131,8 @@ class AuditNode(BaseModel):
     """A main agent that follows a bundled skill and starts read-only sub-agents.
 
     `task` holds the text of the task file the flow file names, and `skill` the skill it names.
+    `critic_rounds` is how many times muninn sends an audit back to the main agent after its own
+    final coverage critic did not accept the coverage. With 0, muninn runs no critic.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -140,6 +143,9 @@ class AuditNode(BaseModel):
     skill: SkillRef
     task: str
     max_subagents: int = Field(default=4, strict=True, ge=1, le=MAX_SUBAGENTS)
+    critic_rounds: int = Field(
+        default=0, strict=True, ge=0, le=MAX_CRITIC_ROUNDS, exclude_if=lambda value: value == 0
+    )
     subagent_model: ModelSpecText | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

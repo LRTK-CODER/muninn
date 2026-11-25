@@ -20,6 +20,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.audit_output import (
     audit_without_findings,
     export_output_folder,
+    print_coverage_critics,
     print_incomplete,
     print_reports,
 )
@@ -418,6 +419,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     for node in nodes:
         if node.kind == "audit":
             _print_subagents(store, run.id, node.node_id)
+    print_coverage_critics(store, run)
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
         _print_findings(found)

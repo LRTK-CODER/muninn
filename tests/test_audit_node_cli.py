@@ -24,6 +24,7 @@ runner = CliRunner()
 
 TASK = "Run a full audit of /target."
 FINGERPRINTS = ("src-handler-missing-check", "src-parser-size-hypothesis", "src-router-auth-bypass")
+CLEAN_CRITIC = '{"missing_units": [], "reassign_ids": [], "resolved_prior_leads": [], "stop": true}'
 FLOW = """\
 name: audit
 model: codex:scripted
@@ -44,11 +45,13 @@ def skill_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return bundled / "security-audit"
 
 
-def flow_file(tmp_path: Path, subagent_model: str | None = None) -> Path:
+def flow_file(tmp_path: Path, subagent_model: str | None = None, critic_rounds: int = 0) -> Path:
     folder = tmp_path / "flow"
     folder.mkdir()
     (folder / "task.md").write_text(TASK, encoding="utf-8")
     flow = FLOW if subagent_model is None else FLOW + f"    subagent_model: {subagent_model}\n"
+    if critic_rounds:
+        flow += f"    critic_rounds: {critic_rounds}\n"
     (folder / "flow.yaml").write_text(flow, encoding="utf-8")
     return folder / "flow.yaml"
 
@@ -57,6 +60,8 @@ def auditor(*, writes_output: bool) -> ScriptedChatModel:
     def respond(messages: Sequence[BaseMessage]) -> AIMessage:
         first = messages[0]
         if not isinstance(first, SystemMessage) or not first.text.startswith("You are the main"):
+            if "final-clean coverage critic" in messages[1].text:
+                return text(CLEAN_CRITIC)
             return text("sub-agent answer")
         if any(isinstance(message, ToolMessage) for message in messages):
             return text("audit finished")
@@ -67,6 +72,7 @@ def auditor(*, writes_output: bool) -> ScriptedChatModel:
                 "coverage-ledger.json": valid_ledger(scripts, FINGERPRINTS),
                 "findings.json": json.dumps(valid_records()),
                 "run-metadata.json": '{"run_status": "complete"}',
+                "architecture.md": "# Architecture\n",
             }
         return AIMessage(
             content="",
@@ -90,11 +96,18 @@ def start(
     model: ScriptedChatModel,
     provider: FakeProvider | None = None,
     subagent_model: str | None = None,
+    critic_rounds: int = 0,
 ) -> Result:
     create_project(LocalRunStore(muninn_home), tmp_path)
     return runner.invoke(
         app,
-        ["run", "start", "demo", "--flow", str(flow_file(tmp_path, subagent_model))],
+        [
+            "run",
+            "start",
+            "demo",
+            "--flow",
+            str(flow_file(tmp_path, subagent_model, critic_rounds)),
+        ],
         obj={"model_provider": provider or provider_for(model)},
     )
 
@@ -471,3 +484,74 @@ def test_sarif_export_of_such_a_run_without_its_findings_result_gives_the_plain_
     assert result.exit_code == 1
     assert f"error: run {run_id} has no findings result to export" in result.stderr
     assert "--format audit" not in result.stderr
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_prints_the_rounds_and_the_last_counts_of_the_coverage_critic(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = start(muninn_home, tmp_path, auditor(writes_output=True), critic_rounds=2)
+    assert started.exit_code == 0, started.output
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert (
+        "Coverage critic of audit node audit: 0 corrections sent, "
+        "last reply named 0 missing units and 0 units to reassign"
+    ) in shown.output
+    assert table_rows(shown.output, "Sub-agents of audit")[0][1:3] == ["research", "done"]
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_prints_no_critic_line_when_the_node_ran_without_rounds(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True))
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert "Coverage critic" not in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_of_an_old_stored_result_without_the_critic_field_prints_as_before(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True), critic_rounds=2)
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    saved = store.read_node_result(run.id, "audit")
+    assert saved is not None
+    saved.pop("coverage_critic")
+    store.write_node_result(run.id, "audit", saved)
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert "Coverage critic" not in shown.output
+    assert "Traceback" not in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_uses_the_singular_for_one_correction_and_one_unit(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True), critic_rounds=2)
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    saved = store.read_node_result(run.id, "audit")
+    assert saved is not None
+    saved["coverage_critic"] = {"corrections": 1, "missing_units": 1, "reassign_ids": 1}
+    store.write_node_result(run.id, "audit", saved)
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert (
+        "Coverage critic of audit node audit: 1 correction sent, "
+        "last reply named 1 missing unit and 1 unit to reassign"
+    ) in shown.output
