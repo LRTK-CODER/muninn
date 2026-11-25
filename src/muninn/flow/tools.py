@@ -203,17 +203,13 @@ def _excerpt(handle: TextIO, start: int, end: int | None, room: int) -> Excerpt:
 
 
 def _lines(file: Path) -> Iterator[str]:
-    """The lines of a UTF-8 file as `str.splitlines` breaks them, read in chunks to the end.
+    """The lines of a UTF-8 file as `str.splitlines` breaks them, read a batch of lines at a time.
 
     Raises UnicodeDecodeError, wherever in the file the bad byte is.
     """
-    with file.open(encoding="utf-8", newline="") as handle:
-        unfinished = ""
-        while chunk := handle.read(EXCERPT_CHUNK_CHARACTERS):
-            buffer = unfinished + chunk
-            unfinished = buffer.splitlines(keepends=True)[-1]
-            yield from buffer[: len(buffer) - len(unfinished)].splitlines()
-        yield from unfinished.splitlines()
+    with file.open(encoding="utf-8") as handle:
+        while batch := handle.readlines(EXCERPT_CHUNK_CHARACTERS):
+            yield from "".join(batch).splitlines()
 
 
 def _reporting_errors(function: Callable[..., str]) -> Callable[..., str]:
