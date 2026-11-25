@@ -7,12 +7,13 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from benchmarks.scoring.runs import human_nodes
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.flow_changes import stored_flow
 from muninn.cli.run import open_engine
 from muninn.core.errors import FlowLoadError, RunNotFoundError, RunNotResumableError
 from muninn.core.flow import Flow, flow_digest, rerun_flow
-from muninn.core.models import Project, Run, RunStatus
+from muninn.core.models import Project, Run, RunStatus, chat_mark
 from muninn.flow.ports import ModelProvider
 
 WAIT_SECONDS = 20 * 60
@@ -97,6 +98,10 @@ def _succeeded(runs: list[Run]) -> int:
     return sum(run.status is RunStatus.SUCCEEDED for run in runs)
 
 
+def _is_question(store: LocalRunStore, run: Run) -> bool:
+    return chat_mark(run) is not None or bool(human_nodes(store, run.id))
+
+
 def project_runs(setup: ScanSetup, name: str) -> list[Run]:
     versions = setup.versions(name)
     return [
@@ -105,6 +110,7 @@ def project_runs(setup: ScanSetup, name: str) -> list[Run]:
         if run.flow_name == setup.flow.name
         and (setup.label is None or run.note == setup.label)
         and run.flow_sha256 in versions
+        and not _is_question(setup.store, run)
     ]
 
 
@@ -134,9 +140,16 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
             shown = [run for run in runs if run.status is RunStatus.SUCCEEDED][target - 1]
         return CaseScan(name, SKIPS[action], shown.id if shown else None, action)
     if action is ScanAction.START and not runs and setup.label is None and not again:
-        others = [run for run in store.list_runs(name) if run.flow_name == flow.name]
-        if others:
-            return CaseScan(name, ScanResult.SKIPPED, others[-1].id, ScanAction.OTHER_VERSION)
+        other = next(
+            (
+                run
+                for run in reversed(store.list_runs(name))
+                if run.flow_name == flow.name and not _is_question(store, run)
+            ),
+            None,
+        )
+        if other is not None:
+            return CaseScan(name, ScanResult.SKIPPED, other.id, ScanAction.OTHER_VERSION)
     if action is ScanAction.START and setup.rerun_from is not None:
         action = ScanAction.RERUN
     if action in (ScanAction.START, ScanAction.RERUN):

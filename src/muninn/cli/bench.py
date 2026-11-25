@@ -92,6 +92,7 @@ from muninn.cli.common import (  # noqa: E402
     fail,
     local_time,
     model_provider,
+    refuse_question_note,
     total_cost,
 )
 from muninn.cli.flow_changes import echo_flow_changes  # noqa: E402
@@ -519,6 +520,7 @@ def _scan_case(setup: ScanSetup, case: AnyCase, answer_set: str, target: int) ->
 def _require_text(option: str, value: str | None) -> None:
     if value is not None and not value.strip():
         fail(f"{option} must not be empty")
+    refuse_question_note(option, value)
 
 
 def _chosen_cases(data_root: Path, answer_set: str, cases: list[str] | None) -> list[AnyCase]:

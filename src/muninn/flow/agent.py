@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ValidationError
@@ -70,6 +70,29 @@ def run_agent(
         return _answer_in_parts(task, wanted, chat_model, transcript, structured_output)
     transcript.add("muninn", HumanMessage(FINAL_INSTRUCTION))
     return _answer(task, chat_model, transcript, structured_output, read_files)
+
+
+def continue_conversation(
+    chat_model: BaseChatModel, tools: Sequence[BaseTool], transcript: Transcript
+) -> str:
+    """Let the model answer the last message of the conversation, reading files as it likes, and
+    return the text of its reply."""
+    _use_tools(chat_model, tools, transcript)
+    reply = transcript.messages[-1]
+    if not reply.text.strip():
+        raise AgentError(_no_answer(reply))
+    return reply.text
+
+
+def _no_answer(reply: BaseMessage) -> str:
+    refusals = [
+        str(block["refusal"])
+        for block in reply.content
+        if isinstance(block, dict) and block.get("type") == "refusal" and block.get("refusal")
+    ]
+    if refusals:
+        return "the model refused to answer: " + " ".join(refusals)
+    return "the model gave no answer text"
 
 
 def _use_tools(
