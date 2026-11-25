@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -41,14 +42,16 @@ from muninn.core.models import (
     Run,
     RunStatus,
     SubagentRun,
+    chat_mark,
+    chat_note,
     new_run_id,
 )
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price
-from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult
+from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult, ResultInParts
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.tool_execution import ToolExecution, tool_output
-from muninn.flow.agent import AgentAnswer, AgentTask, run_agent
+from muninn.flow.agent import AgentAnswer, AgentTask, continue_conversation, run_agent
 from muninn.flow.allowance import Allowance
 from muninn.flow.audit import AuditTask, SubagentModel, run_audit
 from muninn.flow.no_tool_runner import NoToolRunner
@@ -62,6 +65,11 @@ from muninn.flow.ports import (
     SkillScripts,
     ToolRunner,
     ignore_events,
+)
+from muninn.flow.stored_conversation import (
+    UnknownRoleError,
+    rebuild_conversation,
+    saved_result_notice,
 )
 from muninn.flow.tools import SourceSandbox, build_tools
 from muninn.flow.transcript import Transcript
@@ -138,6 +146,12 @@ class _Kept:
 
 
 @dataclass(frozen=True, slots=True)
+class ChatAnswer:
+    run: Run
+    text: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class Engine:
     store: RunStore
     provider: ModelProvider
@@ -193,7 +207,6 @@ class Engine:
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
-        config = _config(run.id)
         with self.store.hold_run(run):
             self.store.save_run(run)
             self.store.write_flow(run.id, text)
@@ -201,17 +214,178 @@ class Engine:
                 self._copy_node(run.id, kept)
             self._mark_pending(run.id, steps[index:])
             if not earlier:
-                return self._execute(run, steps, {"_results": {}, "_issues": {}}, config)
-            graph = self._graph(run.id, steps, Allowance())
-            config = graph.update_state(config, {"_results": {}, "_issues": {}}, as_node=START)
-            for kept in earlier:
-                node_id = kept.row.node_id
-                config = graph.update_state(
-                    config,
-                    {"_results": {node_id: kept.result}, "_issues": {node_id: kept.issues}},
-                    as_node=node_id,
+                return self._execute(run, steps, {"_results": {}, "_issues": {}}, _config(run.id))
+            return self._execute(run, steps, None, self._seed_state(run.id, steps, earlier))
+
+    def _seed_state(
+        self, run_id: str, steps: Sequence[Step], kept: Sequence[_Kept]
+    ) -> RunnableConfig:
+        graph = self._graph(run_id, steps, Allowance())
+        config = graph.update_state(_config(run_id), {"_results": {}, "_issues": {}}, as_node=START)
+        for node in kept:
+            node_id = node.row.node_id
+            config = graph.update_state(
+                config,
+                {"_results": {node_id: node.result}, "_issues": {node_id: node.issues}},
+                as_node=node_id,
+            )
+        return config
+
+    def chat(self, source_run_id: str, node_id: str, message: str) -> "ChatAnswer":
+        """Ask a finished agent node a question in its own conversation, in a new run.
+
+        Every node of the old run is copied before the model is called, so the new run has
+        nothing left to resume whatever the exchange does. The old run is not written."""
+        if not message.strip():
+            raise RunNotResumableError("the message is empty")
+        source = self.store.get_run(source_run_id)
+        with self.store.read_run(source):
+            text = self.store.read_flow(source.id)
+            saved = Flow.model_validate_json(text)
+            node = self._chat_node(source, saved, node_id)
+            index = [n.id for n in saved.nodes].index(node_id)
+            copied = self._reusable(source, saved, saved, len(saved.nodes))
+        kept = copied[index]
+        if kept.row.status is not NodeStatus.SUCCEEDED:
+            raise RunNotResumableError(
+                f"node {node_id!r} of run {source.id} did not succeed (status {kept.row.status})"
+            )
+        try:
+            earlier_messages = rebuild_conversation(kept.messages)
+        except UnknownRoleError as error:
+            raise RunNotResumableError(f"node {node_id!r}: {error}") from error
+        steps = self._steps(source.project, saved, resolve_from=len(saved.nodes))
+        [step] = [s for s in steps if isinstance(s, AgentStep) and s.node.id == node_id]
+        resolved = self._resolve(node, saved.model_for(node))
+        run = Run(
+            id=new_run_id(_now()),
+            project=source.project,
+            flow_name=source.flow_name,
+            flow_sha256=source.flow_sha256,
+            source_snapshot=source.source_snapshot,
+            note=chat_note(node_id, source.id),
+            status=RunStatus.RUNNING,
+            started_at=_now(),
+        )
+        with self.store.hold_run(run):
+            self.store.save_run(run)
+            try:
+                self.store.write_flow(run.id, text)
+                for each in copied:
+                    self._copy_node(run.id, each)
+                self._seed_state(run.id, steps, copied)
+                return self._exchange(
+                    run, step, len(steps), resolved, kept, earlier_messages, message
                 )
-            return self._execute(run, steps, None, config)
+            except KeyboardInterrupt:
+                return self._ended(run, RunStatus.STOPPED, "interrupted")
+            except Exception as error:  # noqa: BLE001
+                return self._ended(run, RunStatus.FAILED, str(error))
+
+    def _ended(self, run: Run, status: RunStatus, reason: str) -> "ChatAnswer":
+        finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
+        self.store.save_run(finished)
+        return ChatAnswer(finished, None)
+
+    def _chat_node(self, source: Run, saved: Flow, node_id: str) -> AgentNode:
+        if source.status is not RunStatus.SUCCEEDED:
+            raise RunNotResumableError(
+                f"run {source.id} has status {source.status}. Only a run that succeeded can be "
+                "asked, because the new run copies every node."
+            )
+        ids = [node.id for node in saved.nodes]
+        if node_id not in ids:
+            raise RunNotResumableError(
+                f"run {source.id} has no node {node_id!r}; nodes: {', '.join(ids)}"
+            )
+        node = saved.nodes[ids.index(node_id)]
+        if isinstance(node, ToolNode):
+            raise RunNotResumableError(
+                f"node {node_id!r} is a tool node. Only an agent node chats."
+            )
+        if isinstance(node, AuditNode):
+            raise RunNotResumableError(
+                f"node {node_id!r} is an audit node, which has no single conversation"
+            )
+        if node.repeat > 1:
+            raise RunNotResumableError(
+                f"node {node_id!r} ran {node.repeat} passes, so it has no single conversation"
+            )
+        if issubclass(self._schema(node), ResultInParts):
+            raise RunNotResumableError(
+                f"node {node_id!r} gives its result in parts, so it has no single conversation"
+            )
+        return node
+
+    def _exchange(  # noqa: PLR0913
+        self,
+        run: Run,
+        step: AgentStep,
+        total: int,
+        resolved: Resolved,
+        kept: _Kept,
+        earlier_messages: list[BaseMessage],
+        message: str,
+    ) -> "ChatAnswer":
+        node, chat = step.node, resolved.chat
+        transcript = Transcript(self.store, run.id, node.id, resolved.price, self.observer)
+        transcript.usage = chat.usage
+        transcript.allowance = Allowance(self.budget)
+        transcript.messages = earlier_messages
+        started = _now()
+
+        def record(status: NodeStatus, error: str | None = None) -> None:
+            ended = None if status is NodeStatus.RUNNING else _now()
+            before, spent = kept.row.cost_usd, transcript.cost_usd
+            self.store.save_node_run(
+                replace(
+                    kept.row,
+                    run_id=run.id,
+                    status=status,
+                    started_at=started,
+                    ended_at=ended,
+                    model=step.spec,
+                    billing=chat.billing,
+                    input_tokens=kept.row.input_tokens + transcript.input_tokens,
+                    output_tokens=kept.row.output_tokens + transcript.output_tokens,
+                    cost_usd=None if before is None or spent is None else before + spent,
+                    tool_calls=kept.row.tool_calls + transcript.tool_calls,
+                    error=error,
+                )
+            )
+            if ended is not None:
+                self.observer(
+                    NodeFinished(
+                        node_id=node.id,
+                        status=status,
+                        seconds=(ended - started).total_seconds(),
+                        input_tokens=transcript.input_tokens,
+                        output_tokens=transcript.output_tokens,
+                        tool_calls=transcript.tool_calls,
+                        error=error,
+                        usage=transcript.usage(),
+                        issues=len(kept.issues),
+                    )
+                )
+
+        record(NodeStatus.RUNNING)
+        self.observer(NodeStarted(node.id, step.position, total))
+        status, reason, answer = RunStatus.SUCCEEDED, None, None
+        try:
+            for notice in saved_result_notice(earlier_messages, kept.result, node.tools):
+                transcript.add("muninn", notice)
+            transcript.add("user", HumanMessage(message))
+            answer = continue_conversation(chat.model, step.tools, transcript)
+        except KeyboardInterrupt:
+            status, reason = RunStatus.STOPPED, "interrupted"
+        except (UsageLimitError, BudgetReachedError) as error:
+            status, reason = RunStatus.STOPPED, str(error)
+        except Exception as error:  # noqa: BLE001
+            status, reason = RunStatus.FAILED, str(error)
+        record(NodeStatus.SUCCEEDED if reason is None else NodeStatus.FAILED, reason)
+        finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
+        self.store.save_run(finished)
+        return ChatAnswer(finished, answer)
 
     def _reusable(self, source: Run, saved: Flow, flow: Flow, index: int) -> list[_Kept]:
         rows = {row.node_id: row for row in self.store.list_node_runs(source.id)}
@@ -300,6 +474,12 @@ class Engine:
 
     def _resume(self, run: Run) -> Run:
         run_id = run.id
+        if (mark := chat_mark(run)) is not None:
+            raise RunNotResumableError(
+                f"run {run_id} is a question to node {mark.node_id!r} of run "
+                f"{mark.source_run_id}, so it has nothing to resume. "
+                f"Ask again from run {mark.source_run_id}."
+            )
         flow = Flow.model_validate_json(self.store.read_flow(run_id))
         unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
         graph = self._graph(run_id, unresolved, Allowance())
@@ -309,6 +489,15 @@ class Engine:
             raise RunNotResumableError(
                 f"nothing to resume: run {run_id} has a valid result for every node"
             )
+        for step in unresolved[first:]:
+            if any(
+                line.get("role") == "user"
+                for line in self.store.read_messages(run_id, step.node.id)
+            ):
+                raise RunNotResumableError(
+                    f"node {step.node.id!r} of run {run_id} holds a person's message, and a "
+                    "resume would erase it. Start the chat again from the run it came from."
+                )
         steps = self._steps(run.project, flow, resolve_from=first)
         fork = next(
             (

@@ -9,7 +9,7 @@ import typer
 from muninn.adapters.paths import muninn_home
 from muninn.adapters.providers import default_providers
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.models import Billing, Run, RunStatus
+from muninn.core.models import Billing, Run, RunStatus, note_is_chat_mark
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.ports import ModelProvider
 
@@ -47,6 +47,14 @@ BILLING_TEXT = {Billing.SUBSCRIPTION: "subscription, API list price", Billing.AP
 def fail(message: str) -> NoReturn:
     typer.echo(f"error: {message}", err=True)
     raise typer.Exit(1)
+
+
+def refuse_question_note(option: str, value: str | None) -> None:
+    if value is not None and note_is_chat_mark(value):
+        fail(
+            f"{option} {value!r} is the note that `node chat` gives a question run "
+            "('chat with <node> of <run>'). Use another text."
+        )
 
 
 def model_provider(ctx: typer.Context) -> ModelProvider:
