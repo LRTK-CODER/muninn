@@ -1,4 +1,5 @@
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -17,6 +18,8 @@ from muninn.core.errors import (
     BudgetReachedError,
     FlowLoadError,
     ModelUnavailableError,
+    RunIdTakenError,
+    RunInProgressError,
     RunNotResumableError,
     SkillNotFoundError,
     ToolUnavailableError,
@@ -101,6 +104,9 @@ class NodeFailedError(Exception):
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+RUN_ID_ATTEMPTS = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,8 +209,8 @@ class Engine:
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
-        with self.store.hold_run(run):
-            self.store.save_run(run)
+        with ExitStack() as held:
+            run = self._create_run(held, run)
             self.store.write_flow(run.id, text)
             self._mark_pending(run.id, steps)
             return self._execute(run, steps, {"_results": {}, "_issues": {}}, _config(run.id))
@@ -233,8 +239,8 @@ class Engine:
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
-        with self.store.hold_run(run):
-            self.store.save_run(run)
+        with ExitStack() as held:
+            run = self._create_run(held, run)
             self.store.write_flow(run.id, text)
             for kept in earlier:
                 self._copy_node(run.id, kept)
@@ -242,6 +248,25 @@ class Engine:
             if not earlier:
                 return self._execute(run, steps, {"_results": {}, "_issues": {}}, _config(run.id))
             return self._execute(run, steps, None, self._seed_state(run.id, steps, earlier))
+
+    def _create_run(self, held: ExitStack, run: Run) -> Run:
+        """Hold a new run and write its row. An id that is taken, or held by another process, or
+        whose folder another process removed while it was being held, is drawn again. The run
+        stays held until `held` closes."""
+        for attempt in range(RUN_ID_ATTEMPTS):
+            if attempt:
+                run = replace(run, id=new_run_id(_now()))
+            with ExitStack() as trial:
+                try:
+                    trial.enter_context(self.store.hold_run(run))
+                    self.store.create_run(run)
+                except (RunIdTakenError, RunInProgressError, FileNotFoundError):
+                    continue
+                held.enter_context(trial.pop_all())
+                return run
+        raise RunIdTakenError(
+            f"no free run id after {RUN_ID_ATTEMPTS} attempts; the last was {run.id}"
+        )
 
     def _seed_state(
         self, run_id: str, steps: Sequence[Step], kept: Sequence[_Kept]
@@ -309,8 +334,8 @@ class Engine:
         )
         allowance = Allowance(self.budget)
         reply: str | None = None
-        with self.store.hold_run(run):
-            self.store.save_run(run)
+        with ExitStack() as held:
+            run = self._create_run(held, run)
             try:
                 self.store.write_flow(run.id, text)
                 if not update:

@@ -92,7 +92,12 @@ def start(
     with open_engine(store, model_provider(ctx), budget) as engine:
         try:
             run = engine.start(found, loaded)
-        except (FlowLoadError, ModelUnavailableError, ToolUnavailableError) as error:
+        except (
+            FlowLoadError,
+            RunNotResumableError,
+            ModelUnavailableError,
+            ToolUnavailableError,
+        ) as error:
             fail(str(error))
     _finish(store, run)
 

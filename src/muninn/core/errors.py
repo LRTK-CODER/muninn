@@ -41,6 +41,10 @@ class RunInProgressError(RunNotResumableError):
     pass
 
 
+class RunIdTakenError(RunNotResumableError):
+    pass
+
+
 class UsageLimitError(Exception):
     def __init__(self, message: str, resets_at: datetime | None = None) -> None:
         super().__init__(message)
