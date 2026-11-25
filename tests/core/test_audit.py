@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 
@@ -380,3 +381,26 @@ def test_agent_id_problems_are_capped_with_a_count_of_the_rest() -> None:
 
     assert len(problems) == 21
     assert "5 more" in problems[20]
+
+
+def test_a_unit_with_many_unstarted_agents_names_a_few_and_counts_the_rest() -> None:
+    attempts = [{"agent_id": f"hunter-{number}"} for number in range(1, 51)]
+    unit = {"coverage_id": "unit-a", "agent_id": None, "attempts": attempts}
+
+    [problem] = core_audit.agent_id_problems([unit], frozenset())
+
+    assert "agent_id hunter-1 and agent_id hunter-2" in problem
+    assert "agent_id hunter-5 and 45 more" in problem
+    assert "hunter-6" not in problem
+    assert len(problem) < 600
+
+
+def test_a_unit_with_very_many_distinct_attempt_agents_is_checked_quickly() -> None:
+    attempts = [{"agent_id": f"hunter-{number}"} for number in range(100_000)]
+    unit = {"coverage_id": "unit-a", "agent_id": None, "attempts": attempts}
+    started = time.perf_counter()
+
+    [problem] = core_audit.agent_id_problems([unit], frozenset())
+
+    assert time.perf_counter() - started < 5
+    assert "and 99995 more" in problem
