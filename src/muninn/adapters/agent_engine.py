@@ -6,17 +6,31 @@ from uuid import UUID, uuid4
 from langchain.agents import AgentState, create_agent
 from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware, ToolCallRequest
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.exceptions import ContextOverflowError
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    RemoveMessage,
+    ToolMessage,
+)
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import Runnable, RunnableConfig
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from muninn.core.errors import ModelCallError
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ModelCalls
 
 SUMMARY_TRIGGER_TOKENS = 100_000
 SUMMARY_KEPT_MESSAGES = 20
 RECURSION_LIMIT = 1_000_000
+SUMMARY_SOURCE = "summarization"
+TOO_LONG_TO_SUMMARIZE = (
+    "Here is a summary of the conversation to date:\n\n"
+    "The earlier conversation was too long to summarize and is not shown."
+)
 
 
 class LangChainAgentEngine:
@@ -54,7 +68,7 @@ class LangChainAgentEngine:
 
 
 def _is_summary(message: BaseMessage) -> bool:
-    return message.additional_kwargs.get("lc_source") == "summarization"
+    return message.additional_kwargs.get("lc_source") == SUMMARY_SOURCE
 
 
 class _KeepsHumanMessages(SummarizationMiddleware):
@@ -63,23 +77,41 @@ class _KeepsHumanMessages(SummarizationMiddleware):
 
     The summarizer still reads both. After a summary the messages are: the first, the summary, the
     latest when it is not the first and not among the kept messages, then the kept messages.
+
+    No summary is made when it could replace only those two messages. When the model refuses the
+    summary prompt as too long, the messages it would have replaced are dropped and a line that
+    says so stands where the summary would.
     """
 
     @override
     def before_model(self, state: AgentState[Any], runtime: Runtime[Any]) -> dict[str, Any] | None:
-        update = super().before_model(state, runtime)
+        messages = state["messages"]
+        said = [
+            message
+            for message in messages
+            if isinstance(message, HumanMessage) and not _is_summary(message)
+        ]
+        if not said:
+            return super().before_model(state, runtime)
+        first, latest = said[0], said[-1]
+        # LangChain has no public way to ask which messages a summary would replace.
+        cutoff = self._determine_cutoff_index(messages)
+        if all(message is first or message is latest for message in messages[:cutoff]):
+            return None
+        try:
+            update = super().before_model(state, runtime)
+        except ModelCallError as error:
+            if not isinstance(error.__cause__, ContextOverflowError):
+                raise
+            too_long = HumanMessage(
+                TOO_LONG_TO_SUMMARIZE, additional_kwargs={"lc_source": SUMMARY_SOURCE}
+            )
+            removal = RemoveMessage(id=REMOVE_ALL_MESSAGES)
+            update = {"messages": [removal, too_long, *messages[cutoff:]]}
         if update is None:
             return None
         removal, summary, *kept = update["messages"]
-        humans = [
-            message
-            for message in state["messages"]
-            if isinstance(message, HumanMessage) and not _is_summary(message)
-        ]
         kept_ids = {message.id for message in kept}
-        if not humans:
-            return update
-        first, latest = humans[0], humans[-1]
         before_summary = [first] if first.id not in kept_ids else []
         after_summary = [latest] if latest is not first and latest.id not in kept_ids else []
         return {"messages": [removal, *before_summary, summary, *after_summary, *kept]}
@@ -154,7 +186,7 @@ class _ModelCallBridge(BaseCallbackHandler):
     ) -> Any:
         source = (
             CallSource.SUMMARIZATION
-            if (metadata or {}).get("lc_source") == "summarization"
+            if (metadata or {}).get("lc_source") == SUMMARY_SOURCE
             else CallSource.AGENT
         )
         self._calls.starting(self._conversation, source, messages[0])

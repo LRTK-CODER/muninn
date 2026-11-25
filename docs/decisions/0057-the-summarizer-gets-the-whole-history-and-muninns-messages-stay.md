@@ -11,10 +11,13 @@ The audit engine gives the summarizer every message it replaces, with no cut to 
 
 After a summary the conversation holds, in this order: the first human message, the summary, the latest human message when it is not the first and not among the kept messages, and the kept messages. The two human messages are the original text, character for character. The summarizer still reads them.
 
-The trigger (about 100,000 tokens) and the number of kept messages (20) stay as they were.
+No summary is made when it could replace only those two messages. When the model refuses the summary prompt as too long, the messages it would have replaced are dropped, and a line that says so stands where the summary would. Any other failure of a summary call ends the conversation, as a failed call of the agent does.
+
+The trigger (about 100,000 tokens) and the number of kept messages (20) stay as they were. The first message, the latest and the kept messages are never shortened.
 
 ## Why
 
 - With LangChain's default cut, every summary line of three real runs was the fallback text "Previous conversation was too long to summarize." No summary call was made, and the task was dropped with the rest (#262).
 - A real summary is not enough for the task. A summary written by a weak model can lose its rules, and the user said on 2026-11-25 that the tool should make a run work with a weak model.
 - muninn's latest message is the instruction the agent is working on, such as a correction that lists units. It can lie before the kept messages when the agent works on it for many steps.
+- The two cases of the third paragraph came from the Codex review of the first fix. Both were reproduced with tests: a summary that replaced only the task added a model call and a message, and a refused summary prompt ended a conversation that went on before the fix.
