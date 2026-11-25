@@ -56,7 +56,7 @@ from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, RUN_FACTS, SUBAGENT_INSTRUCTIONS
-from muninn.flow.folders import Folders
+from muninn.flow.folders import MAX_ATTACHED_CHARACTERS, Folders
 from muninn.flow.ports import (
     ModelProvider,
     NodeProgress,
@@ -283,6 +283,8 @@ def output_writes(
     metadata: str = '{"run_status": "complete"}',
     *,
     architecture: bool = False,
+    architecture_text: str = ARCHITECTURE,
+    ledger: str | None = None,
 ) -> AIMessage:
     scripts = NodeSkillScripts(skill_path("security-audit"))
     writes = [
@@ -290,14 +292,16 @@ def output_writes(
             "write_file",
             {
                 "path": "/output/coverage-ledger.json",
-                "content": valid_ledger(scripts, FINGERPRINTS),
+                "content": valid_ledger(scripts, FINGERPRINTS) if ledger is None else ledger,
             },
         ),
         ("write_file", {"path": "/output/findings.json", "content": json.dumps(records)}),
         ("write_file", {"path": "/output/run-metadata.json", "content": metadata}),
     ]
     if architecture:
-        writes.append(("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}))
+        writes.append(
+            ("write_file", {"path": "/output/architecture.md", "content": architecture_text})
+        )
     return calls(*writes)
 
 
@@ -1853,7 +1857,14 @@ def test_an_error_reply_from_the_critic_counts_as_unreadable_and_the_critic_runs
 
 
 @pytest.mark.parametrize(
-    "reply", ["no json at all", '{"reassign_ids": []}', '{"missing_units": "none"}', "[]"]
+    "reply",
+    [
+        "no json at all",
+        '{"reassign_ids": []}',
+        '{"missing_units": "none"}',
+        "[]",
+        '{"missing_units": []}',
+    ],
 )
 def test_two_unreadable_critic_replies_fail_the_node(env: Env, reply: str) -> None:
     env.script.main = [complete_writes]
@@ -1975,5 +1986,184 @@ def test_the_critic_is_a_research_sub_agent_with_the_read_tools_only(env: Env) -
     ]
 
 
-def test_the_main_instructions_tell_the_agent_that_muninn_runs_the_critic() -> None:
-    assert "final coverage critic" in MAIN_INSTRUCTIONS
+def main_instructions(env: Env) -> str:
+    return env.requests("main")[0].messages[0].text
+
+
+def test_the_main_instructions_tell_the_agent_about_the_critic_when_it_runs(env: Env) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [critic_reply()]
+
+    env.start(critic_rounds=2)
+
+    text = main_instructions(env)
+    assert text.startswith(MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4))
+    assert "muninn runs the skill's final coverage critic itself" in text
+
+
+def test_the_main_instructions_say_nothing_about_a_critic_when_none_runs(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    env.start(critic_rounds=0)
+
+    text = main_instructions(env)
+    assert "critic" not in text
+    assert text.endswith("No other code runs.")
+
+
+def test_a_critic_reply_with_an_empty_missing_list_and_no_reassign_list_is_not_a_clean_verdict(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = ['{"missing_units": []}', critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert audit_result(env, run).subagents == 2
+
+
+def test_a_critic_reply_with_missing_units_and_no_reassign_list_goes_back_to_the_agent(
+    env: Env,
+) -> None:
+    units = json.loads(critic_reply(missing=1))["missing_units"]
+    reply = json.dumps({"missing_units": units})
+    env.script.main = [complete_writes, stop, complete_writes, stop]
+    env.script.critic = [reply, critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert reply in correction
+    assert len(critic_requests(env)) == 2
+
+
+def test_an_error_text_that_holds_a_clean_verdict_is_not_taken_as_the_critic_verdict(
+    env: Env,
+) -> None:
+    clean = '{"missing_units": [], "reassign_ids": []}'
+    env.script.main = [complete_writes, stop, complete_writes, stop]
+    env.script.critic = [
+        ModelCallError(f"API call failed, the body was {clean}"),
+        critic_reply(missing=1),
+        critic_reply(),
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert "coverage round 1 of 2" in correction
+    assert len(critic_requests(env)) == 3
+    result = audit_result(env, run)
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.corrections == 1
+
+
+def large_ledger() -> str:
+    scripts = NodeSkillScripts(skill_path("security-audit"))
+    units = json.loads(valid_ledger(scripts, FINGERPRINTS))
+    units[0]["starting_paths"] = [f"src/dir{n}/file{n}_{'y' * 300}.ts" for n in range(700)]
+    ledger = scripts.sorted_ledger(json.dumps(units))
+    assert len(ledger) > MAX_ATTACHED_CHARACTERS
+    return ledger
+
+
+def critic_prompt_parts(env: Env) -> tuple[str, list[str]]:
+    [request] = critic_requests(env)
+    head, *attached = request.messages[1].text.split("\n\n<attached path=")
+    return head, [part.split(" ", 1)[0].split(">", 1)[0] for part in attached]
+
+
+def test_a_ledger_too_large_to_attach_is_left_for_the_critic_to_read(env: Env) -> None:
+    env.script.main = [
+        lambda messages: output_writes(valid_records(), architecture=True, ledger=large_ledger())
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    head, attached = critic_prompt_parts(env)
+    assert attached == [f'"{SKILL}/HUNTING.md"', '"/output/architecture.md"']
+    assert "/output/coverage-ledger.json" in head
+    assert "read_file" in head
+
+
+def test_an_architecture_file_too_large_to_attach_is_left_for_the_critic_to_read(env: Env) -> None:
+    env.script.main = [
+        lambda messages: output_writes(
+            valid_records(), architecture=True, architecture_text="a" * (MAX_ATTACHED_CHARACTERS)
+        )
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    head, attached = critic_prompt_parts(env)
+    assert attached == [f'"{SKILL}/HUNTING.md"', '"/output/coverage-ledger.json"']
+    assert "/output/architecture.md" in head
+    assert "read_file" in head
+
+
+def architecture_write(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}))
+
+
+def test_a_complete_audit_without_architecture_goes_back_to_the_agent_when_the_critic_runs(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: output_writes(valid_records()),
+        stop,
+        architecture_write,
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert "architecture.md is missing" in correction
+    assert "correction 1 of 2" in correction
+    assert len(critic_requests(env)) == 1
+    assert audit_result(env, run).run_status == "complete"
+
+
+def test_an_incomplete_audit_needs_no_architecture_file_when_the_critic_is_on(env: Env) -> None:
+    env.script.main = [lambda messages: output_writes(valid_records(), INCOMPLETE)]
+
+    run = env.start(critic_rounds=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+
+
+def test_with_zero_rounds_a_complete_audit_needs_no_architecture_file(env: Env) -> None:
+    env.script.main = [lambda messages: output_writes(valid_records())]
+
+    run = env.start(critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert "architecture.md" not in audit_result(env, run).files
+
+
+def test_the_correction_sends_a_unit_outside_the_scope_to_the_ledger_as_out_of_scope(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes, stop, complete_writes, stop]
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert "out_of_scope" in correction
+    assert "outside the review scope" in correction
+    assert "no hunter" in correction
