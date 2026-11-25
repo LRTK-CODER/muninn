@@ -1,4 +1,3 @@
-import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,7 @@ from muninn.flow.tools import (
     SourceSandbox,
     build_tools,
 )
+from traced_memory import peak_of
 
 
 @pytest.fixture
@@ -289,12 +289,7 @@ def test_reading_a_big_file_does_not_load_it(tmp_path: Path, big_file: Path, cal
         "line_count": lambda: sandbox.line_count("big.txt"),
     }
 
-    tracemalloc.start()
-    try:
-        result = calls[call]()
-        used = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    used, result = peak_of(calls[call])
 
     assert used < MEMORY_MARGIN
     expected: dict[str, Callable[[Any], bool]] = {
@@ -319,12 +314,7 @@ def test_a_file_with_one_oversized_line_holds_it_at_most_twice(tmp_path: Path, c
         "line_count": lambda: sandbox.line_count("min.js"),
     }
 
-    tracemalloc.start()
-    try:
-        result = calls[call]()
-        used = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    used, result = peak_of(calls[call])
 
     assert used < 2.5 * OVERSIZED_LINE
     assert result == ("min.js (2 lines)\n1: // header" if call == "read_file" else 2)

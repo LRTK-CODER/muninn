@@ -1,5 +1,4 @@
 import threading
-import tracemalloc
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -12,6 +11,7 @@ from muninn.adapters.agent_engine import LangChainAgentEngine
 from muninn.core.errors import BudgetReachedError
 from muninn.core.models import Billing
 from muninn.flow.ports import AgentSpec, CallSource, ChatModel
+from traced_memory import kept_by
 
 INSTRUCTIONS = "You are the scripted agent."
 INNER = "You are the inner agent."
@@ -334,13 +334,7 @@ def test_a_long_conversation_keeps_about_as_much_memory_as_its_history() -> None
         AgentSpec("main", chat(model), INSTRUCTIONS, [tool]), Recorder()
     )
 
-    tracemalloc.start()
-    try:
-        before = tracemalloc.get_traced_memory()[0]
-        reply = conversation.send("Echo thirty words.")
-        kept = tracemalloc.get_traced_memory()[0] - before
-    finally:
-        tracemalloc.stop()
+    kept, reply = kept_by(lambda: conversation.send("Echo thirty words."))
 
     history = sum(len(message.text) for message in model.requests[-1].messages)
     assert reply == "done"
