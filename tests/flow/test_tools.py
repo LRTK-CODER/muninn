@@ -1,4 +1,3 @@
-import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,7 @@ from muninn.flow.tools import (
     SourceSandbox,
     build_tools,
 )
+from traced_memory import lowest_peak
 
 
 @pytest.fixture
@@ -280,21 +280,17 @@ def big_file(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize("call", ["read_file", "read_tail", "grep_all", "grep_none", "line_count"])
 def test_reading_a_big_file_does_not_load_it(tmp_path: Path, big_file: Path, call: str) -> None:
-    sandbox = SourceSandbox(tmp_path)
-    calls: dict[str, Callable[[], Any]] = {
-        "read_file": lambda: sandbox.read_file("big.txt"),
-        "read_tail": lambda: sandbox.read_file("big.txt", MEMORY_LINES - 5, MEMORY_LINES + 9),
-        "grep_all": lambda: sandbox.grep("^", "big.txt"),
-        "grep_none": lambda: sandbox.grep("absent", "."),
-        "line_count": lambda: sandbox.line_count("big.txt"),
+    calls: dict[str, Callable[[SourceSandbox], Any]] = {
+        "read_file": lambda sandbox: sandbox.read_file("big.txt"),
+        "read_tail": lambda sandbox: sandbox.read_file(
+            "big.txt", MEMORY_LINES - 5, MEMORY_LINES + 9
+        ),
+        "grep_all": lambda sandbox: sandbox.grep("^", "big.txt"),
+        "grep_none": lambda sandbox: sandbox.grep("absent", "."),
+        "line_count": lambda sandbox: sandbox.line_count("big.txt"),
     }
 
-    tracemalloc.start()
-    try:
-        result = calls[call]()
-        used = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    used, result = lowest_peak(lambda: calls[call](SourceSandbox(tmp_path)))
 
     assert used < MEMORY_MARGIN
     expected: dict[str, Callable[[Any], bool]] = {
@@ -313,18 +309,12 @@ OVERSIZED_LINE = 4_000_000
 @pytest.mark.parametrize("call", ["read_file", "line_count"])
 def test_a_file_with_one_oversized_line_holds_it_at_most_twice(tmp_path: Path, call: str) -> None:
     (tmp_path / "min.js").write_text("// header\n" + "y" * OVERSIZED_LINE + "\n")
-    sandbox = SourceSandbox(tmp_path)
-    calls: dict[str, Callable[[], Any]] = {
-        "read_file": lambda: sandbox.read_file("min.js", 1, 1),
-        "line_count": lambda: sandbox.line_count("min.js"),
+    calls: dict[str, Callable[[SourceSandbox], Any]] = {
+        "read_file": lambda sandbox: sandbox.read_file("min.js", 1, 1),
+        "line_count": lambda sandbox: sandbox.line_count("min.js"),
     }
 
-    tracemalloc.start()
-    try:
-        result = calls[call]()
-        used = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    used, result = lowest_peak(lambda: calls[call](SourceSandbox(tmp_path)))
 
     assert used < 2.5 * OVERSIZED_LINE
     assert result == ("min.js (2 lines)\n1: // header" if call == "read_file" else 2)

@@ -1,8 +1,6 @@
 import threading
 import time
-import tracemalloc
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +32,7 @@ from muninn.flow.folders import (
     write_tools,
 )
 from muninn.flow.tools import EXCERPT_CHUNK_CHARACTERS, SandboxError
+from traced_memory import lowest_peak
 
 OUTSIDE_FOR_IDS = Path("/outside")
 
@@ -331,15 +330,6 @@ def numbered_line(number: int) -> str:
     return f"{number:09d} " + "x" * 89 + "\n"
 
 
-@contextmanager
-def traced_peak() -> Iterator[Callable[[], int]]:
-    tracemalloc.start()
-    try:
-        yield lambda: tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-
-
 @pytest.fixture
 def big_file(layout: Layout) -> Path:
     file = layout.target / "big.txt"
@@ -355,12 +345,11 @@ def big_file(layout: Layout) -> Path:
 def test_attaching_a_line_range_of_a_big_file_does_not_load_the_file(
     layout: Layout, big_file: Path, start: int, end: int
 ) -> None:
-    folders = layout.folders(output_writable=False)
     attachment = Attachment(path="/target/big.txt", start_line=start, end_line=end)
 
-    with traced_peak() as peak:
-        text = attached_text(folders, [attachment]).text
-        used = peak()
+    used, text = lowest_peak(
+        lambda: attached_text(layout.folders(output_writable=False), [attachment]).text
+    )
 
     wanted = "".join(numbered_line(number) for number in range(start, end + 1))
     assert (
@@ -371,12 +360,14 @@ def test_attaching_a_line_range_of_a_big_file_does_not_load_the_file(
 
 
 def test_refusing_a_big_file_does_not_load_the_file(layout: Layout, big_file: Path) -> None:
-    folders = layout.folders(output_writable=False)
-
-    with traced_peak() as peak:
+    def refuse() -> pytest.ExceptionInfo[SandboxError]:
         with pytest.raises(SandboxError) as refused:
-            attached_text(folders, [Attachment(path="/target/big.txt")])
-        used = peak()
+            attached_text(
+                layout.folders(output_writable=False), [Attachment(path="/target/big.txt")]
+            )
+        return refused
+
+    used, refused = lowest_peak(refuse)
 
     assert "line range" in str(refused.value)
     assert used < MEMORY_MARGIN

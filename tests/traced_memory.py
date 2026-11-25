@@ -16,7 +16,8 @@ def lowest_peak[T](call: Callable[[], T]) -> tuple[int, T]:
 def lowest_kept[T](call: Callable[[], T]) -> tuple[int, T]:
     """Memory still held after ``call``, the lowest of two measurements, and its result.
 
-    See ``lowest_peak`` for why there are two.
+    The result is still alive when the memory is read, so return what should be held. See
+    ``lowest_peak`` for why there are two.
     """
     return _lowest_of_two(call, lambda before: tracemalloc.get_traced_memory()[0] - before)
 
