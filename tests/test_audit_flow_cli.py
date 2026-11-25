@@ -43,7 +43,14 @@ SUB_PROMPT = "UNIT-1 check api_views/users.py for a missing authorization check.
 SUB_RESULT = "api_views/users.py has no authorization check on users()."
 REPORT = "# Audit report\n\nOne unit was checked.\n"
 REPORT_NAME = "REPORT.md"
-OUTPUT_FILES = ["REPORT.md", "coverage-ledger.json", "findings.json", "run-metadata.json"]
+CLEAN_CRITIC = '{"missing_units": [], "reassign_ids": [], "resolved_prior_leads": [], "stop": true}'
+OUTPUT_FILES = [
+    "REPORT.md",
+    "architecture.md",
+    "coverage-ledger.json",
+    "findings.json",
+    "run-metadata.json",
+]
 
 
 def last_call(payload: dict[str, Any]) -> str | None:
@@ -65,6 +72,7 @@ def output_files(metadata: dict[str, Any], report: str) -> dict[str, str]:
         "run-metadata.json": json.dumps(metadata),
         "coverage-ledger.json": valid_ledger(scripts, FINGERPRINTS),
         "findings.json": json.dumps(valid_records()),
+        "architecture.md": "# Architecture\n",
         REPORT_NAME: report,
     }
 
@@ -91,7 +99,8 @@ def auditor(files: dict[str, str]) -> Callable[[dict[str, Any]], Reply]:
 
     def script(payload: dict[str, Any]) -> Reply:
         if str(payload["instructions"]).startswith("You are a research sub-agent"):
-            return text_reply(SUB_RESULT)
+            critic = "final-clean coverage critic" in str(payload["input"][0]["content"])
+            return text_reply(CLEAN_CRITIC if critic else SUB_RESULT)
         reply = after[last_call(payload)]
         return text_reply("The audit is finished.") if reply is None else reply
 
@@ -166,7 +175,7 @@ def test_the_bundled_audit_flow_runs_to_an_output_that_passes_the_real_validator
     assert saved is not None
     assert saved["schema"] == "audit-output/1"
     output = AuditOutput.from_json(saved)
-    assert (output.run_status, output.subagents, output.files) == ("complete", 1, OUTPUT_FILES)
+    assert (output.run_status, output.subagents, output.files) == ("complete", 2, OUTPUT_FILES)
     assert output.ledger is not None
     assert output.ledger.passed
     assert output.findings is not None
@@ -174,8 +183,14 @@ def test_the_bundled_audit_flow_runs_to_an_output_that_passes_the_real_validator
     scripts = NodeSkillScripts(skill_path("security-audit"))
     check = check_audit_output(audited.output_folder, scripts)
     assert check.problems == []
-    [sub] = store.list_subagents(run.id, "audit")
-    assert (sub.role, sub.status) == ("research", SubagentStatus.DONE)
+    subagents = store.list_subagents(run.id, "audit")
+    assert [(sub.role, sub.status) for sub in subagents] == [("research", SubagentStatus.DONE)] * 2
+    assert output.coverage_critic is not None
+    assert output.coverage_critic.model_dump() == {
+        "corrections": 0,
+        "missing_units": 0,
+        "reassign_ids": 0,
+    }
     [node] = store.list_node_runs(run.id)
     assert node.status is NodeStatus.SUCCEEDED
 
@@ -208,14 +223,20 @@ def test_the_sub_agent_gets_its_prompt_and_the_attached_file_and_the_main_agent_
         payload
         for payload in requests
         if str(payload["instructions"]).startswith("You are a research sub-agent")
+        and "final-clean coverage critic" not in str(payload["input"][0]["content"])
     ]
 
     [sub] = sub_inputs
     [message] = sub["input"]
     assert message["content"].startswith(SUB_PROMPT)
     assert "@token_required" in message["content"]
-    assert any(SUB_RESULT in result for result in tool_results(requests[-1]))
-    validator_results = [r for r in tool_results(requests[-1]) if r.startswith("exit code")]
+    last_main = [
+        payload
+        for payload in requests
+        if str(payload["instructions"]).startswith("You are the main agent")
+    ][-1]
+    assert any(SUB_RESULT in result for result in tool_results(last_main))
+    validator_results = [r for r in tool_results(last_main) if r.startswith("exit code")]
     assert [result.splitlines()[0] for result in validator_results] == ["exit code 0"] * 2
 
 
@@ -890,7 +911,7 @@ def test_export_audit_prints_one_line_with_the_number_of_files_and_the_destinati
     result = export_audit(audited, destination)
 
     assert result.exit_code == 0, result.output
-    assert result.stdout == f"Exported 5 files to {destination}\n"
+    assert result.stdout == f"Exported 6 files to {destination}\n"
 
 
 @needs_node

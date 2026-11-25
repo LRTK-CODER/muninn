@@ -1,12 +1,14 @@
+import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from muninn.core.audit import AuditCheck
 from muninn.core.errors import (
@@ -18,7 +20,7 @@ from muninn.core.errors import (
 from muninn.core.flow import AuditNode
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
-from muninn.core.results import AuditOutput
+from muninn.core.results import AuditOutput, CoverageCritic, plural
 from muninn.flow.audit_check import check_audit_output
 from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
 from muninn.flow.folders import (
@@ -29,7 +31,14 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
-from muninn.flow.ports import AgentEngine, AgentSpec, CallSource, ChatModel, SkillScripts
+from muninn.flow.ports import (
+    AgentConversation,
+    AgentEngine,
+    AgentSpec,
+    CallSource,
+    ChatModel,
+    SkillScripts,
+)
 from muninn.flow.tools import SandboxError
 from muninn.flow.transcript import Transcript
 
@@ -37,6 +46,17 @@ MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
 MAX_ERROR_CHARACTERS = 500
 MAX_CHECK_ROUNDS = 2
+CRITIC_SECTION = "## Coverage-critic waves"
+CRITIC_SOURCE = "HUNTING.md"
+INCOMPLETE_REASON = "coverage_critic_not_clean"
+MAX_UNREADABLE_CHARACTERS = 200
+
+CRITIC_PROMPT = """\
+You are the final-clean coverage critic of a security audit that muninn runs. The first \
+attachment is the section "Coverage-critic waves" of the audit skill. The other two are the \
+audit's architecture.md and its coverage ledger. Read the source under /target to judge the \
+coverage as the section says. You write nothing and run nothing. Reply with exactly the JSON \
+that the section requires, and nothing else."""
 
 ROLE_WORK: Mapping[SubagentRole, str] = {
     "research": "you explore the source in focus and check facts",
@@ -70,7 +90,10 @@ no shell, so muninn runs them for you. validate_coverage_ledger runs \
 runs `node {skill}/validate-findings.cjs /output/findings.json`; both return the exit code and \
 output. coverage_id returns the coverage ID of a unit's canonical_refs by the skill's rule. \
 sort_coverage_ledger puts the units of /output/coverage-ledger.json in the order the validator \
-requires. No other code runs."""
+requires. No other code runs.
+
+After you stop, muninn runs the skill's final coverage critic itself, and sends you its reply when \
+it names missing work."""
 
 SUBAGENT_INSTRUCTIONS = """\
 You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
@@ -190,6 +213,9 @@ def run_audit(
     MAX_CHECK_ROUNDS times. The node fails when the last check still has problems, and at once,
     with no message, when a validator could not run.
 
+    An audit that passes the check as complete then meets muninn's final coverage critic, if the
+    node asks for rounds: see `_CoverageGate`.
+
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
     """
@@ -201,12 +227,11 @@ def run_audit(
     tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
-    check = _checked(task.output, scripts)
-    for round_number in range(1, MAX_CHECK_ROUNDS + 1):
-        if not check.problems:
-            break
-        conversation.send(_correction(check.problems, round_number))
-        check = _checked(task.output, scripts)
+    check = _settled(conversation, task.output, scripts)
+    coverage = None
+    if task.node.critic_rounds and check.run_status == "complete" and not check.problems:
+        gate = _CoverageGate(task, subagents, conversation, scripts)
+        check, coverage = gate.run(check)
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
     return AuditOutput(
@@ -217,7 +242,18 @@ def run_audit(
         ledger=check.ledger,
         findings=check.findings,
         files=_files(task.output),
+        coverage_critic=coverage,
     )
+
+
+def _settled(conversation: AgentConversation, output: Path, scripts: SkillScripts) -> AuditCheck:
+    check = _checked(output, scripts)
+    for round_number in range(1, MAX_CHECK_ROUNDS + 1):
+        if not check.problems:
+            break
+        conversation.send(_correction(check.problems, round_number))
+        check = _checked(output, scripts)
+    return check
 
 
 def _checked(output: Path, scripts: SkillScripts) -> AuditCheck:
@@ -409,3 +445,165 @@ def _files(folder: Path) -> list[str]:
         for path in folder.rglob("*")
         if path.is_file(follow_symlinks=False)
     )
+
+
+class _CriticAnswer(BaseModel):
+    """The part of the critic's JSON that muninn reads. Other keys are ignored."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    missing_units: list[dict[str, Any]]
+    reassign_ids: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _CriticReply:
+    answer: _CriticAnswer
+    text: str
+
+    @property
+    def counts(self) -> tuple[int, int]:
+        return len(self.answer.missing_units), len(self.answer.reassign_ids)
+
+    @property
+    def clean(self) -> bool:
+        return self.counts == (0, 0)
+
+
+def _critic_reply(reply: str) -> _CriticReply | None:
+    """The first JSON object in the reply that has a list of missing units, as the critic wrote it.
+    A weak model may put a sentence before it or a code fence around it."""
+    decoder = json.JSONDecoder()
+    start = reply.find("{")
+    while start != -1:
+        try:
+            found, end = decoder.raw_decode(reply, start)
+        except (ValueError, RecursionError):
+            start = reply.find("{", start + 1)
+            continue
+        try:
+            return _CriticReply(_CriticAnswer.model_validate(found), reply[start:end])
+        except ValidationError:
+            start = reply.find("{", end)
+    return None
+
+
+def _critic_section(source: Path) -> tuple[int, int | None]:
+    """The first line of the critic's section of the skill, and its last line, which is None when
+    the section runs to the end of the file."""
+    lines = source.read_text(encoding="utf-8").split("\n")
+    first = next((n for n, line in enumerate(lines) if line.rstrip("\r") == CRITIC_SECTION), None)
+    if first is None:
+        raise ToolUnavailableError(
+            f"The skill's {CRITIC_SOURCE} has no section {CRITIC_SECTION!r}, so muninn cannot "
+            "run the final coverage critic."
+        )
+    after = next((n for n in range(first + 1, len(lines)) if lines[n].startswith("## ")), None)
+    return first + 1, after
+
+
+def _critic_correction(reply: _CriticReply, round_number: int, rounds: int) -> str:
+    return (
+        "muninn ran the final coverage critic after you stopped, and the critic did not accept "
+        f"the coverage. Its reply:\n\n{reply.text}\n\n"
+        "Do this:\n"
+        f"- Add each unit in missing_units to {OUTPUT}/coverage-ledger.json as a planned unit. "
+        "Derive its id with the coverage_id tool.\n"
+        "- Start a hunter sub-agent for each unit, or for closely related units, and record each "
+        "hunter's result in the ledger.\n"
+        "- Validate any candidate as the skill says.\n"
+        "- Handle each id in reassign_ids as the skill says.\n"
+        "- Finish again. muninn runs the critic again after you stop.\n\n"
+        f"This is coverage round {round_number} of {rounds}."
+    )
+
+
+def _critic_last_message(reply: _CriticReply, rounds: int) -> str:
+    return (
+        "muninn ran the final coverage critic after you stopped, and after coverage round "
+        f"{rounds} of {rounds} the critic still did not accept the coverage. Its reply:\n\n"
+        f"{reply.text}\n\n"
+        f"Set run_status in {OUTPUT}/run-metadata.json to incomplete with the "
+        f"incomplete_reason {INCOMPLETE_REASON}, name the units that are still open at the top of "
+        "the report, then finish. muninn checks the output folder again after you stop."
+    )
+
+
+def _coverage(corrections: int, reply: _CriticReply) -> CoverageCritic:
+    missing, reassign = reply.counts
+    return CoverageCritic(corrections=corrections, missing_units=missing, reassign_ids=reassign)
+
+
+class _CoverageGate:
+    """muninn's own run of the skill's final coverage critic on an audit that ended as complete.
+
+    The critic is a research sub-agent started like the main agent's own, so it is recorded,
+    counted against the budget and held to the limit of sub-agents. A reply that names missing
+    units or units to reassign goes back to the main conversation, at most `critic_rounds` times,
+    and every message it sends goes through the output check again. After the last round the agent
+    is told to end the audit as incomplete. A critic that gives no readable reply twice fails the
+    node, and so does an audit that stays complete after the last message.
+    """
+
+    def __init__(
+        self,
+        task: AuditTask,
+        subagents: _Subagents,
+        conversation: AgentConversation,
+        scripts: SkillScripts,
+    ) -> None:
+        self._task = task
+        self._subagents = subagents
+        self._conversation = conversation
+        self._scripts = scripts
+        self._rounds = task.node.critic_rounds
+
+    def run(self, check: AuditCheck) -> tuple[AuditCheck, CoverageCritic]:
+        corrections = 0
+        while True:
+            reply = self._ask()
+            if reply.clean:
+                return check, _coverage(corrections, reply)
+            last = corrections == self._rounds
+            if last:
+                self._conversation.send(_critic_last_message(reply, self._rounds))
+            else:
+                corrections += 1
+                self._conversation.send(_critic_correction(reply, corrections, self._rounds))
+            check = _settled(self._conversation, self._task.output, self._scripts)
+            if check.problems or check.run_status is None:
+                raise AuditOutputRefusedError(check.problems)
+            if check.run_status != "complete":
+                return check, _coverage(corrections, reply)
+            if last:
+                raise AuditOutputRefusedError([self._not_incomplete(_coverage(corrections, reply))])
+
+    def _not_incomplete(self, coverage: CoverageCritic) -> str:
+        return (
+            f"after {plural(self._rounds, 'coverage round')} the final coverage critic still "
+            f"named {coverage.named}, and the run did not end as incomplete with the reason "
+            f"{INCOMPLETE_REASON}."
+        )
+
+    def _ask(self) -> _CriticReply:
+        replies: list[str] = []
+        for _ in range(2):
+            reply = self._subagents.spawn("research", CRITIC_PROMPT, self._attachments())
+            read = _critic_reply(reply)
+            if read is not None:
+                return read
+            replies.append(reply)
+        last = " ".join(replies[-1].split())[:MAX_UNREADABLE_CHARACTERS]
+        raise AuditOutputRefusedError(
+            [f"the final coverage critic gave no readable reply twice; the last one began: {last}"]
+        )
+
+    def _attachments(self) -> list[Attachment]:
+        first, last = _critic_section(self._task.skill / CRITIC_SOURCE)
+        return [
+            Attachment(
+                path=f"{self._task.skill_root}/{CRITIC_SOURCE}", start_line=first, end_line=last
+            ),
+            Attachment(path=f"{OUTPUT}/architecture.md"),
+            Attachment(path=f"{OUTPUT}/coverage-ledger.json"),
+        ]

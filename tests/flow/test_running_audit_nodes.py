@@ -1847,7 +1847,7 @@ def test_an_error_reply_from_the_critic_counts_as_unreadable_and_the_critic_runs
     run = env.start(critic_rounds=2)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
-    assert len(critic_requests(env)) == 2
+    assert env.script.critic_calls == 2
     statuses = [r.status for r in env.store.list_subagents(run.id, "audit")]
     assert statuses == [SubagentStatus.FAILED, SubagentStatus.DONE]
 

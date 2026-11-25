@@ -11,7 +11,7 @@ from muninn.cli.common import fail, visible
 from muninn.cli.flow_changes import stored_flow
 from muninn.core.flow import AuditNode
 from muninn.core.models import NodeRun, NodeStatus, Run
-from muninn.core.results import AuditOutput, Findings, parse_result
+from muninn.core.results import AuditOutput, Findings, parse_result, plural
 
 REPORT_FILE = "REPORT.md"
 MAX_REPORT_CHARACTERS = 100_000
@@ -28,6 +28,21 @@ def print_incomplete(store: LocalRunStore, run: Run) -> None:
         if isinstance(output, AuditOutput) and output.run_status == "incomplete":
             reason = " ".join((output.incomplete_reason or "no reason given").split())
             typer.echo(visible(f"Audit node {node.node_id} ended incomplete: {reason}"))
+
+
+def print_coverage_critics(store: LocalRunStore, run: Run) -> None:
+    for node in _audit_nodes(store, run):
+        saved = store.read_node_result(run.id, node.node_id)
+        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        if isinstance(output, AuditOutput) and output.coverage_critic is not None:
+            critic = output.coverage_critic
+            typer.echo(
+                visible(
+                    f"Coverage critic of audit node {node.node_id}: "
+                    f"{plural(critic.corrections, 'correction')} sent, "
+                    f"last reply named {critic.named}"
+                )
+            )
 
 
 def print_reports(store: LocalRunStore, run: Run) -> None:

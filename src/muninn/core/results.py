@@ -720,6 +720,26 @@ class ToolOutput(NodeResult):
     output: Any
 
 
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+class CoverageCritic(BaseModel):
+    """What muninn's final coverage critic did: how many times muninn sent its list back to the
+    main agent, and what its last reply named."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    corrections: int = Field(ge=0)
+    missing_units: int = Field(ge=0)
+    reassign_ids: int = Field(ge=0)
+
+    @property
+    def named(self) -> str:
+        missing = plural(self.missing_units, "missing unit")
+        return f"{missing} and {plural(self.reassign_ids, 'unit')} to reassign"
+
+
 class AuditOutput(NodeResult):
     """A finished audit: how it ended, how many records it holds, and what the validators said."""
 
@@ -733,6 +753,9 @@ class AuditOutput(NodeResult):
     ledger: ScriptRun | None
     findings: ScriptRun | None
     files: list[str]
+    coverage_critic: CoverageCritic | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {
