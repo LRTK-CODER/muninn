@@ -14,7 +14,9 @@
 
 In both cases the reply of the tool starts with a line `muninn: ...` that tells the main agent what was attached. The text of an attached file or range is still the original, character for character.
 
-A range that starts past the last line, a missing path, a path outside the three folders, a file that is not UTF-8 and a total above the limit are refused as before. One refused attachment still refuses the whole call.
+A file with no lines that is attached with `start_line` 1 attaches like the whole empty file, with the note that it is empty.
+
+A range that starts past the last line, a missing path, a path outside the three folders, a file that is not UTF-8 and a total above the limit are refused as before, and so is a folder with an entry whose name is not UTF-8. One refused attachment still refuses the whole call.
 
 ## Why
 

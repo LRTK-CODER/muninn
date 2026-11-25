@@ -195,6 +195,13 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> Attach
         if folders.is_directory(attachment.path):
             marker += " folder"
             body = folders.list_files(attachment.path)
+            try:
+                body.encode("utf-8")
+            except UnicodeEncodeError:
+                raise SandboxError(
+                    f"{attachment.path!r} has an entry whose name is not UTF-8, "
+                    "so its list cannot be attached"
+                ) from None
             notes.append(
                 f"{attachment.path!r} is a folder, so the list of its entries was attached, "
                 "not the text of its files"
@@ -210,23 +217,26 @@ def attached_text(folders: Folders, attachments: Sequence[Attachment]) -> Attach
             if attachment.start_line is not None or attachment.end_line is not None:
                 count = excerpt.line_count
                 end = count if attachment.end_line is None else attachment.end_line
-                if not 1 <= start <= count or end < start:
-                    raise SandboxError(
-                        f"lines {start}-{end} are not in {attachment.path!r}, "
-                        f"which has {count} lines"
-                    )
-                if end > count:
-                    end = count
-                    notes.append(
-                        f"attached lines {start}-{end} of {attachment.path!r}, "
-                        f"which has {count} lines"
-                    )
-                marker += f' lines="{start}-{end}"'
+                if count == 0 and start == 1:
+                    notes.append(f"{attachment.path!r} is empty")
+                else:
+                    if not 1 <= start <= count or end < start:
+                        raise SandboxError(
+                            f"lines {start}-{end} are not in {attachment.path!r}, "
+                            f"which has {count} lines"
+                        )
+                    if end > count:
+                        end = count
+                        notes.append(
+                            f"attached lines {start}-{end} of {attachment.path!r}, "
+                            f"which has {count} lines"
+                        )
+                    marker += f' lines="{start}-{end}"'
         part = _attached(marker, body)
         parts.append(part)
         used += len(part)
-    if used > MAX_ATTACHED_CHARACTERS:
-        raise _too_long()
+        if used > MAX_ATTACHED_CHARACTERS:
+            raise _too_long()
     return Attached("".join(parts), tuple(notes))
 
 
