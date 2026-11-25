@@ -45,7 +45,7 @@ BILLING_TEXT = {Billing.SUBSCRIPTION: "subscription, API list price", Billing.AP
 
 
 def fail(message: str) -> NoReturn:
-    typer.echo(f"error: {message}", err=True)
+    typer.echo(f"error: {visible(message)}", err=True)
     raise typer.Exit(1)
 
 
