@@ -305,3 +305,26 @@ def test_reading_a_big_file_does_not_load_it(tmp_path: Path, big_file: Path, cal
         "line_count": lambda r: r == MEMORY_LINES,
     }
     assert expected[call](result)
+
+
+OVERSIZED_LINE = 4_000_000
+
+
+@pytest.mark.parametrize("call", ["read_file", "line_count"])
+def test_a_file_with_one_oversized_line_holds_it_at_most_twice(tmp_path: Path, call: str) -> None:
+    (tmp_path / "min.js").write_text("// header\n" + "y" * OVERSIZED_LINE + "\n")
+    sandbox = SourceSandbox(tmp_path)
+    calls: dict[str, Callable[[], Any]] = {
+        "read_file": lambda: sandbox.read_file("min.js", 1, 1),
+        "line_count": lambda: sandbox.line_count("min.js"),
+    }
+
+    tracemalloc.start()
+    try:
+        result = calls[call]()
+        used = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert used < 2.5 * OVERSIZED_LINE
+    assert result == ("min.js (2 lines)\n1: // header" if call == "read_file" else 2)
