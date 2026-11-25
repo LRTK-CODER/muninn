@@ -371,7 +371,12 @@ def test_the_second_look_is_asked_on_a_first_run_and_not_when_the_node_gives_its
     new = new_run_id(result)
     assert store.read_node_result(new, "look") == {"schema": "looking/1", "text": "told"}
     assert [call[0].text for call in sent] == ["LOOK", "REPORT"]
-    assert not any("LOOK AGAIN" in m.text for call in sent for m in call)
+    asked = [
+        line for line in store.read_messages(old.id, "look") if "LOOK AGAIN" in line["content"]
+    ]
+    assert asked
+    now = [line for line in store.read_messages(new, "look") if "LOOK AGAIN" in line["content"]]
+    assert now == asked
     assert looking.calls == ["LOOK", "LOOK", "REPORT", "REPORT"]
 
 
@@ -449,23 +454,29 @@ def test_the_person_message_is_in_the_conversation_of_a_run_that_failed_before_t
 
 
 def trouble_in_the_checkpoint_write(
-    monkeypatch: pytest.MonkeyPatch, number: int, trouble: BaseException
+    monkeypatch: pytest.MonkeyPatch, number: int, trouble: BaseException, *, when: str
 ) -> Callable[[], None]:
     put = SqliteSaver.put
     writes: list[str] = []
 
     def troubled(self: Any, *args: Any, **kwargs: Any) -> Any:
-        written = put(self, *args, **kwargs)
         writes.append("put")
-        if len(writes) == number:
+        failing = len(writes) == number
+        if failing and when == "before":
             raise trouble
-        return written
+        saved = put(self, *args, **kwargs)
+        if failing:
+            raise trouble
+        return saved
 
     monkeypatch.setattr(SqliteSaver, "put", troubled)
     return lambda: monkeypatch.setattr(SqliteSaver, "put", put)
 
 
-@pytest.mark.parametrize("number", [1, 2, 3])
+@pytest.mark.parametrize(
+    ("number", "when"),
+    [(1, "after"), (2, "after"), (1, "before"), (2, "before"), (3, "before")],
+)
 @pytest.mark.parametrize(
     ("trouble", "code", "status"),
     [(KeyboardInterrupt(), 130, RunStatus.STOPPED), (OSError("disk full"), 1, RunStatus.FAILED)],
@@ -477,13 +488,14 @@ def test_a_trouble_between_the_checkpoint_writes_ends_the_run_and_no_later_node_
     old_run: str,
     monkeypatch: pytest.MonkeyPatch,
     number: int,
+    when: str,
     trouble: BaseException,
     code: int,
     status: RunStatus,
 ) -> None:
     script.replies = [text(NOTED)]
     script.results = [given(USERS)]
-    restore = trouble_in_the_checkpoint_write(monkeypatch, number, trouble)
+    restore = trouble_in_the_checkpoint_write(monkeypatch, number, trouble, when=when)
 
     result = tell(model, old_run, "auth", "--message", INFORMATION)
     restore()
@@ -503,6 +515,35 @@ def test_a_trouble_between_the_checkpoint_writes_ends_the_run_and_no_later_node_
     assert store.get_run(new).status is status
     report = store.read_node_result(new, "report")
     assert report is None or report == store.read_node_result(old_run, "report")
+
+
+@pytest.mark.parametrize("trouble", [KeyboardInterrupt(), OSError("disk full")])
+def test_a_trouble_right_after_the_new_result_is_checkpointed_leaves_a_run_that_resumes_later(
+    store: LocalRunStore,
+    model: ScriptedChatModel,
+    script: Script,
+    old_run: str,
+    monkeypatch: pytest.MonkeyPatch,
+    trouble: BaseException,
+) -> None:
+    script.replies = [text(NOTED)]
+    script.results = [given(USERS)]
+    restore = trouble_in_the_checkpoint_write(monkeypatch, 3, trouble, when="after")
+
+    result = tell(model, old_run, "auth", "--message", INFORMATION)
+    restore()
+
+    new = new_run_id(result)
+    assert store.get_run(new).status in (RunStatus.STOPPED, RunStatus.FAILED)
+    assert model.calls == ["AUTH", "AUTH"]
+    assert store.read_node_result(new, "auth") == {"schema": "endpoint-auth/1", **given(USERS)}
+    model.calls.clear()
+
+    resumed = resume(model, new)
+
+    assert resumed.exit_code == 0, resumed.stderr
+    assert model.calls == ["REPORT", "REPORT"]
+    assert store.get_run(new).status is RunStatus.SUCCEEDED
 
 
 @pytest.mark.parametrize("trouble", [KeyboardInterrupt(), OSError("disk full")])
