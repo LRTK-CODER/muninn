@@ -49,11 +49,12 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
-def refuse_question_note(option: str, value: str | None) -> None:
+def refuse_chat_note(option: str, value: str | None) -> None:
     if value is not None and note_is_chat_mark(value):
         fail(
-            f"{option} {value!r} is the note that `node chat` gives a question run "
-            "('chat with <node> of <run>'). Use another text."
+            f"{option} {value!r} is the note that `node chat` gives the run it makes "
+            "('chat with <node> of <run>' or 'update by chat with <node> of <run>'). "
+            "Use another text."
         )
 
 
