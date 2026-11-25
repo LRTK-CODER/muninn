@@ -554,6 +554,7 @@ def _subagent_json(subagent: SubagentRun) -> JsonObject:
         "model_calls": subagent.model_calls,
         "tool_calls": subagent.tool_calls,
         "error": subagent.error,
+        "agent_id": subagent.agent_id,
     }
 
 

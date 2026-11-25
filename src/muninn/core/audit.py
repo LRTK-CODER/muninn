@@ -1,3 +1,5 @@
+import re
+from collections.abc import Collection
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -7,6 +9,10 @@ VERDICTS = ("confirmed", "needs_validation", "rejected")
 MAX_PROBLEMS = 20
 UNFINISHED_STATUSES = ("planned", "in_progress")
 NOT_RUN = -1
+AGENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+RESERVED_AGENT_ID = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$")
+MAX_SHOWN_ID_CHARACTERS = 80
+MAX_SHOWN_AGENT_IDS = 5
 
 
 class ScriptRun(BaseModel):
@@ -129,6 +135,55 @@ def unfinished_unit_problems(ledger_units: object) -> list[str]:
             "incomplete_reason."
         )
     return _capped(problems)
+
+
+def is_agent_id(value: object) -> bool:
+    """Whether the audit skill's validators accept the value as an agent ID."""
+    return (
+        isinstance(value, str)
+        and AGENT_ID_PATTERN.fullmatch(value) is not None
+        and RESERVED_AGENT_ID.fullmatch(value) is None
+    )
+
+
+def agent_id_problems(ledger_units: object, started: Collection[str]) -> list[str]:
+    """One problem for each ledger unit whose agent, or the agent of one of its archived attempts,
+    is not an agent ID that muninn started in this run.
+
+    A unit with no agent is not a problem. Malformed shapes are skipped: the validators report
+    them.
+    """
+    if not isinstance(ledger_units, list):
+        return []
+    problems: list[str] = []
+    for index, unit in enumerate(ledger_units):
+        if not isinstance(unit, dict):
+            continue
+        named = _named_agent_ids(unit)
+        missing = [agent_id for agent_id in named if agent_id not in started]
+        if not missing:
+            continue
+        coverage_id = unit.get("coverage_id")
+        name = coverage_id if isinstance(coverage_id, str) else f"at position {index}"
+        shown = missing[:MAX_SHOWN_AGENT_IDS]
+        names = " and ".join(f"agent_id {agent_id[:MAX_SHOWN_ID_CHARACTERS]}" for agent_id in shown)
+        if len(missing) > len(shown):
+            names += f" and {len(missing) - len(shown)} more"
+        one = len(missing) == 1
+        problems.append(
+            f"Coverage ledger unit {name} names {names}, but no sub-agent was started with "
+            f"{'that agent_id' if one else 'those agent_ids'} in this run; start "
+            f"{'it' if one else 'each'} with spawn_subagent and pass agent_id, or correct the "
+            "ledger."
+        )
+    return _capped(problems)
+
+
+def _named_agent_ids(unit: dict[object, object]) -> list[str]:
+    attempts = unit.get("attempts")
+    entries = [unit, *(attempts if isinstance(attempts, list) else [])]
+    named = (entry.get("agent_id") for entry in entries if isinstance(entry, dict))
+    return list(dict.fromkeys(agent_id for agent_id in named if isinstance(agent_id, str)))
 
 
 def _capped(problems: list[str]) -> list[str]:

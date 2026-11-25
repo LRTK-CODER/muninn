@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from muninn.core.audit import AuditCheck
+from muninn.core.audit import MAX_SHOWN_ID_CHARACTERS, AuditCheck, is_agent_id
 from muninn.core.errors import (
     BudgetReachedError,
     ModelCallError,
@@ -84,7 +84,9 @@ ends past the end of a file is cut at the last line, and a folder attaches the l
 entries; the result then starts with a line "muninn: ..." for each. A sub-agent starts with no \
 other context, can only read the three folders, cannot write files or start sub-agents, \
 and returns its result as text. The spawn_subagent calls of one reply run at the same time, at \
-most {limit} at once.
+most {limit} at once. spawn_subagent takes an agent_id, the canonical lowercase agent ID the \
+skill uses for the agent. Each agent_id works once, and the coverage ledger may only name an agent \
+that you started with that agent_id.
 
 The skill tells you to run two Node.js validators and to keep a sorted coverage ledger. You have \
 no shell, so muninn runs them for you. validate_coverage_ledger runs \
@@ -202,6 +204,13 @@ class SpawnArguments(BaseModel):
         "at the last line. A folder attaches the list of its entries. muninn tells you each time "
         "in the reply.",
     )
+    agent_id: str | None = Field(
+        default=None,
+        description="The canonical lowercase agent ID the skill gives this agent, such as "
+        "hunter-1: 1 to 64 characters of a-z, 0-9, _ and -, starting with a letter or digit. "
+        "Each agent_id can be used once in a run. The coverage ledger may only name an agent "
+        "that was started with that agent_id.",
+    )
 
 
 def run_audit(
@@ -234,7 +243,9 @@ def run_audit(
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
     architecture = task.node.critic_rounds > 0
-    check = _settled(conversation, task.output, scripts, architecture=architecture)
+    check = _settled(
+        conversation, task.output, scripts, subagents.agent_ids, architecture=architecture
+    )
     coverage = None
     if task.node.critic_rounds and check.run_status == "complete" and not check.problems:
         gate = _CoverageGate(task, subagents, conversation, scripts)
@@ -254,21 +265,33 @@ def run_audit(
 
 
 def _settled(
-    conversation: AgentConversation, output: Path, scripts: SkillScripts, *, architecture: bool
+    conversation: AgentConversation,
+    output: Path,
+    scripts: SkillScripts,
+    started: Callable[[], frozenset[str]],
+    *,
+    architecture: bool,
 ) -> AuditCheck:
-    check = _checked(output, scripts, architecture=architecture)
+    check = _checked(output, scripts, started, architecture=architecture)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
         if not check.problems:
             break
         conversation.send(_correction(check.problems, round_number))
-        check = _checked(output, scripts, architecture=architecture)
+        check = _checked(output, scripts, started, architecture=architecture)
     return check
 
 
-def _checked(output: Path, scripts: SkillScripts, *, architecture: bool) -> AuditCheck:
-    """The output check. With `architecture`, a complete audit must also have the regular file
-    architecture.md, which muninn's final coverage critic reads."""
-    check = check_audit_output(output, scripts)
+def _checked(
+    output: Path,
+    scripts: SkillScripts,
+    started: Callable[[], frozenset[str]],
+    *,
+    architecture: bool,
+) -> AuditCheck:
+    """The output check. The ledger may only name agents that `started` holds when the check runs.
+    With `architecture`, a complete audit must also have the regular file architecture.md, which
+    muninn's final coverage critic reads."""
+    check = check_audit_output(output, scripts, started())
     for run in (check.ledger, check.findings):
         if run is not None and run.did_not_run:
             raise ToolUnavailableError(run.output.strip())
@@ -383,16 +406,41 @@ class _Subagents:
         self._folders = task.folders(output_writable=False)
         self._gate = threading.BoundedSemaphore(task.node.max_subagents)
         self._lock = threading.Lock()
+        self._numbers: dict[str, int] = {}
         self.started = 0
 
-    def spawn(self, role: SubagentRole, prompt: str, attachments: Sequence[Attachment] = ()) -> str:
-        return self.run(role, prompt, attachments).text
+    def agent_ids(self) -> frozenset[str]:
+        """The agent IDs of the sub-agents started so far, those that failed included."""
+        with self._lock:
+            return frozenset(self._numbers)
+
+    def spawn(
+        self,
+        role: SubagentRole,
+        prompt: str,
+        attachments: Sequence[Attachment] = (),
+        agent_id: str | None = None,
+    ) -> str:
+        return self.run(role, prompt, attachments, agent_id).text
 
     def run(
-        self, role: SubagentRole, prompt: str, attachments: Sequence[Attachment] = ()
+        self,
+        role: SubagentRole,
+        prompt: str,
+        attachments: Sequence[Attachment] = (),
+        agent_id: str | None = None,
     ) -> _Spawned:
         """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
-        says that this text reports a sub-agent that did not start or did not finish."""
+        says that this text reports a sub-agent that did not start or did not finish.
+
+        A sub-agent started with an `agent_id` holds that ID for the rest of the run."""
+        if agent_id is not None and not is_agent_id(agent_id):
+            return _Spawned(
+                f"error: no sub-agent started: agent_id {_shown(agent_id)} is not a canonical "
+                f"lowercase agent ID; use 1 to 64 characters of a-z, 0-9, _ and -, starting with "
+                "a letter or digit, and not con, prn, aux, nul, com1 to com9 or lpt1 to lpt9",
+                failed=True,
+            )
         try:
             attached = attached_text(self._folders, attachments)
         except (SandboxError, ValueError) as error:
@@ -404,8 +452,16 @@ class _Subagents:
             )
         message = prompt + attached.text
         with self._lock:
+            if agent_id is not None and agent_id in self._numbers:
+                return _Spawned(
+                    f"error: no sub-agent started: agent_id {agent_id} was already used by "
+                    f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
+                    failed=True,
+                )
             self.started += 1
             number = self.started
+            if agent_id is not None:
+                self._numbers[agent_id] = number
         name = f"sub-{number}"
         model = self._task.subagent_model
         instructions = SUBAGENT_INSTRUCTIONS.format(
@@ -421,6 +477,7 @@ class _Subagents:
                 billing=model.chat.billing,
                 status=SubagentStatus.RUNNING,
                 started_at=datetime.now(UTC),
+                agent_id=agent_id,
             )
             self._save(record)
 
@@ -453,6 +510,10 @@ class _Subagents:
             "context than its prompt and attachments, and can only read the three folders.",
             args_schema=SpawnArguments,
         )
+
+
+def _shown(text: str) -> str:
+    return repr(text[:MAX_SHOWN_ID_CHARACTERS])
 
 
 def _ended(
@@ -613,7 +674,11 @@ class _CoverageGate:
                 corrections += 1
                 self._conversation.send(_critic_correction(reply, corrections, self._rounds))
             check = _settled(
-                self._conversation, self._task.output, self._scripts, architecture=True
+                self._conversation,
+                self._task.output,
+                self._scripts,
+                self._subagents.agent_ids,
+                architecture=True,
             )
             if check.problems or check.run_status is None:
                 raise AuditOutputRefusedError(check.problems)

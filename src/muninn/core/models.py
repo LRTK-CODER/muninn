@@ -123,3 +123,4 @@ class SubagentRun:
     model_calls: int = 0
     tool_calls: int = 0
     error: str | None = None
+    agent_id: str | None = None

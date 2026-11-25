@@ -2,6 +2,7 @@ import json
 import re
 import shutil
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -56,7 +57,7 @@ def flow_file(tmp_path: Path, subagent_model: str | None = None, critic_rounds: 
     return folder / "flow.yaml"
 
 
-def auditor(*, writes_output: bool) -> ScriptedChatModel:
+def auditor(*, writes_output: bool, hunter: bool = True) -> ScriptedChatModel:
     def respond(messages: Sequence[BaseMessage]) -> AIMessage:
         first = messages[0]
         if not isinstance(first, SystemMessage) or not first.text.startswith("You are the main"):
@@ -83,7 +84,18 @@ def auditor(*, writes_output: bool) -> ScriptedChatModel:
                     "args": {"path": f"/output/{name}", "content": body},
                 }
                 for n, (name, body) in enumerate(files.items())
-            ],
+            ]
+            + (
+                [
+                    {
+                        "id": "hunter",
+                        "name": "spawn_subagent",
+                        "args": {"role": "research", "prompt": "HUNT", "agent_id": "hunter-1"},
+                    }
+                ]
+                if writes_output and hunter
+                else []
+            ),
             usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
         )
 
@@ -124,8 +136,8 @@ def test_run_start_runs_an_audit_node_and_run_show_lists_it(
     shown = runner.invoke(app, ["run", "show", run.id])
     assert shown.exit_code == 0, shown.output
     assert "Traceback" not in shown.output
-    assert node_column(shown.output) == ["Node", "audit (audit)"]
-    assert "Total tokens in/out: 200/15." in shown.output
+    assert node_column(shown.output)[:2] == ["Node", "audit (audit)"]
+    assert "Total tokens in/out: 300/20." in shown.output
 
 
 def node_column(output: str) -> list[str]:
@@ -182,8 +194,12 @@ def test_resume_after_the_bundled_skill_changed_is_an_error_without_a_traceback(
 SUB_PROMPTS = ("UNIT-1 check the router", "UNIT-2 check the store", "UNIT-3 check the parser")
 
 
+def hunter(n: int) -> dict[str, str]:
+    return {"agent_id": "hunter-1"} if n == 0 else {}
+
+
 def spawning_auditor() -> ScriptedChatModel:
-    written = auditor(writes_output=True)
+    written = auditor(writes_output=True, hunter=False)
 
     def respond(messages: Sequence[BaseMessage]) -> AIMessage:
         first = messages[0]
@@ -197,7 +213,7 @@ def spawning_auditor() -> ScriptedChatModel:
                     {
                         "id": f"s{n}",
                         "name": "spawn_subagent",
-                        "args": {"role": "research", "prompt": prompt},
+                        "args": {"role": "research", "prompt": prompt, **hunter(n)},
                     }
                     for n, prompt in enumerate(SUB_PROMPTS)
                 ],
@@ -264,6 +280,60 @@ def test_node_show_with_a_sub_agent_number_prints_only_that_conversation(
     assert f"[assistant] answer to {prompt}" in shown.output
     assert [p for p in SUB_PROMPTS if p in shown.output] == [prompt]
     assert TASK not in shown.output
+
+
+def show_subagent(run_id: str, number: int = 1) -> str:
+    shown = runner.invoke(app, ["node", "show", run_id, "audit", "--subagent", str(number)])
+    assert shown.exit_code == 0, shown.output
+    return shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_with_a_sub_agent_number_prints_its_agent_id(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, *_] = store.list_subagents(run.id, "audit")
+    store.save_subagent(run.id, "audit", replace(first, agent_id="hunter-1"))
+
+    lines = show_subagent(run.id, first.number).splitlines()
+
+    assert lines[0].startswith(f"Sub-agent {first.number} of node audit of run {run.id}: done (")
+    assert lines[1] == "Agent ID: hunter-1"
+    assert lines[2:4] == ["", "Conversation:"]
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_writes_out_a_control_character_in_a_stored_agent_id(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, *_] = store.list_subagents(run.id, "audit")
+    store.save_subagent(run.id, "audit", replace(first, agent_id="hunter\x1b[2J"))
+
+    output = show_subagent(run.id, first.number)
+
+    assert "\x1b" not in output
+    assert "Agent ID: hunter\\x1b[2J" in output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_of_a_sub_agent_without_an_agent_id_prints_no_such_line(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first] = [s for s in store.list_subagents(run.id, "audit") if s.agent_id is None][:1]
+
+    lines = show_subagent(run.id, first.number).splitlines()
+
+    assert "Agent ID" not in "\n".join(lines)
+    assert lines[1:3] == ["", "Conversation:"]
 
 
 @pytest.mark.usefixtures("skill_copy")

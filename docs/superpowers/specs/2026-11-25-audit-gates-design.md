@@ -52,9 +52,13 @@
 
 ### 3.2 장부의 담당은 muninn이 띄운 서브에이전트여야 한다 (둘째 PR)
 
-- `spawn_subagent`에 선택 인자 `agent_id`를 더한다. 스킬이 정한 소문자 ID다. muninn이 서브에이전트 기록에 적는다. 한 실행에서 같은 ID를 두 번 쓰면 거절한다.
-- 끝난 뒤 검사에 하나를 더한다. 장부 단위의 `agent_id`와 그 `attempts`의 `agent_id`는 모두 이 실행에서 띄운 서브에이전트의 ID여야 한다. 아니면 그 단위와 ID를 적어 돌려보낸다.
+- `spawn_subagent`에 선택 인자 `agent_id`를 더한다. 스킬이 정한 소문자 ID다. 규칙은 스킬 검증기의 `isSafeAgentId`와 같다. 소문자나 숫자로 시작하고, 소문자, 숫자, `_`, `-`로 64자까지이며, `con`, `prn`, `aux`, `nul`, `com1`~`com9`, `lpt1`~`lpt9`는 뺀다. 이 규칙에 어긋나는 ID나 이 실행에서 이미 쓴 ID로 부르면 서브에이전트를 띄우지 않고 `error: no sub-agent started: ...`로 답한다.
+- muninn이 서브에이전트 기록(`SubagentRun.agent_id`)에 적는다. 옛 기록에는 이 칸이 없고 `None`으로 읽는다. `muninn node show <run> <node> --subagent N`이 ID를 `Agent ID:` 줄로 보여 준다.
+- ID는 서브에이전트가 시작될 때 잡힌다. 첨부가 거절돼 시작하지 못한 호출은 ID를 잡지 않는다. 시작한 뒤 실패한 서브에이전트는 띄운 것으로 센다. muninn이 직접 띄우는 마지막 비평 에이전트는 ID가 없다.
+- 끝난 뒤 검사에 하나를 더한다. 장부 단위의 `agent_id`와 그 `attempts`의 `agent_id`는 모두 이 실행에서 띄운 서브에이전트의 ID여야 한다. 아니면 그 단위의 `coverage_id`와 ID를 적어 돌려보낸다. 한 단위는 문제 하나다.
 - 담당이 없는 상태(`planned`, `deferred`, `out_of_scope`처럼 `agent_id`가 빈 단위)는 걸리지 않는다.
+- `check_audit_output`은 띄운 ID의 집합을 인자로 받는다. `None`이면 이 규칙을 끈다. 실행 밖에서 폴더만 검사하는 곳에서 쓴다.
+- 단위의 `local_checks`에 든 `agent_id`는 이번에 검사하지 않는다.
 
 ## 4. 끝난 기준
 

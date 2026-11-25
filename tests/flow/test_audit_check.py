@@ -10,10 +10,12 @@ import pytest
 
 from audit_fixtures import (
     ADMIN_REFS,
+    ALL_REFS,
     ROUTER_REFS,
     confirmed_record,
     ledger_unit,
     needs_validation_record,
+    reassigned_ledger,
     rejected_record,
     valid_ledger,
     valid_records,
@@ -565,3 +567,70 @@ def test_an_unreadable_file_that_an_incomplete_run_never_wrote_is_no_problem(
     check = check_audit_output(folder, FakeScripts())
 
     assert unreadable_problems(check, name) == []
+
+
+STARTED = {"hunter-1"}
+
+
+def test_a_ledger_unit_whose_agent_was_started_passes(tmp_path: Path) -> None:
+    check = check_audit_output(folder_with(tmp_path), FakeScripts(), started_agent_ids=STARTED)
+
+    assert check.problems == []
+
+
+def test_a_ledger_unit_whose_agent_was_not_started_is_a_problem(tmp_path: Path) -> None:
+    check = check_audit_output(folder_with(tmp_path), FakeScripts(), started_agent_ids={"hunter-2"})
+
+    [problem] = check.problems
+    assert "u1" in problem
+    assert "hunter-1" in problem
+    assert "spawn_subagent" in problem
+
+
+def test_with_no_set_of_started_agents_the_rule_is_off(tmp_path: Path) -> None:
+    check = check_audit_output(folder_with(tmp_path), FakeScripts(), started_agent_ids=None)
+
+    assert check.problems == []
+
+
+def test_an_incomplete_run_is_held_to_the_rule_too(tmp_path: Path) -> None:
+    folder = folder_with(
+        tmp_path, metadata={"run_status": "incomplete", "incomplete_reason": "budget"}
+    )
+
+    check = check_audit_output(folder, FakeScripts(), started_agent_ids=set())
+
+    [problem] = check.problems
+    assert "hunter-1" in problem
+
+
+def test_a_unit_that_no_agent_owns_passes_the_rule(tmp_path: Path) -> None:
+    folder = folder_with(
+        tmp_path,
+        records=[],
+        units=[ledger_unit("u1", ROUTER_REFS)],
+        metadata={"run_status": "incomplete", "incomplete_reason": "budget"},
+    )
+
+    check = check_audit_output(folder, FakeScripts(), started_agent_ids=set())
+
+    assert check.problems == []
+
+
+def test_an_agent_of_an_archived_attempt_that_was_not_started_is_a_problem(
+    tmp_path: Path, real: NodeSkillScripts
+) -> None:
+    folder = write_output(
+        tmp_path / "out",
+        ledger=reassigned_ledger(real, FINGERPRINTS, "old-1"),
+        records=valid_records(),
+    )
+
+    started = {"hunter-1", "hunter-2", "old-1"}
+    assert check_audit_output(folder, real, started_agent_ids=started).problems == []
+    check = check_audit_output(folder, real, started_agent_ids=started - {"old-1"})
+
+    [problem] = check.problems
+    assert real.coverage_id(ALL_REFS[0]) in problem
+    assert "old-1" in problem
+    assert "hunter" not in problem
