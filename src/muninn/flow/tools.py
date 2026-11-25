@@ -13,6 +13,10 @@ MAX_READ_LINES = 2000
 MAX_READ_CHARS = 100_000
 MAX_GREP_MATCHES = 200
 EXCERPT_CHUNK_CHARACTERS = 65_536
+UNSENDABLE_NOTE = (
+    "... muninn: a name in this reply is not UTF-8. Each character that cannot be sent is "
+    "written as a \\uXXXX escape, and the entry cannot be opened by the name as written here."
+)
 
 
 class SandboxError(Exception):
@@ -228,13 +232,27 @@ def _line_batches(file: Path) -> Iterator[list[str]]:
                 yield "".join(batch).splitlines()
 
 
+def sendable(reply: str) -> str:
+    """The reply as the model request can carry it.
+
+    A file name that is not UTF-8 reaches Python as a name with lone surrogates, which the HTTP
+    client cannot encode. Such a reply is written with `\\uXXXX` escapes and a note.
+    """
+    try:
+        reply.encode("utf-8")
+    except UnicodeEncodeError:
+        escaped = reply.encode("utf-8", "backslashreplace").decode("utf-8")
+        return f"{escaped}\n{UNSENDABLE_NOTE}"
+    return reply
+
+
 def _reporting_errors(function: Callable[..., str]) -> Callable[..., str]:
     @functools.wraps(function)
     def wrapper(*args: object, **kwargs: object) -> str:
         try:
-            return function(*args, **kwargs)
+            return sendable(function(*args, **kwargs))
         except SandboxError as error:
-            return f"error: {error}"
+            return sendable(f"error: {error}")
 
     return wrapper
 
