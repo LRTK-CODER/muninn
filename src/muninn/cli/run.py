@@ -390,6 +390,7 @@ def chat_node(  # noqa: PLR0913
             RunNotResumableError,
             FlowLoadError,
             ModelUnavailableError,
+            ToolUnavailableError,
         ) as error:
             fail(str(error))
     run = answered.run

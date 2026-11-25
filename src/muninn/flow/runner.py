@@ -36,6 +36,7 @@ from muninn.core.flow import (
 )
 from muninn.core.models import (
     ChatKind,
+    ChatMark,
     JsonObject,
     NodeRun,
     NodeStatus,
@@ -159,6 +160,14 @@ class ChatAnswer:
     text: str | None
 
 
+def _no_new_result(run_id: str, mark: ChatMark) -> RunNotResumableError:
+    return RunNotResumableError(
+        f"run {run_id} is an update to node {mark.node_id!r} of run "
+        f"{mark.source_run_id}, and the node has no new result yet, so no later node may "
+        f"run. Tell the node again from run {mark.source_run_id}."
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _Exchange:
     status: RunStatus
@@ -271,9 +280,9 @@ class Engine:
         with self.store.read_run(source):
             text = self.store.read_flow(source.id)
             saved = Flow.model_validate_json(text)
-            node = self._chat_node(source, saved, node_id)
+            node = self._chat_node(source, saved, node_id, update=update)
             index = [n.id for n in saved.nodes].index(node_id)
-            copied = self._reusable(source, saved, saved, len(saved.nodes))
+            copied = self._reusable(source, saved, saved, index + 1 if update else len(saved.nodes))
         kept = copied[index]
         if kept.row.status is not NodeStatus.SUCCEEDED:
             raise RunNotResumableError(
@@ -299,6 +308,7 @@ class Engine:
             started_at=_now(),
         )
         allowance = Allowance(self.budget)
+        reply: str | None = None
         with self.store.hold_run(run):
             self.store.save_run(run)
             try:
@@ -335,16 +345,17 @@ class Engine:
                     allowance,
                     task,
                 )
+                reply = done.text
                 if done.status is not RunStatus.SUCCEEDED or done.result is None:
-                    return self._ended(run, done.status, done.reason, done.text)
+                    return self._ended(run, done.status, done.reason, reply)
                 graph = self._graph(run.id, steps, Allowance())
                 config = self._seed_node(graph, config, node_id, done.result, done.issues)
                 finished = self._execute(run, steps, None, config, allowance)
-                return ChatAnswer(finished, done.text)
+                return ChatAnswer(finished, reply)
             except KeyboardInterrupt:
-                return self._ended(run, RunStatus.STOPPED, "interrupted")
+                return self._ended(run, RunStatus.STOPPED, "interrupted", reply)
             except Exception as error:  # noqa: BLE001
-                return self._ended(run, RunStatus.FAILED, str(error))
+                return self._ended(run, RunStatus.FAILED, str(error), reply)
 
     def _ended(
         self, run: Run, status: RunStatus, reason: str | None, text: str | None = None
@@ -353,8 +364,14 @@ class Engine:
         self.store.save_run(finished)
         return ChatAnswer(finished, text)
 
-    def _chat_node(self, source: Run, saved: Flow, node_id: str) -> AgentNode:
-        if source.status is not RunStatus.SUCCEEDED:
+    def _chat_node(
+        self, source: Run, saved: Flow, node_id: str, *, update: bool = False
+    ) -> AgentNode:
+        if update and source.status is RunStatus.RUNNING:
+            raise RunNotResumableError(
+                f"run {source.id} is still running. Wait for it to end before an update."
+            )
+        if not update and source.status is not RunStatus.SUCCEEDED:
             raise RunNotResumableError(
                 f"run {source.id} has status {source.status}. Only a run that succeeded can be "
                 "asked, because the new run copies every node."
@@ -558,20 +575,26 @@ class Engine:
                 f"{mark.source_run_id}, so it has nothing to resume. "
                 f"Ask again from run {mark.source_run_id}."
             )
-        flow = Flow.model_validate_json(self.store.read_flow(run_id))
+        try:
+            flow = Flow.model_validate_json(self.store.read_flow(run_id))
+        except FileNotFoundError:
+            if mark is None:
+                raise
+            raise _no_new_result(run_id, mark) from None
         unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
         graph = self._graph(run_id, unresolved, Allowance())
-        results = self._saved_results(graph, run_id, update=mark is not None)
-        first = self._first_stale(unresolved, results)
+        live = graph.get_state(_config(run_id)).values.get("_results", {})
+        continue_from: RunnableConfig | None = None
+        if mark is None:
+            first = self._first_stale(unresolved, live)
+        else:
+            self._require_new_result(run_id, mark, unresolved, graph)
+            first = self._first_stale(unresolved, live)
+            first = len(unresolved) if first is None else first
+            continue_from = _config(run_id)
         if first is None:
             raise RunNotResumableError(
                 f"nothing to resume: run {run_id} has a valid result for every node"
-            )
-        if mark is not None and mark.node_id not in [s.node.id for s in unresolved[:first]]:
-            raise RunNotResumableError(
-                f"run {run_id} is an update to node {mark.node_id!r} of run "
-                f"{mark.source_run_id}, and the node has no new result yet, so no later node may "
-                f"run. Tell the node again from run {mark.source_run_id}."
             )
         for step in unresolved[first:]:
             if any(
@@ -583,6 +606,11 @@ class Engine:
                     "resume would erase it. Start the chat again from the run it came from."
                 )
         steps = self._steps(run.project, flow, resolve_from=first)
+        if continue_from is not None:
+            self._mark_pending(run_id, steps[first:])
+            run = replace(run, status=RunStatus.RUNNING, stop_reason=None, ended_at=None)
+            self.store.save_run(run)
+            return self._execute(run, steps, None, continue_from)
         fork = next(
             (
                 snapshot
@@ -600,24 +628,24 @@ class Engine:
         self.store.save_run(run)
         return self._execute(run, steps, None, fork.config)
 
-    @staticmethod
-    def _saved_results(
-        graph: CompiledStateGraph[FlowState, None, FlowState, FlowState],
+    def _require_new_result(
+        self,
         run_id: str,
-        *,
-        update: bool,
-    ) -> Mapping[str, JsonObject]:
-        """The results the checkpoints of a run hold.
-
-        `get_state` also shows the writes of an `update_state` call whose checkpoint was never
-        saved, so an update run is read from its newest saved checkpoint instead."""
-        if not update:
-            results: Mapping[str, JsonObject] = graph.get_state(_config(run_id)).values.get(
-                "_results", {}
-            )
-            return results
+        mark: ChatMark,
+        steps: Sequence[Step],
+        graph: CompiledStateGraph[FlowState, None, FlowState, FlowState],
+    ) -> None:
+        """Only checkpoints that were saved count, as `get_state` also shows the writes of an
+        `update_state` call whose checkpoint was never saved."""
         newest = next(iter(graph.get_state_history(_config(run_id))), None)
-        return {} if newest is None else newest.values.get("_results", {})
+        saved = {} if newest is None else newest.values.get("_results", {})
+        first = self._first_stale(steps, saved)
+        if first is None:
+            raise RunNotResumableError(
+                f"nothing to resume: run {run_id} has a valid result for every node"
+            )
+        if mark.node_id not in [step.node.id for step in steps[:first]]:
+            raise _no_new_result(run_id, mark)
 
     def _execute(
         self,
