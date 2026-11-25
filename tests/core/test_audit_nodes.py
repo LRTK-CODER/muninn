@@ -187,3 +187,77 @@ def test_the_bundled_audit_flow_has_one_audit_node_with_the_bundled_skill_and_it
     assert node.task == (BUNDLED_FLOWS / "audit" / "task.md").read_text(encoding="utf-8")
     assert "validate_coverage_ledger" in node.task
     assert node.max_subagents == 4
+
+
+def test_an_audit_node_has_no_critic_rounds_unless_the_flow_gives_them(tmp_path: Path) -> None:
+    [node] = load_flow(write_flow(tmp_path / "flow")).nodes
+
+    assert isinstance(node, AuditNode)
+    assert node.critic_rounds == 0
+
+
+def test_the_critic_rounds_of_a_node_are_part_of_the_stored_flow_and_its_digest(
+    tmp_path: Path,
+) -> None:
+    plain = load_flow(write_flow(tmp_path / "plain"))
+    rounds = load_flow(write_flow(tmp_path / "rounds", FLOW + "    critic_rounds: 2\n"))
+
+    assert "critic_rounds" not in json.loads(flow_text(plain))["nodes"][0]
+    assert json.loads(flow_text(rounds))["nodes"][0]["critic_rounds"] == 2
+    assert Flow.model_validate_json(flow_text(rounds)) == rounds
+    assert flow_digest(rounds) != flow_digest(plain)
+    assert flow_differences(plain, rounds) == ["audit: critic_rounds 0 -> 2"]
+
+
+@pytest.mark.parametrize("rounds", [6, -1, "2", 1.5])
+def test_the_critic_rounds_are_a_whole_number_from_0_to_5(tmp_path: Path, rounds: object) -> None:
+    text = FLOW + f"    critic_rounds: {json.dumps(rounds)}\n"
+
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.critic_rounds"):
+        load_flow(write_flow(tmp_path / "flow", text))
+
+
+@pytest.mark.parametrize("rounds", [0, 5])
+def test_the_ends_of_the_critic_rounds_load(tmp_path: Path, rounds: int) -> None:
+    [node] = load_flow(write_flow(tmp_path / "flow", FLOW + f"    critic_rounds: {rounds}\n")).nodes
+
+    assert isinstance(node, AuditNode)
+    assert node.critic_rounds == rounds
+
+
+def test_the_bundled_audit_flow_runs_the_final_critic_twice_at_most() -> None:
+    [node] = load_flow(resolve_flow("audit")).nodes
+
+    assert isinstance(node, AuditNode)
+    assert node.critic_rounds == 2
+
+
+def saved_output(**extra: object) -> dict[str, object]:
+    return {
+        "schema": "audit-output/1",
+        "run_status": "complete",
+        "incomplete_reason": None,
+        "records": {"confirmed": 0, "needs_validation": 1, "rejected": 0},
+        "subagents": 3,
+        "ledger": None,
+        "findings": None,
+        "files": ["REPORT.md"],
+        **extra,
+    }
+
+
+def test_a_stored_audit_output_without_the_critic_field_still_loads() -> None:
+    output = AuditOutput.from_json(saved_output())
+
+    assert output.coverage_critic is None
+    assert "coverage_critic" not in output.to_json()
+
+
+def test_a_stored_audit_output_keeps_the_counts_of_the_critic() -> None:
+    counts = {"corrections": 1, "missing_units": 2, "reassign_ids": 0}
+
+    output = AuditOutput.from_json(saved_output(coverage_critic=counts))
+
+    assert output.coverage_critic is not None
+    assert output.coverage_critic.corrections == 1
+    assert output.to_json()["coverage_critic"] == counts

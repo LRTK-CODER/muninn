@@ -83,6 +83,7 @@ SCRIPT_TOOLS = (
 )
 MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", *SCRIPT_TOOLS, "spawn_subagent")
 KEPT = 2
+ARCHITECTURE = "# Architecture\n\nA small API: a router, a store and a parser.\n"
 REPORT_PROMPT = "REPORT"
 REPORT_NODE = {"id": "report", "kind": "agent", "prompt": REPORT_PROMPT, "output": "findings"}
 
@@ -124,13 +125,24 @@ def sub_answer(messages: Sequence[BaseMessage]) -> AIMessage:
     return text(f"answer to {messages[1].text.splitlines()[0]}")
 
 
+CRITIC_MARKER = "final-clean coverage critic"
+
+
+def is_critic(messages: Sequence[BaseMessage]) -> bool:
+    return CRITIC_MARKER in messages[1].text
+
+
 @dataclass
 class Script:
-    """The scripted replies: one turn for each main agent call, one function for sub-agents."""
+    """The scripted replies: one turn for each main agent call, one function for sub-agents.
+
+    `critic` holds one reply, or one error to raise, for each call of the final coverage critic."""
 
     main: list[Turn] = field(default_factory=list)
     sub: Turn = sub_answer
+    critic: list[str | Exception] = field(default_factory=list)
     main_calls: int = 0
+    critic_calls: int = 0
 
     def respond(self, messages: Sequence[BaseMessage]) -> AIMessage:
         match kind_of(messages):
@@ -142,6 +154,12 @@ class Script:
                 turn = self.main[self.main_calls] if self.main_calls < len(self.main) else None
                 self.main_calls += 1
                 return text("done") if turn is None else turn(messages)
+            case "research" if is_critic(messages):
+                reply = self.critic[self.critic_calls]
+                self.critic_calls += 1
+                if isinstance(reply, Exception):
+                    raise reply
+                return text(reply)
             case _:
                 return self.sub(messages)
 
@@ -187,6 +205,7 @@ class Env:
         digest: str | None = None,
         *after: dict[str, Any],
         subagent_model: str | None = None,
+        critic_rounds: int = 0,
     ) -> Flow:
         node = {
             "id": "audit",
@@ -198,14 +217,20 @@ class Env:
         }
         if subagent_model is not None:
             node["subagent_model"] = subagent_model
+        if critic_rounds:
+            node["critic_rounds"] = critic_rounds
         return Flow.model_validate(
             {"name": "audit", "model": "codex:scripted", "nodes": [node, *after]}
         )
 
     def start(
-        self, max_subagents: int = 4, subagent_model: str | None = None, **engine: Any
+        self,
+        max_subagents: int = 4,
+        subagent_model: str | None = None,
+        critic_rounds: int = 0,
+        **engine: Any,
     ) -> Run:
-        flow = self.flow(max_subagents, subagent_model=subagent_model)
+        flow = self.flow(max_subagents, subagent_model=subagent_model, critic_rounds=critic_rounds)
         return self.engine(**engine).start(self.project, flow)
 
     def requests(self, *kinds: str) -> list[Request]:
@@ -253,9 +278,14 @@ def valid_output_writes() -> AIMessage:
     return output_writes(valid_records())
 
 
-def output_writes(records: list[dict[str, Any]]) -> AIMessage:
+def output_writes(
+    records: list[dict[str, Any]],
+    metadata: str = '{"run_status": "complete"}',
+    *,
+    architecture: bool = False,
+) -> AIMessage:
     scripts = NodeSkillScripts(skill_path("security-audit"))
-    return calls(
+    writes = [
         (
             "write_file",
             {
@@ -264,11 +294,11 @@ def output_writes(records: list[dict[str, Any]]) -> AIMessage:
             },
         ),
         ("write_file", {"path": "/output/findings.json", "content": json.dumps(records)}),
-        (
-            "write_file",
-            {"path": "/output/run-metadata.json", "content": '{"run_status": "complete"}'},
-        ),
-    )
+        ("write_file", {"path": "/output/run-metadata.json", "content": metadata}),
+    ]
+    if architecture:
+        writes.append(("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}))
+    return calls(*writes)
 
 
 def three_spawns(messages: Sequence[BaseMessage]) -> AIMessage:
@@ -1649,3 +1679,301 @@ def test_each_sub_agent_record_has_the_billing_kind_of_the_model_that_ran_it(env
     assert env.node(run).billing is Billing.SUBSCRIPTION
     records = env.store.list_subagents(run.id, "audit")
     assert [record.billing for record in records] == [Billing.API] * 3
+
+
+INCOMPLETE = json.dumps(
+    {"run_status": "incomplete", "incomplete_reason": "coverage_critic_not_clean"}
+)
+
+
+def critic_reply(missing: int = 0, reassign: int = 0) -> str:
+    units = [
+        {
+            "surface": f"GET /route-{n}",
+            "boundary": "http",
+            "subsystem": "router",
+            "attack_class": "authorization",
+            "starting_paths": ["app.py"],
+            "selected_companion_blocks": [],
+            "excluded_blocks": [],
+            "reason": "source-backed coverage gap",
+        }
+        for n in range(missing)
+    ]
+    return json.dumps(
+        {
+            "missing_units": units,
+            "reassign_ids": [f"unit-{n}" for n in range(reassign)],
+            "resolved_prior_leads": [],
+            "stop": missing == 0 and reassign == 0,
+        },
+        indent=2,
+    )
+
+
+def critic_requests(env: Env) -> list[Request]:
+    return [r for r in env.requests("research") if is_critic(r.messages)]
+
+
+def complete_writes(messages: Sequence[BaseMessage]) -> AIMessage:
+    return output_writes(valid_records(), architecture=True)
+
+
+def incomplete_writes(messages: Sequence[BaseMessage]) -> AIMessage:
+    return output_writes(valid_records(), INCOMPLETE, architecture=True)
+
+
+def audit_result(env: Env, run: Run) -> AuditOutput:
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    return AuditOutput.from_json(saved)
+
+
+def test_a_critic_reply_with_a_missing_unit_goes_back_to_the_agent_and_the_critic_runs_again(
+    env: Env,
+) -> None:
+    reply = critic_reply(missing=1)
+    env.script.main = [complete_writes, stop, complete_writes, stop]
+    env.script.critic = [reply, critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, correction] = muninn_messages(env, run)
+    assert task == first_message(run)
+    assert reply in correction
+    assert "coverage round 1 of 2" in correction
+    assert "coverage_id" in correction
+    assert [m.text for m in env.requests("main")[2].messages if m.type == "human"] == [
+        task,
+        correction,
+    ]
+    assert len(critic_requests(env)) == 2
+    result = audit_result(env, run)
+    assert result.run_status == "complete"
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.model_dump() == {
+        "corrections": 1,
+        "missing_units": 0,
+        "reassign_ids": 0,
+    }
+
+
+def test_a_clean_critic_reply_ends_the_node_as_complete_with_no_message_to_the_agent(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert len(env.requests("main")) == 2
+    assert len(critic_requests(env)) == 1
+    result = audit_result(env, run)
+    assert (result.run_status, result.subagents) == ("complete", 1)
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.corrections == 0
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.role, record.status) == ("research", SubagentStatus.DONE)
+
+
+def test_after_the_last_round_an_end_as_incomplete_with_a_reason_succeeds(env: Env) -> None:
+    env.script.main = [complete_writes, stop, complete_writes, stop, incomplete_writes, stop]
+    env.script.critic = [critic_reply(missing=1), critic_reply(missing=2, reassign=1)]
+
+    run = env.start(critic_rounds=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction, last] = muninn_messages(env, run)
+    assert "coverage round 1 of 1" in correction
+    assert "coverage_critic_not_clean" in last
+    assert len(critic_requests(env)) == 2
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == (
+        "incomplete",
+        "coverage_critic_not_clean",
+    )
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.model_dump() == {
+        "corrections": 1,
+        "missing_units": 2,
+        "reassign_ids": 1,
+    }
+
+
+def test_after_the_last_round_an_end_as_complete_fails_the_node_with_the_counts(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes, stop, complete_writes, stop, stop]
+    env.script.critic = [critic_reply(missing=1), critic_reply(missing=2, reassign=1)]
+
+    run = env.start(critic_rounds=1)
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.status is NodeStatus.FAILED
+    assert node.error is not None
+    assert "2 missing units" in node.error
+    assert "1 unit to reassign" in node.error
+    assert "did not end as incomplete" in node.error
+    assert len(env.requests("main")) == 5
+    assert len(critic_requests(env)) == 2
+    assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "architecture.md").read_text(encoding="utf-8") == ARCHITECTURE
+
+
+def test_an_unreadable_critic_reply_is_followed_by_a_fresh_critic(env: Env) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = ["I could not decide.", critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert audit_result(env, run).subagents == 2
+
+
+def test_an_error_reply_from_the_critic_counts_as_unreadable_and_the_critic_runs_again(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [ModelCallError("API call failed"), critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    statuses = [r.status for r in env.store.list_subagents(run.id, "audit")]
+    assert statuses == [SubagentStatus.FAILED, SubagentStatus.DONE]
+
+
+@pytest.mark.parametrize(
+    "reply", ["no json at all", '{"reassign_ids": []}', '{"missing_units": "none"}', "[]"]
+)
+def test_two_unreadable_critic_replies_fail_the_node(env: Env, reply: str) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [reply, reply]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.error is not None
+    assert "the final coverage critic gave no readable reply twice" in node.error
+    assert len(critic_requests(env)) == 2
+    assert env.store.read_node_result(run.id, "audit") is None
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").is_file()
+
+
+def test_a_critic_reply_in_a_code_fence_after_a_sentence_is_read(env: Env) -> None:
+    reply = critic_reply(missing=1)
+    env.script.main = [complete_writes, stop, complete_writes, stop]
+    env.script.critic = [f"Here is my review.\n\n```json\n{reply}\n```\n", critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert reply in correction
+    assert "```" not in correction
+    coverage = audit_result(env, run).coverage_critic
+    assert coverage is not None
+    assert coverage.corrections == 1
+
+
+def test_with_zero_rounds_no_critic_starts(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    run = env.start(critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.requests("research", "general") == []
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert "coverage_critic" not in saved
+    assert AuditOutput.from_json(saved).subagents == 0
+    assert muninn_messages(env, run) == [first_message(run)]
+
+
+def test_an_audit_that_the_agent_ends_as_incomplete_gets_no_critic(env: Env) -> None:
+    env.script.main = [incomplete_writes]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert critic_requests(env) == []
+    result = audit_result(env, run)
+    assert (result.run_status, result.subagents, result.coverage_critic) == ("incomplete", 0, None)
+
+
+def test_the_model_calls_of_the_critic_count_toward_the_budget(env: Env) -> None:
+    env.script.main = [complete_writes, stop, complete_writes]
+    env.script.critic = [critic_reply(missing=1)]
+
+    run = env.start(critic_rounds=2, subagent_model="codex:scripted-sub", budget=0.50)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.50 reached")
+    assert len(env.requests("main")) == 2
+    assert len(critic_requests(env)) == 1
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.cost_usd == pytest.approx(priced(critic_requests(env), "scripted-sub"))
+    assert env.node(run).cost_usd == pytest.approx(
+        priced(env.requests("main"), "scripted") + priced(critic_requests(env), "scripted-sub")
+    )
+
+
+def test_the_critic_prompt_carries_the_skill_section_the_architecture_and_the_ledger(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [critic_reply()]
+
+    env.start(critic_rounds=2)
+
+    [request] = critic_requests(env)
+    prompt = request.messages[1].text
+    lines = (env.skill / "HUNTING.md").read_text(encoding="utf-8").splitlines(keepends=True)
+    first = next(n for n, line in enumerate(lines) if line.startswith("## Coverage-critic waves"))
+    after = next((n for n in range(first + 1, len(lines)) if lines[n].startswith("## ")), None)
+    last = len(lines) if after is None else after
+    section = "".join(lines[first:last])
+    output = env.running_output()
+    ledger = (output / "coverage-ledger.json").read_text(encoding="utf-8")
+    attachments = (
+        f'\n\n<attached path="{SKILL}/HUNTING.md" lines="{first + 1}-{last}">'
+        f"\n{section}\n</attached>"
+        f'\n\n<attached path="/output/architecture.md">\n{ARCHITECTURE}\n</attached>'
+        f'\n\n<attached path="/output/coverage-ledger.json">\n{ledger}\n</attached>'
+    )
+    assert prompt.endswith(attachments)
+    assert prompt.startswith("You are the final-clean coverage critic")
+    assert "nothing else" in prompt.removesuffix(attachments)
+    assert section.startswith("## Coverage-critic waves\n")
+    assert "Require exactly this JSON" in section
+
+
+def test_the_critic_is_a_research_sub_agent_with_the_read_tools_only(env: Env) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [critic_reply()]
+
+    env.start(critic_rounds=2)
+
+    [request] = critic_requests(env)
+    assert request.tools == READ_TOOLS
+    system = [m for m in request.messages if isinstance(m, SystemMessage)]
+    assert [m.text for m in system] == [
+        SUBAGENT_INSTRUCTIONS.format(role="research", work=ROLE_WORK["research"], skill=SKILL)
+    ]
+
+
+def test_the_main_instructions_tell_the_agent_that_muninn_runs_the_critic() -> None:
+    assert "final coverage critic" in MAIN_INSTRUCTIONS
