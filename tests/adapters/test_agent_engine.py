@@ -280,12 +280,15 @@ def test_a_second_send_after_summarizing_sends_the_summary_and_the_kept_messages
     summary_request, agent_request = (request.messages for request in model.requests[before:])
     assert is_summary_request(summary_request)
     assert "echo w" in summary_request[0].text
-    assert [(type(message), message.text) for message in agent_request[2:]] == [
+    assert [(type(message), message.text) for message in agent_request[1:2]] == [
+        (HumanMessage, "First.")
+    ]
+    assert "SUMMARY of the echoes" in agent_request[2].text
+    assert [(type(message), message.text) for message in agent_request[3:]] == [
         (AIMessage, "first done"),
         (HumanMessage, "Second."),
     ]
     assert isinstance(agent_request[0], SystemMessage)
-    assert "SUMMARY of the echoes" in agent_request[1].text
     assert tool_results(agent_request) == []
 
 

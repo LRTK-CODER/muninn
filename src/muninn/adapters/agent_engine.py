@@ -3,12 +3,13 @@ from collections.abc import Callable
 from typing import Any, override
 from uuid import UUID, uuid4
 
-from langchain.agents import create_agent
+from langchain.agents import AgentState, create_agent
 from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware, ToolCallRequest
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import Runnable, RunnableConfig
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ModelCalls
@@ -37,10 +38,11 @@ class LangChainAgentEngine:
 
     def open(self, spec: AgentSpec, calls: ModelCalls) -> AgentConversation:
         model = spec.model.model
-        summarizer = SummarizationMiddleware(
+        summarizer = _KeepsHumanMessages(
             model,
             trigger=("tokens", self._trigger_tokens),
             keep=("messages", self._kept_messages),
+            trim_tokens_to_summarize=None,
         )
         graph = create_agent(
             model,
@@ -49,6 +51,38 @@ class LangChainAgentEngine:
             middleware=[summarizer, _ToolReplies(spec.name, calls)],
         )
         return _Conversation(graph, _ModelCallBridge(spec.name, calls))
+
+
+def _is_summary(message: BaseMessage) -> bool:
+    return message.additional_kwargs.get("lc_source") == "summarization"
+
+
+class _KeepsHumanMessages(SummarizationMiddleware):
+    """Summarizes like LangChain's middleware, then puts back the first and the latest human
+    message, word for word, so a summary never replaces muninn's task or its latest instruction.
+
+    The summarizer still reads both. After a summary the messages are: the first, the summary, the
+    latest when it is not the first and not among the kept messages, then the kept messages.
+    """
+
+    @override
+    def before_model(self, state: AgentState[Any], runtime: Runtime[Any]) -> dict[str, Any] | None:
+        update = super().before_model(state, runtime)
+        if update is None:
+            return None
+        removal, summary, *kept = update["messages"]
+        humans = [
+            message
+            for message in state["messages"]
+            if isinstance(message, HumanMessage) and not _is_summary(message)
+        ]
+        kept_ids = {message.id for message in kept}
+        if not humans:
+            return update
+        first, latest = humans[0], humans[-1]
+        before_summary = [first] if first.id not in kept_ids else []
+        after_summary = [latest] if latest is not first and latest.id not in kept_ids else []
+        return {"messages": [removal, *before_summary, summary, *after_summary, *kept]}
 
 
 class _ToolReplies(AgentMiddleware):
