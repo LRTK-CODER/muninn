@@ -108,9 +108,9 @@ def project_runs(setup: ScanSetup, name: str) -> list[Run]:
         run
         for run in setup.store.list_runs(name)
         if run.flow_name == setup.flow.name
-        and not _is_question(setup.store, run)
         and (setup.label is None or run.note == setup.label)
         and run.flow_sha256 in versions
+        and not _is_question(setup.store, run)
     ]
 
 
@@ -140,13 +140,16 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
             shown = [run for run in runs if run.status is RunStatus.SUCCEEDED][target - 1]
         return CaseScan(name, SKIPS[action], shown.id if shown else None, action)
     if action is ScanAction.START and not runs and setup.label is None and not again:
-        others = [
-            run
-            for run in store.list_runs(name)
-            if run.flow_name == flow.name and not _is_question(store, run)
-        ]
-        if others:
-            return CaseScan(name, ScanResult.SKIPPED, others[-1].id, ScanAction.OTHER_VERSION)
+        other = next(
+            (
+                run
+                for run in reversed(store.list_runs(name))
+                if run.flow_name == flow.name and not _is_question(store, run)
+            ),
+            None,
+        )
+        if other is not None:
+            return CaseScan(name, ScanResult.SKIPPED, other.id, ScanAction.OTHER_VERSION)
     if action is ScanAction.START and setup.rerun_from is not None:
         action = ScanAction.RERUN
     if action in (ScanAction.START, ScanAction.RERUN):
