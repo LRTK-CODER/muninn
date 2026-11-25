@@ -55,6 +55,7 @@ def kept_by[T](call: Callable[[], T]) -> tuple[int, T]:
 
 
 def _measured[T](call: Callable[[], T], read: Callable[[int], int]) -> tuple[int, T]:
+    make_room_for_interned_strings()
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
