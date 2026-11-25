@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import chatgpt_oauth
 from langchain_openai.chat_models import codex as codex_library
@@ -35,6 +35,7 @@ from fake_codex import (
     usage_limit_reply,
     with_headers,
 )
+from folder_cases import list_files_tool, list_with_unencodable_name, strings_in
 from muninn.adapters.codex import (
     CodexProvider,
     UsageRecorder,
@@ -154,6 +155,31 @@ def test_a_tool_call_round_trips(provider: CodexProvider, server: FakeCodex) -> 
     assert answered.text == "done"
     types = [item.get("type") for item in server.payloads()[-1]["input"]]
     assert types == ["message", "function_call", "function_call_output"]
+
+
+def test_a_tool_reply_that_names_a_file_that_is_not_utf8_reaches_the_model_escaped(
+    provider: CodexProvider, server: FakeCodex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "source").mkdir()
+    list_with_unencodable_name(monkeypatch, tmp_path / "source")
+    listing = list_files_tool(tmp_path / "source").invoke({})
+    server.replies.append(text_reply("done"))
+    asked = AIMessage(
+        "", tool_calls=[{"name": "list_files", "args": {}, "id": "call_1", "type": "tool_call"}]
+    )
+
+    model_for(provider).invoke(
+        [
+            SystemMessage("audit"),
+            HumanMessage("look"),
+            asked,
+            ToolMessage(listing, tool_call_id="call_1"),
+        ]
+    )
+
+    texts = list(strings_in(server.payloads()[-1]))
+    assert any("notes\\udcff.txt" in text for text in texts)
+    assert not any("\udcff" in text for text in texts)
 
 
 def test_calls_batched_in_one_reply_keep_their_arguments(

@@ -1,3 +1,4 @@
+import os
 import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
@@ -6,6 +7,7 @@ from typing import Any
 import pytest
 from langchain_core.tools import BaseTool
 
+from folder_cases import UNSENDABLE_NOTE, list_with_unencodable_name
 from muninn.flow.tools import (
     EXCERPT_CHUNK_CHARACTERS,
     SandboxError,
@@ -328,3 +330,122 @@ def test_a_file_with_one_oversized_line_holds_it_at_most_twice(tmp_path: Path, c
 
     assert used < 2.5 * OVERSIZED_LINE
     assert result == ("min.js (2 lines)\n1: // header" if call == "read_file" else 2)
+
+
+def test_the_note_constant_holds_the_line_the_agent_is_shown() -> None:
+    from muninn.flow import tools as module
+
+    assert module.UNSENDABLE_NOTE == UNSENDABLE_NOTE
+
+
+def test_a_reply_that_can_be_sent_comes_back_as_the_same_string() -> None:
+    from muninn.flow.tools import sendable
+
+    reply = "caf\u00e9 \U0001f600 back\\slash\n"
+
+    assert sendable(reply) is reply
+
+
+def test_list_files_escapes_a_name_that_is_not_utf8_and_says_so(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    list_with_unencodable_name(monkeypatch, source)
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["list_files"])}
+
+    reply = tools["list_files"].invoke({})
+
+    assert reply == "README.md\napi/\nimage.bin\nnotes\\udcff.txt\n" + UNSENDABLE_NOTE
+    reply.encode("utf-8")
+
+
+def test_a_tool_reply_with_a_lone_surrogate_is_escaped_and_says_so(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SourceSandbox, "grep", lambda self, pattern, path=".": "bad\udcff.py:1:hit")
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["grep"])}
+
+    reply = tools["grep"].invoke({"pattern": "hit"})
+
+    assert reply == "bad\\udcff.py:1:hit\n" + UNSENDABLE_NOTE
+    reply.encode("utf-8")
+
+
+def test_an_error_reply_with_a_lone_surrogate_is_escaped_and_says_so(source: Path) -> None:
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["grep"])}
+
+    reply = tools["grep"].invoke({"pattern": "[\udcff-a"})
+
+    assert reply == (
+        "error: invalid regular expression: bad character range \\udcff-a at position 1\n"
+        + UNSENDABLE_NOTE
+    )
+    reply.encode("utf-8")
+
+
+UNUSUAL_NAMES = [
+    "with space.py",
+    "caf\u00e9.py",
+    "\u540d\u524d.py",
+    "smile-\U0001f600.py",
+    "back\\slash.py",
+    "notes\\udcff.txt",
+]
+
+
+@pytest.mark.parametrize("name", UNUSUAL_NAMES)
+def test_names_that_are_valid_but_unusual_come_back_exactly_as_the_sandbox_gives_them(
+    source: Path, name: str
+) -> None:
+    (source / name).write_text("hit\n", encoding="utf-8")
+    sandbox = SourceSandbox(source)
+    tools = {t.name: t for t in build_tools(sandbox, ["list_files", "read_file", "grep"])}
+
+    assert tools["list_files"].invoke({}) == sandbox.list_files()
+    assert tools["grep"].invoke({"pattern": "hit"}) == sandbox.grep("hit")
+    assert tools["read_file"].invoke({"path": name}) == sandbox.read_file(name)
+    assert name in tools["list_files"].invoke({})
+    assert UNSENDABLE_NOTE not in tools["list_files"].invoke({})
+
+
+@pytest.fixture
+def source_with_a_name_that_is_not_utf8(source: Path) -> tuple[Path, str]:
+    name = os.fsdecode(b"notes\xff.txt")
+    try:
+        (source / name).write_text("hit\n", encoding="utf-8")
+    except OSError as error:
+        pytest.skip(f"this file system refuses a file name that is not UTF-8: {error}")
+    return source, name
+
+
+def test_a_real_file_with_a_name_that_is_not_utf8_is_listed_escaped_with_the_note(
+    source_with_a_name_that_is_not_utf8: tuple[Path, str],
+) -> None:
+    source, _ = source_with_a_name_that_is_not_utf8
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["list_files"])}
+
+    reply = tools["list_files"].invoke({})
+
+    assert reply == "README.md\napi/\nimage.bin\nnotes\\udcff.txt\n" + UNSENDABLE_NOTE
+    reply.encode("utf-8")
+
+
+def test_a_real_file_with_a_name_that_is_not_utf8_is_named_escaped_by_grep(
+    source_with_a_name_that_is_not_utf8: tuple[Path, str],
+) -> None:
+    source, _ = source_with_a_name_that_is_not_utf8
+    tools = {t.name: t for t in build_tools(SourceSandbox(source), ["grep"])}
+
+    reply = tools["grep"].invoke({"pattern": "^hit$"})
+
+    assert reply == "notes\\udcff.txt:1:hit\n" + UNSENDABLE_NOTE
+    reply.encode("utf-8")
+
+
+def test_reading_a_normal_file_next_to_a_name_that_is_not_utf8_is_unchanged(
+    source_with_a_name_that_is_not_utf8: tuple[Path, str],
+) -> None:
+    source, _ = source_with_a_name_that_is_not_utf8
+    sandbox = SourceSandbox(source)
+    tools = {t.name: t for t in build_tools(sandbox, ["read_file"])}
+
+    assert tools["read_file"].invoke({"path": "README.md"}) == sandbox.read_file("README.md")

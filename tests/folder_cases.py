@@ -6,9 +6,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from langchain_core.tools import BaseTool
+
+from muninn.flow.tools import SourceSandbox, build_tools
 
 SECRET = "OUTSIDE-SECRET"
 SKILL = "/skills/security-audit"
+UNSENDABLE_NOTE = (
+    "... muninn: a name in this reply is not UTF-8. Each character that cannot be sent is "
+    "written as a \\uXXXX escape, and the entry cannot be opened by the name as written here."
+)
 STRAY_PATHS = ("/notes.md", "/.notes", "/outputx", "/record", "/target", "/output")
 
 type Expected = Literal["refuse", "allow", "no-secret"]
@@ -184,3 +191,19 @@ def list_with_unencodable_name(monkeypatch: pytest.MonkeyPatch, folder: Path) ->
 
     monkeypatch.setattr(Path, "iterdir", iterdir)
     return name
+
+
+def strings_in(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings_in(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings_in(item)
+
+
+def list_files_tool(root: Path) -> BaseTool:
+    [tool] = build_tools(SourceSandbox(root), ["list_files"])
+    return tool

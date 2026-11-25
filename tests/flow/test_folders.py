@@ -13,6 +13,7 @@ from folder_cases import (
     SECOND_TURN,
     SECRET,
     SUBAGENT_CASES,
+    UNSENDABLE_NOTE,
     Case,
     first_turn,
     judged,
@@ -598,6 +599,33 @@ def test_a_folder_listing_with_a_name_that_is_not_utf8_is_refused(
 
     assert "'/target/pkg'" in str(refused.value)
     assert "not UTF-8" in str(refused.value)
+
+
+def test_the_list_files_tool_escapes_a_name_that_is_not_utf8_and_says_so(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (layout.target / "pkg").mkdir()
+    list_with_unencodable_name(monkeypatch, layout.target / "pkg")
+    tools = by_name(read_tools(layout.folders(output_writable=False)))
+
+    listing = tools["list_files"].invoke({"path": "/target/pkg"})
+
+    assert listing == "notes\\udcff.txt\n" + UNSENDABLE_NOTE
+    listing.encode("utf-8")
+
+
+def test_the_error_reply_of_a_folder_tool_with_a_lone_surrogate_is_escaped_and_says_so(
+    layout: Layout,
+) -> None:
+    tools = by_name(read_tools(layout.folders(output_writable=False)))
+
+    reply = tools["grep"].invoke({"pattern": "[\udcff-a", "path": "/target"})
+
+    assert reply == (
+        "error: invalid regular expression: bad character range \\udcff-a at position 1\n"
+        + UNSENDABLE_NOTE
+    )
+    reply.encode("utf-8")
 
 
 def test_folder_listings_stop_at_the_cap_before_the_next_one_is_built(
