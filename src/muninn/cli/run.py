@@ -31,6 +31,7 @@ from muninn.cli.common import (
     fail,
     local_time,
     model_provider,
+    refuse_question_note,
     run_cost_text,
     run_status_text,
     visible,
@@ -137,6 +138,7 @@ def rerun(  # noqa: PLR0913
     repeat: RepeatOption = None,
     budget: BudgetOption = None,
 ) -> None:
+    refuse_question_note("--label", label)
     store = LocalRunStore(muninn_home())
     try:
         source = store.get_run(run_id)

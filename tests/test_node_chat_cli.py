@@ -136,6 +136,32 @@ def test_a_reply_without_answer_text_is_not_reported_as_an_answer(
     assert result.exit_code != 0 or result.stdout.strip() != ""
 
 
+def test_a_reply_with_nothing_in_it_fails_the_run_and_says_so(
+    store: LocalRunStore, model: ScriptedChatModel, old_run: str
+) -> None:
+    answers_with(model, text("  "))
+
+    result = chat(model, old_run, "auth", "--message", QUESTION)
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "the model gave no answer text" in result.stderr
+    assert store.get_run(new_run_id(result)).status is RunStatus.FAILED
+
+
+def test_a_refusal_fails_the_run_and_the_reason_holds_its_text(
+    store: LocalRunStore, model: ScriptedChatModel, old_run: str
+) -> None:
+    answers_with(model, refused())
+
+    result = chat(model, old_run, "auth", "--message", QUESTION)
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert f"the model refused to answer: {REFUSAL}" in result.stderr
+    assert store.get_run(new_run_id(result)).status is RunStatus.FAILED
+
+
 def test_a_refusal_in_the_reply_is_not_lost(
     store: LocalRunStore, model: ScriptedChatModel, old_run: str
 ) -> None:

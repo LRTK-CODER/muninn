@@ -42,6 +42,8 @@ from muninn.core.models import (
     Run,
     RunStatus,
     SubagentRun,
+    chat_mark,
+    chat_note,
     new_run_id,
 )
 from muninn.core.ports import RunStore
@@ -261,17 +263,29 @@ class Engine:
             flow_name=source.flow_name,
             flow_sha256=source.flow_sha256,
             source_snapshot=source.source_snapshot,
-            note=f"chat with {node_id} of {source.id}",
+            note=chat_note(node_id, source.id),
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
         with self.store.hold_run(run):
             self.store.save_run(run)
-            self.store.write_flow(run.id, text)
-            for each in copied:
-                self._copy_node(run.id, each)
-            self._seed_state(run.id, steps, copied)
-            return self._exchange(run, step, len(steps), resolved, kept, earlier_messages, message)
+            try:
+                self.store.write_flow(run.id, text)
+                for each in copied:
+                    self._copy_node(run.id, each)
+                self._seed_state(run.id, steps, copied)
+                return self._exchange(
+                    run, step, len(steps), resolved, kept, earlier_messages, message
+                )
+            except KeyboardInterrupt:
+                return self._ended(run, RunStatus.STOPPED, "interrupted")
+            except Exception as error:  # noqa: BLE001
+                return self._ended(run, RunStatus.FAILED, str(error))
+
+    def _ended(self, run: Run, status: RunStatus, reason: str) -> "ChatAnswer":
+        finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
+        self.store.save_run(finished)
+        return ChatAnswer(finished, None)
 
     def _chat_node(self, source: Run, saved: Flow, node_id: str) -> AgentNode:
         if source.status is not RunStatus.SUCCEEDED:
@@ -460,6 +474,12 @@ class Engine:
 
     def _resume(self, run: Run) -> Run:
         run_id = run.id
+        if (mark := chat_mark(run)) is not None:
+            raise RunNotResumableError(
+                f"run {run_id} is a question to node {mark.node_id!r} of run "
+                f"{mark.source_run_id}, so it has nothing to resume. "
+                f"Ask again from run {mark.source_run_id}."
+            )
         flow = Flow.model_validate_json(self.store.read_flow(run_id))
         unresolved = self._steps(run.project, flow, resolve_from=len(flow.nodes))
         graph = self._graph(run_id, unresolved, Allowance())

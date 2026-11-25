@@ -11,6 +11,7 @@ type JsonObject = dict[str, Any]
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
+_CHAT_NOTE = re.compile(rf"chat with ({_IDENTIFIER.pattern}) of ({_RUN_ID.pattern})")
 
 
 def validate_identifier(value: str, what: str) -> str:
@@ -72,6 +73,26 @@ class Run:
     def __post_init__(self) -> None:
         if not _RUN_ID.fullmatch(self.id):
             raise InvalidIdentifierError(f"invalid run id {self.id!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class ChatMark:
+    node_id: str
+    source_run_id: str
+
+
+def chat_note(node_id: str, source_run_id: str) -> str:
+    return f"chat with {node_id} of {source_run_id}"
+
+
+def note_is_chat_mark(note: str) -> bool:
+    return _CHAT_NOTE.fullmatch(note) is not None
+
+
+def chat_mark(run: Run) -> ChatMark | None:
+    """The node and the source run of a run that is a question to a finished node, or None."""
+    found = _CHAT_NOTE.fullmatch(run.note) if run.note is not None else None
+    return ChatMark(found[1], found[2]) if found else None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
