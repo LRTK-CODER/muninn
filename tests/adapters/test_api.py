@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel
 
 from fake_api import (
@@ -18,6 +18,7 @@ from fake_api import (
     openai_reply,
 )
 from fake_codex import Reply
+from folder_cases import list_files_tool, list_with_unencodable_name, strings_in
 from muninn.adapters.api import ApiProvider
 from muninn.adapters.api_keys import api_keys_path, save_api_key
 from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
@@ -291,3 +292,26 @@ def test_a_server_error_is_a_model_call_error_and_is_not_retried(
         ask(name, server)
 
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_a_tool_reply_that_names_a_file_that_is_not_utf8_reaches_the_model_escaped(
+    name: str, server: FakeApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "source").mkdir()
+    list_with_unencodable_name(monkeypatch, tmp_path / "source")
+    listing = list_files_tool(tmp_path / "source").invoke({})
+    server.replies.append(
+        anthropic_text_reply("done") if name == "anthropic" else openai_reply({"files": []})
+    )
+    asked = AIMessage(
+        "", tool_calls=[{"name": "list_files", "args": {}, "id": "call_1", "type": "tool_call"}]
+    )
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
+
+    chat.model.invoke([HumanMessage("look"), asked, ToolMessage(listing, tool_call_id="call_1")])
+
+    [seen] = server.requests
+    texts = list(strings_in(seen.payload))
+    assert any("notes\\udcff.txt" in text for text in texts)
+    assert not any("\udcff" in text for text in texts)

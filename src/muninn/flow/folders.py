@@ -10,7 +10,13 @@ from uuid import uuid4
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
-from muninn.flow.tools import Excerpt, ExcerptTooLongError, SandboxError, SourceSandbox
+from muninn.flow.tools import (
+    Excerpt,
+    ExcerptTooLongError,
+    SandboxError,
+    SourceSandbox,
+    sendable,
+)
 
 MAX_ATTACHED_CHARACTERS = 200_000
 
@@ -282,11 +288,13 @@ def reply_tool(function: Callable[..., str], description: str) -> BaseTool:
     @functools.wraps(function)
     def replying(**kwargs: object) -> str:
         try:
-            return function(**kwargs)
+            return sendable(function(**kwargs))
         except (SandboxError, ValueError) as error:
-            return f"error: {error}"
+            return sendable(f"error: {error}")
         except OSError as error:
-            return f"error: {kwargs.get('path')!r}: {error.strerror or type(error).__name__}"
+            return sendable(
+                f"error: {kwargs.get('path')!r}: {error.strerror or type(error).__name__}"
+            )
 
     return StructuredTool.from_function(
         func=replying, name=function.__name__, description=description

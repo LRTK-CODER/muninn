@@ -13,6 +13,13 @@ MAX_READ_LINES = 2000
 MAX_READ_CHARS = 100_000
 MAX_GREP_MATCHES = 200
 EXCERPT_CHUNK_CHARACTERS = 65_536
+UNSENDABLE_MARK = "  [muninn: not UTF-8]"
+UNSENDABLE_NOTE = (
+    "... muninn: a line marked [muninn: not UTF-8] holds a name that is not UTF-8. "
+    "Each character that cannot be sent is written as a \\uXXXX escape, "
+    "and the entry cannot be opened by the name as written there."
+)
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 class SandboxError(Exception):
@@ -228,13 +235,34 @@ def _line_batches(file: Path) -> Iterator[list[str]]:
                 yield "".join(batch).splitlines()
 
 
+def sendable(reply: str) -> str:
+    """The reply as the model request can carry it.
+
+    A file name that is not UTF-8 reaches Python as a name with lone surrogates, which the HTTP
+    client cannot encode. Each such character is written as a `\\uXXXX` escape, its line gets a
+    mark at the end, and a closing line explains the mark. A reply with no such character comes
+    back as the same string, without a copy.
+    """
+    if _SURROGATE.search(reply) is None:
+        return reply
+    lines = [
+        _SURROGATE.sub(_escaped, line) + UNSENDABLE_MARK if _SURROGATE.search(line) else line
+        for line in reply.split("\n")
+    ]
+    return "\n".join([*lines, UNSENDABLE_NOTE])
+
+
+def _escaped(found: re.Match[str]) -> str:
+    return f"\\u{ord(found.group()):04x}"
+
+
 def _reporting_errors(function: Callable[..., str]) -> Callable[..., str]:
     @functools.wraps(function)
     def wrapper(*args: object, **kwargs: object) -> str:
         try:
-            return function(*args, **kwargs)
+            return sendable(function(*args, **kwargs))
         except SandboxError as error:
-            return f"error: {error}"
+            return sendable(f"error: {error}")
 
     return wrapper
 
