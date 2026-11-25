@@ -198,11 +198,11 @@ def list_with_unencodable_name(monkeypatch: pytest.MonkeyPatch, folder: Path) ->
 class KoreanNames:
     """A folder and a file in it, both named in EUC-KR, and the spelling the file tools show."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, stem: str = "설정") -> None:
         self.folder = os.fsdecode("폴더".encode("euc-kr"))
-        self.file = os.fsdecode("설정.py".encode("euc-kr"))
+        self.file = os.fsdecode(f"{stem}.py".encode("euc-kr"))
         self.folder_shown = shown_spelling("폴더")
-        self.file_shown = shown_spelling("설정") + ".py"
+        self.file_shown = shown_spelling(stem) + ".py"
         try:
             (root / self.folder).mkdir()
             (root / self.folder / self.file).write_text(

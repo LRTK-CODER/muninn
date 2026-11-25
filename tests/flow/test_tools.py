@@ -723,3 +723,85 @@ def test_a_file_with_the_literal_spelling_is_opened_before_the_name_that_is_not_
 
     assert tools["read_file"].invoke({"path": shown}) == f"{shown} (1 lines)\n1: literal"
     assert tools["grep"].invoke({"pattern": "literal", "path": shown}) == f"{shown}:1:literal"
+
+
+REFUSED_BY_THE_FILE_SYSTEM = [
+    pytest.param("a" * 300, id="a component of 300 characters"),
+    pytest.param("api/" + "b" * 300 + "/users.py", id="a long component inside a folder"),
+    pytest.param("notes\x00.txt", id="a NUL character"),
+    pytest.param("\\udcbc" * 43, id="43 escapes of bad bytes, 258 characters"),
+    pytest.param("api/" + "\\udcb3" * 43 + ".py", id="43 escapes inside a folder"),
+]
+
+
+@pytest.mark.parametrize("written", REFUSED_BY_THE_FILE_SYSTEM)
+def test_a_path_the_file_system_refuses_to_look_up_gives_the_error_of_a_missing_path(
+    source: Path, written: str
+) -> None:
+    tools = {
+        t.name: t for t in build_tools(SourceSandbox(source), ["list_files", "read_file", "grep"])
+    }
+    message = f"error: {written!r} does not exist"
+
+    assert tools["list_files"].invoke({"path": written}) == message
+    assert tools["read_file"].invoke({"path": written}) == message
+    assert tools["grep"].invoke({"pattern": "x", "path": written}) == message
+
+
+@pytest.mark.parametrize("written", REFUSED_BY_THE_FILE_SYSTEM)
+def test_a_path_the_file_system_refuses_to_look_up_is_not_found_by_the_sandbox(
+    source: Path, written: str
+) -> None:
+    sandbox = SourceSandbox(source)
+
+    for call in (
+        lambda: sandbox.is_directory(written),
+        lambda: sandbox.excerpt(written, 1, None, 100),
+        lambda: sandbox.read_file(written),
+    ):
+        with pytest.raises(SandboxError) as refused:
+            call()
+        assert str(refused.value) == f"{written!r} does not exist"
+    assert sandbox.line_count(written) is None
+
+
+def test_a_path_the_file_system_refuses_is_named_with_the_mount_of_the_sandbox(
+    source: Path,
+) -> None:
+    sandbox = SourceSandbox(source, "/target")
+
+    with pytest.raises(SandboxError) as refused:
+        sandbox.read_file("a" * 300)
+
+    assert str(refused.value) == f"{'/target/' + 'a' * 300!r} does not exist"
+
+
+@pytest.mark.parametrize("tool", ["list_files", "read_file", "grep"])
+def test_a_name_of_22_korean_characters_in_euc_kr_is_opened_by_its_shown_spelling(
+    source: Path, tool: str
+) -> None:
+    names = KoreanNames(source, stem="설정" * 11)
+    shown = f"{names.folder_shown}/{names.file_shown}"
+    assert len(names.file_shown) > 255
+    tools = {
+        t.name: t for t in build_tools(SourceSandbox(source), ["list_files", "read_file", "grep"])
+    }
+    expected = {
+        "list_files": names.file_shown + UNSENDABLE_MARK + "\n" + UNSENDABLE_NOTE,
+        "read_file": (
+            f"{shown} (3 lines)\n1: first\n2: SECRET_KEY = 'in a file with an EUC-KR name'\n3: last"
+        ),
+        "grep": (
+            f"{shown}:2:SECRET_KEY = 'in a file with an EUC-KR name'"
+            + UNSENDABLE_MARK
+            + "\n"
+            + UNSENDABLE_NOTE
+        ),
+    }[tool]
+    arguments = {
+        "list_files": {"path": names.folder_shown},
+        "read_file": {"path": shown},
+        "grep": {"pattern": "^SECRET_KEY", "path": shown},
+    }[tool]
+
+    assert tools[tool].invoke(arguments) == expected

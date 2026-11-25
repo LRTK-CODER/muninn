@@ -621,6 +621,19 @@ def test_the_audit_tools_read_the_shown_spelling_of_a_name_that_is_not_utf8(
     )
 
 
+@pytest.mark.parametrize("name", ["a" * 300, "a\x00b", "\\udcbc" * 43])
+def test_the_audit_tools_reply_that_a_path_the_file_system_refuses_does_not_exist(
+    layout: Layout, name: str
+) -> None:
+    tools = by_name(read_tools(layout.folders(output_writable=False)))
+    written = f"/target/{name}"
+    message = f"error: {written!r} does not exist"
+
+    assert tools["list_files"].invoke({"path": written}) == message
+    assert tools["read_file"].invoke({"path": written}) == message
+    assert tools["grep"].invoke({"pattern": "x", "path": written}) == message
+
+
 def test_the_error_reply_of_a_folder_tool_with_a_lone_surrogate_is_escaped_and_says_so(
     layout: Layout,
 ) -> None:
