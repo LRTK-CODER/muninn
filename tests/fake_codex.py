@@ -242,6 +242,23 @@ def usage_limit_reply(resets_at: int) -> Reply:
     )
 
 
+def failed_response_reply(code: str, message: str = "the response failed") -> Reply:
+    rid = _new_response_id()
+    failed = {
+        **_response("failed", [], usage=False, response_id=rid),
+        "error": {"code": code, "message": message},
+    }
+    return _events(
+        [
+            {
+                "type": "response.created",
+                "response": _response("in_progress", [], usage=False, response_id=rid),
+            },
+            {"type": "response.failed", "response": failed},
+        ]
+    )
+
+
 def stream_error_reply(error: dict[str, Any]) -> Reply:
     return _events([{"type": "error", "error": error}])
 

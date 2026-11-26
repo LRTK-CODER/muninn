@@ -81,6 +81,45 @@ def openai_reply(
     return Reply(200, json.dumps(body).encode(), "application/json")
 
 
+def openai_text_reply(text: str) -> Reply:
+    message = {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+    body = {
+        "id": "resp_2",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": "gpt-fake",
+        "output": [message],
+        "usage": {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15,
+        },
+    }
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
+def openai_failed_reply(code: str, message: str = "the response failed") -> Reply:
+    body = {
+        "id": "resp_3",
+        "object": "response",
+        "created_at": 1,
+        "status": "failed",
+        "model": "gpt-fake",
+        "output": [],
+        "error": {"code": code, "message": message},
+    }
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
 def failure_reply(
     status: int, message: str, headers: dict[str, str] | None = None, code: str | None = None
 ) -> Reply:

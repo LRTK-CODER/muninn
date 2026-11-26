@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+import openai
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -3740,3 +3742,101 @@ def test_a_sub_agent_that_keeps_failing_is_a_failed_sub_agent_with_its_retries(e
     assert record.status is SubagentStatus.FAILED
     assert record.model_retries == 5
     assert record.error == "the API returned status 503: overloaded"
+
+
+def failed_on_the_wire(transport_error: httpx.TransportError) -> ModelCallError:
+    sdk_error = openai.APIConnectionError(request=httpx.Request("POST", "http://api.test/v1"))
+    sdk_error.__cause__ = transport_error
+    error = ModelCallError(f"API call failed: {sdk_error}")
+    error.__cause__ = sdk_error
+    return error
+
+
+def failing_once_with(error: ModelCallError) -> Turn:
+    failed: list[bool] = []
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if failed:
+            return sub_answer(messages)
+        failed.append(True)
+        raise error
+
+    return answer
+
+
+MAY_HAVE_BEEN_BILLED = [
+    failed_on_the_wire(httpx.ReadTimeout("read timed out")),
+    failed_on_the_wire(httpx.ReadError("connection reset")),
+    failed_on_the_wire(httpx.RemoteProtocolError("server disconnected")),
+]
+NEVER_SENT = [
+    failed_on_the_wire(httpx.ConnectError("connection refused")),
+    failed_on_the_wire(httpx.ConnectTimeout("connect timed out")),
+    failed_on_the_wire(httpx.PoolTimeout("no free connection")),
+    overloaded(),
+]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    MAY_HAVE_BEEN_BILLED,
+    ids=lambda error: type(error.__cause__.__cause__ or error.__cause__).__name__,
+)
+def test_a_failed_call_that_may_have_been_billed_stops_a_budgeted_run_before_the_next_request(
+    env: Env, failure: ModelCallError
+) -> None:
+    env.script.main = [failing_once_with(failure), lambda messages: valid_output_writes()]
+
+    run = env.start(budget=5.0)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert "cost" in run.stop_reason
+    assert "unknown" in run.stop_reason
+    assert env.script.main_calls == 1
+    assert len(retry_lines(env.store.read_messages(run.id, "audit"))) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    MAY_HAVE_BEEN_BILLED,
+    ids=lambda error: type(error.__cause__.__cause__ or error.__cause__).__name__,
+)
+def test_a_call_that_may_have_been_billed_is_tried_again_with_no_budget_and_its_cost_is_unknown(
+    env: Env, failure: ModelCallError
+) -> None:
+    env.script.main = [failing_once_with(failure), lambda messages: valid_output_writes()]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(retry_lines(env.store.read_messages(run.id, "audit"))) == 1
+    assert env.node(run).cost_usd is None
+
+
+@pytest.mark.parametrize(
+    "failure",
+    NEVER_SENT,
+    ids=lambda error: type(error.__cause__.__cause__ or error.__cause__).__name__,
+)
+def test_a_failed_call_that_never_reached_the_provider_keeps_the_cost_known_and_the_budget_running(
+    env: Env, failure: ModelCallError
+) -> None:
+    env.script.main = [failing_once_with(failure), lambda messages: valid_output_writes()]
+
+    run = env.start(budget=5.0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(retry_lines(env.store.read_messages(run.id, "audit"))) == 1
+    assert env.node(run).cost_usd is not None
+
+
+def test_a_sub_agent_call_that_may_have_been_billed_stops_a_budgeted_run(env: Env) -> None:
+    env.script.sub = failing_once_with(MAY_HAVE_BEEN_BILLED[0])
+    env.script.main = [lambda messages: calls(spawn("UNIT-1 check")), stop]
+
+    run = env.start(max_subagents=1, budget=5.0)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert "unknown" in run.stop_reason

@@ -2,6 +2,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 
 import httpx
@@ -15,6 +16,8 @@ from fake_api import (
     anthropic_text_reply,
     failure_reply,
     fake_api,
+    openai_failed_reply,
+    openai_text_reply,
 )
 from fakes import ScriptedChatModel, text, tool_call
 from muninn.adapters.agent_engine import (
@@ -630,15 +633,20 @@ def test_a_summary_longer_than_what_it_replaces_is_not_used() -> None:
 class ProviderError(Exception):
     """What an SDK error looks like to muninn: a status, a provider code, a message."""
 
-    def __init__(self, status_code: int, code: str | None = None) -> None:
+    def __init__(
+        self, status_code: int, code: str | None = None, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(f"provider status {status_code}")
         self.status_code = status_code
         self.code = code
+        self.response = httpx.Response(status_code, headers=headers)
 
 
-def api_error(status: int, code: str | None = None) -> ModelCallError:
+def api_error(
+    status: int, code: str | None = None, headers: dict[str, str] | None = None
+) -> ModelCallError:
     error = ModelCallError(f"the API returned status {status}: provider text")
-    error.__cause__ = ProviderError(status, code)
+    error.__cause__ = ProviderError(status, code, headers)
     return error
 
 
@@ -648,8 +656,10 @@ def caused_by(cause: Exception) -> ModelCallError:
     return error
 
 
-def resets_in(seconds: float) -> UsageLimitError:
-    return UsageLimitError("usage limit reached", datetime.now(UTC) + timedelta(seconds=seconds))
+def resets_in(seconds: float, cause: Exception | None = None) -> UsageLimitError:
+    error = UsageLimitError("usage limit reached", datetime.now(UTC) + timedelta(seconds=seconds))
+    error.__cause__ = cause
+    return error
 
 
 def failing_then_answering(*errors: Exception) -> ScriptedChatModel:
@@ -755,8 +765,8 @@ def test_a_failure_that_cannot_pass_by_waiting_ends_the_call_at_once(failure: Ex
     assert recorder.count("starting") == 1
 
 
-def test_a_usage_limit_that_resets_soon_is_waited_out_until_the_reset() -> None:
-    model = failing_then_answering(resets_in(30))
+def test_a_usage_limit_of_the_provider_that_resets_soon_is_waited_out_until_the_reset() -> None:
+    model = failing_then_answering(resets_in(30, ProviderError(429)))
     sleeps: list[float] = []
 
     reply = open_main(model, Recorder(), sleeps).send("Start.")
@@ -940,4 +950,184 @@ def test_a_429_with_a_long_retry_after_ends_the_call_through_the_real_adapter() 
             conversation.send("Start.")
 
         assert len(server.requests) == 1
+    assert sleeps == []
+
+
+def http_date_in(seconds: float) -> str:
+    return format_datetime(datetime.now(UTC) + timedelta(seconds=seconds), usegmt=True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "waited"),
+    [
+        (api_error(503, headers={"retry-after": "56"}), 56.0),
+        (api_error(503, headers={"retry-after-ms": "30000"}), 30.0),
+        (api_error(503, headers={"retry-after": "2"}), 5.0),
+        (api_error(429, headers={"retry-after-ms": "20000", "retry-after": "50"}), 20.0),
+        (api_error(429, headers={"retry-after": http_date_in(30)}), pytest.approx(30, abs=3)),
+    ],
+    ids=["seconds", "milliseconds", "shorter-than-the-backoff", "ms-first", "http-date"],
+)
+def test_the_wait_before_a_retry_is_at_least_the_delay_the_provider_asked_for(
+    failure: ModelCallError, waited: object
+) -> None:
+    sleeps: list[float] = []
+
+    reply = open_main(failing_then_answering(failure), Recorder(), sleeps).send("Start.")
+
+    assert reply == "done"
+    assert sleeps == [waited]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        api_error(503, headers={"retry-after": "3600"}),
+        api_error(503, headers={"retry-after": "61"}),
+        api_error(503, headers={"retry-after-ms": "61000"}),
+        api_error(429, headers={"retry-after": http_date_in(3600)}),
+    ],
+    ids=["an-hour", "just-over-the-longest-wait", "milliseconds", "http-date"],
+)
+def test_a_provider_delay_longer_than_the_longest_wait_ends_the_call_at_once(
+    failure: ModelCallError,
+) -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(ModelCallError):
+        open_main(failing_then_answering(failure, failure), recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_503_with_a_retry_after_of_the_real_adapter_is_waited_out() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(503, "overloaded", {"retry-after": "56"}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+    assert sleeps == [56.0]
+
+
+def test_a_429_with_an_http_date_of_the_real_adapter_is_waited_out() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(429, "slow down", {"retry-after": http_date_in(30)}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+    assert sleeps == [pytest.approx(30, abs=3)]
+
+
+def test_a_usage_limit_that_muninn_raised_itself_is_not_tried_again() -> None:
+    model = failing_then_answering(resets_in(30), resets_in(30))
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(UsageLimitError):
+        open_main(model, recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_429_that_says_the_quota_is_used_up_is_not_waited_out_for_its_short_retry_after() -> None:
+    quota = resets_in(8, ProviderError(429, "insufficient_quota"))
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(UsageLimitError):
+        open_main(failing_then_answering(quota, quota), recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_quota_used_up_with_a_short_retry_after_is_not_tried_again_through_the_real_adapter() -> (
+    None
+):
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        model = ApiProvider(
+            "openai",
+            home=Path("unused-home"),
+            environ={"OPENAI_API_KEY": "k"},
+            base_url=f"{server.url}/v1",
+        ).chat_model(ModelSpec.parse("openai:gpt-fake"))
+        server.replies += [
+            failure_reply(
+                429, "You exceeded your current quota", {"retry-after": "8"}, "insufficient_quota"
+            ),
+            openai_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", model, INSTRUCTIONS, []), recorder
+        )
+
+        with pytest.raises(UsageLimitError):
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert sleeps == []
+
+
+def openai_chat(server: FakeApi) -> ChatModel:
+    return ApiProvider(
+        "openai",
+        home=Path("unused-home"),
+        environ={"OPENAI_API_KEY": "k"},
+        base_url=f"{server.url}/v1",
+    ).chat_model(ModelSpec.parse("openai:gpt-fake"))
+
+
+def test_a_failed_response_with_a_server_error_in_a_200_reply_is_tried_again() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [openai_failed_reply("server_error"), openai_text_reply("done")]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", openai_chat(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+
+        assert len(server.requests) == 2
+    assert sleeps == [5.0]
+    assert len(recorder.retries) == 1
+
+
+@pytest.mark.parametrize("code", ["invalid_prompt", "bio_policy", "invalid_image"])
+def test_a_failed_response_that_waiting_cannot_fix_ends_the_call_at_once(code: str) -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [openai_failed_reply(code), openai_text_reply("done")]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", openai_chat(server), INSTRUCTIONS, []), recorder
+        )
+
+        with pytest.raises(ModelCallError) as raised:
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert getattr(raised.value.__cause__, "code", None) == code
     assert sleeps == []
