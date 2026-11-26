@@ -405,8 +405,8 @@ class VerifyArguments(BaseModel):
     )
     fingerprints: list[str] | None = Field(
         default=None,
-        description="The fingerprints to verify. Leave it out to verify every target, or give "
-        "only the fingerprints to run again with a fresh verifier.",
+        description="The fingerprints to verify. Leave it out, or give an empty list, to verify "
+        "every target. Give fingerprints only to run those again with a fresh verifier.",
     )
 
 

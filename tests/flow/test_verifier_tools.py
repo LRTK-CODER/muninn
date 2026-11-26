@@ -4,7 +4,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -39,7 +39,8 @@ from muninn.flow import audit_check
 from muninn.flow.audit import _Subagents
 from muninn.flow.audit_check import read_open_work
 from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS
-from muninn.flow.verifiers import Kind, Outcome, summary
+from muninn.flow.replies import Replies
+from muninn.flow.verifiers import Kind, Outcome, Verifiers, summary
 
 FIRST, SECOND, THIRD = FINGERPRINTS
 VERIFY = "VERIFY this candidate"
@@ -968,3 +969,37 @@ def test_a_record_verifier_whose_replies_all_hold_nan_is_unreadable_and_not_veri
     assert reply.splitlines()[0] == "verify_records: 1 verifier ran: 1 unreadable"
     assert "not applied, unreadable: the reply is not one JSON value" in reply
     assert "verified, nothing to change" not in reply
+
+
+def test_an_empty_list_of_fingerprints_means_every_candidate_target(env: Env) -> None:
+    scripted(env)
+
+    run = start(
+        env, *hunted(), put_records(needs_validation_record(SECOND)), verify(fingerprints=[])
+    )
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert list(summary_lines(reply_to(env, 4))) == [FIRST, THIRD]
+    assert sorted(verifier_messages(env)) == [FIRST, THIRD]
+
+
+def test_an_empty_list_of_fingerprints_means_every_record_target(env: Env) -> None:
+    scripted(env)
+
+    run = start(env, *recorded(), verify_records(fingerprints=[]))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert list(summary_lines(reply_to(env, 4))) == [FIRST, SECOND]
+    assert sorted(record_verifiers(env)) == [FIRST, SECOND]
+
+
+def test_the_description_of_the_fingerprints_argument_says_an_empty_list_means_all(
+    tmp_path: Path,
+) -> None:
+    tools = Verifiers(tmp_path, Replies(tmp_path), cast(Any, None), cast(Any, None), 1).tools()
+
+    assert {tool.name for tool in tools} == {"verify_candidates", "verify_records"}
+    for tool in tools:
+        description = tool.args["fingerprints"]["description"]
+        assert "empty list" in description, tool.name
+        assert "every target" in description, tool.name
