@@ -74,6 +74,7 @@ def auditor(*, writes_output: bool, hunter: bool = True) -> ScriptedChatModel:
                 "findings.json": json.dumps(valid_records()),
                 "run-metadata.json": '{"run_status": "complete"}',
                 "architecture.md": "# Architecture\n",
+                "REPORT.md": "# Report\n",
             }
         return AIMessage(
             content="",
@@ -714,6 +715,81 @@ def test_run_show_uses_the_singular_and_leaves_out_what_is_zero(
     assert open_work_line(output) == (
         "Open work of audit node audit: 1 work round sent, at the end 1 unit with no result, "
         "no architecture.md"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_names_a_report_that_was_missing_when_the_audit_ended(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {
+        "rounds": 2,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": ["REPORT.md"],
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 2 work rounds sent, at the end no REPORT.md"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_names_a_report_older_than_the_records(muninn_home: Path, tmp_path: Path) -> None:
+    saved = {
+        "rounds": 3,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": True,
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 3 work rounds sent, at the end a REPORT.md older than "
+        "the records"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_lists_a_stale_report_after_the_units_the_fingerprints_and_the_missing_files(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {
+        "rounds": 4,
+        "unfinished_units": 1,
+        "unrecorded_fingerprints": 2,
+        "missing": ["architecture.md"],
+        "stale_report": True,
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 4 work rounds sent, at the end 1 unit with no result, "
+        "2 fingerprints with no record, no architecture.md, a REPORT.md older than the records"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_says_nothing_is_open_when_the_stale_flag_is_false(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {
+        "rounds": 2,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": False,
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 2 work rounds sent, nothing open at the end"
     )
 
 

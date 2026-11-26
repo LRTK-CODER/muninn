@@ -275,7 +275,8 @@ def test_a_stored_audit_output_keeps_what_the_work_rounds_left() -> None:
         "rounds": 2,
         "unfinished_units": 6,
         "unrecorded_fingerprints": 10,
-        "missing": ["architecture.md", "coverage units"],
+        "missing": ["architecture.md", "coverage units", "REPORT.md"],
+        "stale_report": False,
     }
 
     output = AuditOutput.from_json(saved_output(open_work=saved))
@@ -287,12 +288,64 @@ def test_a_stored_audit_output_keeps_what_the_work_rounds_left() -> None:
 
 
 def test_an_open_work_with_no_rounds_and_nothing_open_is_kept() -> None:
-    saved = {"rounds": 0, "unfinished_units": 0, "unrecorded_fingerprints": 0, "missing": []}
+    saved = {
+        "rounds": 0,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": False,
+    }
 
     output = AuditOutput.from_json(saved_output(open_work=saved))
 
     assert output.open_work is not None
     assert output.to_json()["open_work"] == saved
+
+
+def test_a_stored_open_work_with_a_stale_report_round_trips() -> None:
+    saved = {
+        "rounds": 3,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": True,
+    }
+
+    output = AuditOutput.from_json(saved_output(open_work=saved))
+
+    assert output.open_work is not None
+    assert output.open_work.stale_report is True
+    assert output.to_json()["open_work"] == saved
+    assert AuditOutput.from_json(output.to_json()) == output
+
+
+def test_an_open_work_saved_before_the_stale_report_field_still_loads_with_it_false() -> None:
+    saved = {
+        "rounds": 2,
+        "unfinished_units": 6,
+        "unrecorded_fingerprints": 10,
+        "missing": ["architecture.md", "coverage units"],
+    }
+
+    output = AuditOutput.from_json(saved_output(open_work=saved))
+
+    assert output.open_work is not None
+    assert output.open_work.stale_report is False
+    assert output.open_work.missing == ["architecture.md", "coverage units"]
+    assert output.to_json()["open_work"] == {**saved, "stale_report": False}
+
+
+def test_a_stale_report_field_that_is_not_a_boolean_makes_the_stored_output_unreadable() -> None:
+    saved = {
+        "rounds": 1,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": "yes please",
+    }
+
+    with pytest.raises(ValueError, match="open_work"):
+        AuditOutput.from_json(saved_output(open_work=saved))
 
 
 @pytest.mark.parametrize(

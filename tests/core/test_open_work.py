@@ -169,3 +169,69 @@ def test_a_closed_item_leaves_the_keys_and_an_open_one_stays() -> None:
     assert len(before.keys) == 2
     assert after.keys < before.keys
     assert len(before.keys - after.keys) == 1
+
+
+def test_a_missing_report_is_open_work_named_after_the_other_missing_things() -> None:
+    work = open_work([unit("u1")], [], architecture=True, report=False)
+
+    assert work
+    assert work.missing == ("REPORT.md",)
+    assert not work.stale_report
+    assert open_work(None, None, architecture=False, report=False).missing == (
+        "architecture.md",
+        "coverage units",
+        "REPORT.md",
+    )
+
+
+def test_a_report_that_is_there_is_not_missing_by_default() -> None:
+    assert not open_work([unit("u1")], [], architecture=True)
+    assert not open_work([unit("u1")], [], architecture=True, report=True)
+
+
+def test_a_stale_report_is_open_work() -> None:
+    work = open_work([unit("u1")], [], architecture=True, report=True, stale_report=True)
+
+    assert work
+    assert work.stale_report
+    assert work.missing == ()
+    assert (work.units, work.fingerprints) == ((), ())
+
+
+def test_a_report_that_is_not_there_is_never_stale() -> None:
+    work = open_work([unit("u1")], [], architecture=True, report=False, stale_report=True)
+
+    assert work.missing == ("REPORT.md",)
+    assert not work.stale_report
+
+
+def test_the_keys_hold_the_missing_report_and_the_stale_report() -> None:
+    missing = open_work([unit("u1")], [], architecture=True, report=False)
+    stale = open_work([unit("u1")], [], architecture=True, report=True, stale_report=True)
+
+    assert missing.keys == frozenset({("missing", "REPORT.md")})
+    assert stale.keys == frozenset({("stale", "REPORT.md")})
+    assert missing.keys & stale.keys == frozenset()
+
+
+def test_every_kind_of_item_has_a_key_of_its_own_with_the_report_kinds() -> None:
+    work = open_work(
+        [unit("a", "planned"), unit("u2", "candidate", "a")],
+        [],
+        architecture=False,
+        report=True,
+        stale_report=True,
+    )
+
+    assert len(work.keys) == 4
+    assert open_work(None, None, architecture=False, report=False).keys == frozenset(
+        {("missing", "architecture.md"), ("missing", "coverage units"), ("missing", "REPORT.md")}
+    )
+
+
+def test_a_report_that_was_written_again_leaves_the_keys() -> None:
+    before = open_work([unit("u1")], [], architecture=True, report=True, stale_report=True)
+    after = open_work([unit("u1")], [], architecture=True, report=True, stale_report=False)
+
+    assert before.keys - after.keys == frozenset({("stale", "REPORT.md")})
+    assert not after

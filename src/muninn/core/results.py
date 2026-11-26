@@ -743,7 +743,8 @@ class CoverageCritic(BaseModel):
 class OpenWorkRounds(BaseModel):
     """What muninn's open-work rounds did: how many times it sent the unfinished work of the
     output folder back to the main agent, and what was still open when the audit ended. `missing`
-    names what the output lacked then: architecture.md, coverage units."""
+    names what the output lacked then: architecture.md, coverage units, REPORT.md. `stale_report`
+    says that REPORT.md was there and older than the records."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -751,6 +752,7 @@ class OpenWorkRounds(BaseModel):
     unfinished_units: int = Field(ge=0)
     unrecorded_fingerprints: int = Field(ge=0)
     missing: list[str]
+    stale_report: bool = False
 
 
 class AuditOutput(NodeResult):

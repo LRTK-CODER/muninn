@@ -1,11 +1,13 @@
 import json
 import stat
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 from muninn.core.audit import (
     ARCHITECTURE_FILE,
+    REPORT_FILE,
     VERDICTS,
     AuditCheck,
     OpenWork,
@@ -14,6 +16,7 @@ from muninn.core.audit import (
     confirmed_problems,
     fingerprint_problems,
     open_work,
+    record_digest,
     unfinished_unit_problems,
 )
 from muninn.flow.ports import SkillScripts
@@ -93,14 +96,52 @@ def check_audit_output(
     )
 
 
-def read_open_work(output_dir: Path) -> OpenWork:
+@dataclass(frozen=True, slots=True)
+class OutputState:
+    """What the stop gate compares between two stops: the digest of the records and the units
+    (`record_digest`) and the stamp of the report, or None when REPORT.md is not a regular file.
+    The stamp is the file's inode number, its modification time in nanoseconds and its size. A
+    write replaces the file, so the inode tells two writes apart that fall in one tick of a coarse
+    clock."""
+
+    records: str
+    report: tuple[int, int, int] | None
+
+
+def read_output_state(output_dir: Path) -> OutputState:
+    """The state of the output folder that decides whether the report is older than the records,
+    read from its files with no model call. A file that is absent, not a regular file or not
+    readable as JSON counts as empty."""
+    return OutputState(
+        records=record_digest(
+            _read_json(output_dir / LEDGER_FILE), _read_json(output_dir / FINDINGS_FILE)
+        ),
+        report=_stamp(output_dir / REPORT_FILE),
+    )
+
+
+def read_open_work(output_dir: Path, *, stale_report: bool = False) -> OpenWork:
     """The unfinished work the output folder shows, read from its files with no model call. A file
-    that is absent, not a regular file or not readable as JSON counts as empty."""
+    that is absent, not a regular file or not readable as JSON counts as empty. `stale_report` is
+    the gate's own finding that REPORT.md is older than the records: the folder alone cannot say
+    it. It counts only while REPORT.md is a regular file."""
     return open_work(
         _read_json(output_dir / LEDGER_FILE),
         _read_json(output_dir / FINDINGS_FILE),
         architecture=_kind(output_dir / ARCHITECTURE_FILE) is _Kind.REGULAR,
+        report=_kind(output_dir / REPORT_FILE) is _Kind.REGULAR,
+        stale_report=stale_report,
     )
+
+
+def _stamp(path: Path) -> tuple[int, int, int] | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
 
 
 def _unreadable_problems(name: str, validated: ScriptRun | None, parsed: object) -> list[str]:

@@ -1,6 +1,7 @@
 import functools
 import itertools
 import json
+import os
 import shutil
 import threading
 import time
@@ -94,6 +95,15 @@ SCRIPT_TOOLS = (
 MAIN_TOOLS = (*READ_TOOLS, "write_file", "edit_file", *SCRIPT_TOOLS, "spawn_subagent")
 KEPT = 2
 ARCHITECTURE = "# Architecture\n\nA small API: a router, a store and a parser.\n"
+REPORT_TEXT = "# Audit report\n\nThree records and no confirmed finding.\n"
+STALE_LINE = (
+    "- /output/REPORT.md was written before the records or the state of a unit last changed."
+)
+MISSING_LINE = "- /output/REPORT.md is missing."
+REPORTS_STEP = (
+    "- Bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in /output in line with the "
+    "final records and ledger, as the skill's Phase 6 says."
+)
 REPORT_PROMPT = "REPORT"
 HUNTER = "hunter-1"
 HUNTER_PROMPT = "HUNT the ledger units"
@@ -155,6 +165,7 @@ class Script:
     critic: list[str | Exception] = field(default_factory=list)
     main_calls: int = 0
     critic_calls: int = 0
+    before_main: Callable[[], None] | None = None
 
     def respond(self, messages: Sequence[BaseMessage]) -> AIMessage:
         match kind_of(messages):
@@ -163,6 +174,8 @@ class Script:
             case "report":
                 return text("noted")
             case "main":
+                if self.before_main is not None:
+                    self.before_main()
                 turn = self.main[self.main_calls] if self.main_calls < len(self.main) else None
                 self.main_calls += 1
                 return text("done") if turn is None else turn(messages)
@@ -277,9 +290,37 @@ def env(muninn_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
     )
     store.add_project(project)
     script = Script()
+    script.before_main = distinct_report_times(store)
     model = ScriptedChatModel(respond=script.respond, answer=unused)
     with open_checkpointer(muninn_home) as saver:
         yield Env(store, project, saver, bundled / "security-audit", outside, source, script, model)
+
+
+def distinct_report_times(store: LocalRunStore) -> Callable[[], None]:
+    """A hook that runs before each main call and gives a REPORT.md that was written since the last
+    call a modification time of its own, so that two writes made within one clock tick of a coarse
+    file system still differ for muninn."""
+    seen: dict[Path, tuple[int, int]] = {}
+    ticks = itertools.count(1)
+    base = time.time_ns() + 3600 * 10**9
+
+    def settle() -> None:
+        runs = store.list_runs()
+        output = store.node_output(runs[-1].id, "audit") if runs else None
+        if output is None:
+            return
+        report = output / "REPORT.md"
+        try:
+            info = report.lstat()
+        except OSError:
+            return
+        if seen.get(report) == (info.st_mtime_ns, info.st_size):
+            return
+        when = base + next(ticks) * 10**9
+        os.utime(report, ns=(when, when))
+        seen[report] = (when, info.st_size)
+
+    return settle
 
 
 def unused(messages: Sequence[BaseMessage]) -> dict[str, Any]:
@@ -296,6 +337,7 @@ def output_writes(
     *,
     architecture: bool = False,
     architecture_text: str = ARCHITECTURE,
+    report: bool | None = None,
     ledger: str | None = None,
     hunter: bool = True,
 ) -> AIMessage:
@@ -315,6 +357,8 @@ def output_writes(
         writes.append(
             ("write_file", {"path": "/output/architecture.md", "content": architecture_text})
         )
+    if architecture if report is None else report:
+        writes.append(("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT}))
     if hunter:
         writes.append(spawn(HUNTER_PROMPT, agent_id=HUNTER))
     return calls(*writes)
@@ -2037,7 +2081,8 @@ def test_an_incomplete_audit_without_a_ledger_and_findings_gets_the_open_work_an
     metadata = incomplete_metadata()
     env.script.main = [
         lambda messages: calls(
-            ("write_file", {"path": "/output/run-metadata.json", "content": metadata})
+            ("write_file", {"path": "/output/run-metadata.json", "content": metadata}),
+            ("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT}),
         )
     ]
 
@@ -2062,6 +2107,7 @@ def test_an_incomplete_audit_without_a_ledger_and_findings_gets_the_open_work_an
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": ["architecture.md", "coverage units"],
+        "stale_report": False,
     }
 
 
@@ -2073,6 +2119,7 @@ def test_an_incomplete_audit_with_an_architecture_file_and_no_ledger_gets_the_mi
         lambda messages: calls(
             ("write_file", {"path": "/output/run-metadata.json", "content": metadata}),
             ("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}),
+            ("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT}),
         )
     ]
 
@@ -2094,6 +2141,7 @@ def test_an_incomplete_audit_with_an_architecture_file_and_no_ledger_gets_the_mi
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": ["coverage units"],
+        "stale_report": False,
     }
 
 
@@ -2175,8 +2223,9 @@ def test_the_main_instructions_tell_the_agent_what_muninn_reads_after_it_stops(e
     assert text.endswith(
         "\n\nAfter you stop, muninn reads /output, whatever run_status you wrote. It sends back "
         "the work the output still shows as open: a missing architecture.md, a coverage ledger "
-        "with no unit, a unit that is planned or in_progress, and a fingerprint that a unit lists "
-        "with no record in findings.json. When nothing is open, it runs the skill's final "
+        "with no unit, a unit that is planned or in_progress, a fingerprint that a unit lists "
+        "with no record in findings.json, and a REPORT.md that is missing or was written before "
+        "the records last changed. When nothing is open, it runs the skill's final "
         "coverage critic itself and sends you its reply when it names missing work. A final "
         "critic that has not run yet is therefore no reason to end as incomplete."
     )
@@ -2299,7 +2348,7 @@ def test_a_complete_audit_without_architecture_gets_it_as_open_work_before_the_c
     env: Env,
 ) -> None:
     env.script.main = [
-        lambda messages: output_writes(valid_records()),
+        lambda messages: output_writes(valid_records(), report=True),
         stop,
         architecture_write,
         stop,
@@ -2324,13 +2373,14 @@ def test_a_complete_audit_without_architecture_gets_it_as_open_work_before_the_c
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": [],
+        "stale_report": False,
     }
 
 
 def test_an_incomplete_audit_without_architecture_gets_it_as_open_work_when_the_critic_is_on(
     env: Env,
 ) -> None:
-    env.script.main = [lambda messages: output_writes(valid_records(), INCOMPLETE)]
+    env.script.main = [lambda messages: output_writes(valid_records(), INCOMPLETE, report=True)]
 
     run = env.start(critic_rounds=1)
 
@@ -2673,6 +2723,7 @@ def test_work_left_in_an_incomplete_audit_goes_back_before_the_critic_runs(env: 
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": [],
+        "stale_report": False,
     }
     assert result.coverage_critic is not None
     assert result.coverage_critic.corrections == 0
@@ -2710,6 +2761,7 @@ def test_an_agent_that_closes_nothing_gets_two_work_messages_and_ends_as_it_wrot
         "unfinished_units": 1,
         "unrecorded_fingerprints": 1,
         "missing": [],
+        "stale_report": False,
     }
 
 
@@ -2736,7 +2788,7 @@ def test_a_complete_audit_whose_work_stays_open_is_told_to_end_as_incomplete(env
     assert f"- {ledger_ids()[0]}: in_progress, agent {HUNTER}" in last
     assert (
         "Set run_status in /output/run-metadata.json to incomplete with the incomplete_reason "
-        "open_work_not_closed, name the open units and fingerprints at the top of the report, "
+        "open_work_not_closed, name the work that is still open at the top of the report, "
         "then finish. muninn checks the output folder again after you stop."
     ) in last
     assert critic_requests(env) == []
@@ -2789,6 +2841,7 @@ def test_a_complete_audit_that_closes_its_work_after_the_last_message_goes_on_to
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": [],
+        "stale_report": False,
     }
     assert result.coverage_critic is not None
     assert result.coverage_critic.corrections == 0
@@ -2853,6 +2906,7 @@ def test_an_agent_that_closes_one_item_and_opens_another_in_every_round_gets_ten
         "unfinished_units": 1,
         "unrecorded_fingerprints": 0,
         "missing": [],
+        "stale_report": False,
     }
 
 
@@ -3024,6 +3078,7 @@ def test_a_critic_that_is_clean_with_no_open_work_leaves_the_result_with_no_work
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": [],
+        "stale_report": False,
     }
     assert muninn_messages(env, run) == [first_message(run)]
 
@@ -3061,6 +3116,8 @@ def test_in_gate_mode_a_complete_audit_with_no_ledger_gets_it_as_open_work(env: 
             ("write_file", {"path": "/output/run-metadata.json", "content": COMPLETE}),
             ("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}),
             ("write_file", {"path": "/output/findings.json", "content": "[]"}),
+            ("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT}),
+            spawn(HUNTER_PROMPT, agent_id=HUNTER),
         )
 
     env.script.main = [no_ledger, stop, stop, stop, write_metadata(NOT_CLOSED), stop]
@@ -3086,4 +3143,477 @@ def test_in_gate_mode_a_complete_audit_with_no_ledger_gets_it_as_open_work(env: 
         "unfinished_units": 0,
         "unrecorded_fingerprints": 0,
         "missing": ["coverage units"],
+        "stale_report": False,
     }
+
+
+def ledger_only(statuses: Sequence[str], fingerprints: tuple[str, ...] = ()) -> Turn:
+    """The main agent's reply that changes the ledger and nothing else."""
+    return lambda messages: calls(
+        (
+            "write_file",
+            {
+                "path": "/output/coverage-ledger.json",
+                "content": ledger_of(SCRIPTS, statuses, fingerprints),
+            },
+        )
+    )
+
+
+def write_report(content: str = REPORT_TEXT) -> Turn:
+    return lambda messages: calls(("write_file", {"path": "/output/REPORT.md", "content": content}))
+
+
+def test_a_report_older_than_the_records_goes_back_and_a_new_report_closes_it(env: Env) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_only(["covered"]),
+        stop,
+        write_report(),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, first, second] = muninn_messages(env, run)
+    assert f"- {ledger_ids()[0]}: in_progress, agent {HUNTER}" in first
+    assert STALE_LINE not in first
+    assert "This is work round 1." in first
+    assert STALE_LINE in second
+    assert REPORTS_STEP in second
+    assert f"{REPORTS_STEP}\n- Finish again." in second
+    assert "Units with no result" not in second
+    assert MISSING_LINE not in second
+    assert "This is work round 2." in second
+    order = request_order(env)
+    assert order.count("critic") == 1
+    assert order[-1] == "critic"
+    assert order.count("main") == 6
+    result = audit_result(env, run)
+    assert result.run_status == "complete"
+    assert open_work_of(env, run) == {
+        "rounds": 2,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": False,
+    }
+
+
+def test_an_audit_that_stops_with_no_report_gets_it_as_open_work_before_the_critic(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: output_writes(valid_records(), architecture=True, report=False),
+        stop,
+        write_report(),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert MISSING_LINE in work
+    assert STALE_LINE not in work
+    assert f"{REPORTS_STEP}\n- Finish again." in work
+    assert "Units with no result" not in work
+    assert "This is work round 1." in work
+    order = request_order(env)
+    assert order.count("critic") == 1
+    assert order[-1] == "critic"
+    assert order.count("main") == 4
+    assert open_work_of(env, run) == {
+        "rounds": 1,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": False,
+    }
+
+
+def test_an_audit_that_never_writes_its_report_gets_two_work_messages_and_ends_as_it_wrote(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: output_writes(
+            valid_records(), incomplete_metadata(), architecture=True, report=False
+        ),
+        stop,
+        stop,
+        stop,
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, first, second] = muninn_messages(env, run)
+    assert MISSING_LINE in first
+    assert first.replace("work round 1", "work round 2") == second
+    assert critic_requests(env) == []
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", OWN_REASON)
+    assert open_work_of(env, run) == {
+        "rounds": 2,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": ["REPORT.md"],
+        "stale_report": False,
+    }
+
+
+def test_records_and_a_report_written_again_in_one_reply_need_no_further_work_message(
+    env: Env,
+) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_state(["covered"]),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, only] = muninn_messages(env, run)
+    assert "This is work round 1." in only
+    assert "REPORT.md" not in only.split("Do this:")[0]
+    order = request_order(env)
+    assert order.count("critic") == 1
+    assert open_work_of(env, run)["rounds"] == 1
+    assert open_work_of(env, run)["stale_report"] is False
+
+
+def test_a_report_that_is_written_again_with_the_same_bytes_closes_the_item(env: Env) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_only(["covered"]),
+        stop,
+        write_report(REPORT_TEXT),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 3
+    assert len(critic_requests(env)) == 1
+
+
+def test_the_first_stop_never_finds_the_report_older_than_the_records(env: Env) -> None:
+    env.script.main = [complete_writes]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert open_work_of(env, run)["stale_report"] is False
+
+
+def test_a_report_that_is_never_written_again_gets_two_idle_rounds_and_ends_as_incomplete(
+    env: Env,
+) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_only(["covered"]),
+        stop,
+        stop,
+        stop,
+        write_metadata(NOT_CLOSED),
+        stop,
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, unit, first, second, last] = muninn_messages(env, run)
+    assert "This is work round 1." in unit
+    assert STALE_LINE in first
+    assert first.replace("work round 2", "work round 3") == second
+    assert last.startswith(
+        "muninn read the output folder after you stopped, and after 3 work rounds this work "
+        "is still open:"
+    )
+    assert STALE_LINE in last
+    assert critic_requests(env) == []
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "open_work_not_closed")
+    assert open_work_of(env, run) == {
+        "rounds": 3,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": True,
+    }
+
+
+def test_a_complete_audit_whose_stale_report_stays_and_stays_complete_fails_the_node(
+    env: Env,
+) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_only(["covered"]),
+        stop,
+        stop,
+        stop,
+        stop,
+        stop,
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.error is not None
+    assert "a REPORT.md older than the records" in node.error
+    assert "did not end as incomplete with the reason open_work_not_closed" in node.error
+    assert env.store.read_node_result(run.id, "audit") is None
+
+
+def test_a_critic_correction_that_changes_the_records_and_not_the_report_gets_a_work_message(
+    env: Env,
+) -> None:
+    candidates = ["candidate", "candidate", "candidate"]
+    env.script.main = [
+        ledger_state(candidates, FINGERPRINTS, recorded=FINGERPRINTS, hunter=True),
+        stop,
+        ledger_only([*candidates, "covered"], FINGERPRINTS),
+        stop,
+        write_report(),
+        stop,
+    ]
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction, work] = muninn_messages(env, run)
+    assert "coverage round 1 of 2" in correction
+    assert STALE_LINE in work
+    assert "This is work round 1." in work
+    order = request_order(env)
+    first, second = (n for n, kind in enumerate(order) if kind == "critic")
+    assert order[first + 1 : second] == ["main"] * 4
+    assert open_work_of(env, run)["rounds"] == 1
+
+
+def test_a_critic_correction_that_changes_a_field_of_a_unit_that_is_not_its_state_needs_no_report(
+    env: Env,
+) -> None:
+    def unit_notes_changed(messages: Sequence[BaseMessage]) -> AIMessage:
+        units = json.loads(ledger_of(SCRIPTS, ["candidate"] * 3, FINGERPRINTS))
+        for unit in units:
+            unit["unresolved"] = ["The parser limit is not known."]
+        return calls(
+            (
+                "write_file",
+                {
+                    "path": "/output/coverage-ledger.json",
+                    "content": SCRIPTS.sorted_ledger(json.dumps(units)),
+                },
+            )
+        )
+
+    candidates = ["candidate", "candidate", "candidate"]
+    env.script.main = [
+        ledger_state(candidates, FINGERPRINTS, recorded=FINGERPRINTS, hunter=True),
+        stop,
+        unit_notes_changed,
+        stop,
+    ]
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert "coverage round 1 of 2" in correction
+    assert open_work_of(env, run)["rounds"] == 0
+    assert open_work_of(env, run)["stale_report"] is False
+
+
+def test_with_zero_rounds_an_audit_with_no_report_is_accepted_as_before(env: Env) -> None:
+    env.script.main = [
+        lambda messages: output_writes(valid_records(), architecture=True, report=False)
+    ]
+
+    run = env.start(critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert "REPORT.md" not in audit_result(env, run).files
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert "open_work" not in saved
+    assert "coverage_critic" not in saved
+    assert env.requests("main")[0].messages[0].text.endswith("No other code runs.")
+
+
+def findings_only(records: list[dict[str, Any]], *, report: bool = False) -> Turn:
+    writes = [("write_file", {"path": "/output/findings.json", "content": json.dumps(records)})]
+    if report:
+        writes.append(("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT}))
+    return lambda messages: calls(*writes)
+
+
+CONFIRMED_RECORDS = [
+    confirmed_record(FINGERPRINTS[0]),
+    needs_validation_record(),
+    rejected_record(),
+]
+UNCONFIRMED_RECORDS = [
+    needs_validation_record(FINGERPRINTS[0]),
+    needs_validation_record(),
+    rejected_record(),
+]
+
+
+def test_a_report_older_than_records_changed_in_a_check_correction_goes_back_as_work(
+    env: Env,
+) -> None:
+    env.script.main = [
+        lambda messages: output_writes(CONFIRMED_RECORDS, architecture=True),
+        stop,
+        findings_only(UNCONFIRMED_RECORDS),
+        stop,
+        write_report(),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction, work] = muninn_messages(env, run)
+    assert correction.startswith("muninn checked the output folder after you stopped")
+    assert "confirmed" in correction
+    assert STALE_LINE in work
+    assert f"{REPORTS_STEP}\n- Finish again." in work
+    assert "This is work round 1." in work
+    order = request_order(env)
+    assert order.count("critic") == 1
+    assert order[-1] == "critic"
+    assert open_work_of(env, run) == {
+        "rounds": 1,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": False,
+    }
+
+
+def test_a_check_correction_that_writes_the_report_again_needs_no_work_message(env: Env) -> None:
+    env.script.main = [
+        lambda messages: output_writes(CONFIRMED_RECORDS, architecture=True),
+        stop,
+        findings_only(UNCONFIRMED_RECORDS, report=True),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert correction.startswith("muninn checked the output folder after you stopped")
+    assert len(critic_requests(env)) == 1
+    assert open_work_of(env, run)["rounds"] == 0
+    assert open_work_of(env, run)["stale_report"] is False
+
+
+def test_a_report_that_muninns_last_message_made_the_agent_write_stays_stale(env: Env) -> None:
+    def report_and_incomplete(messages: Sequence[BaseMessage]) -> AIMessage:
+        return calls(
+            ("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT + "Open work.\n"}),
+            ("write_file", {"path": "/output/run-metadata.json", "content": NOT_CLOSED}),
+        )
+
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_only(["covered"]),
+        stop,
+        stop,
+        stop,
+        report_and_incomplete,
+        stop,
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, _, first, second, last] = muninn_messages(env, run)
+    assert STALE_LINE in first
+    assert STALE_LINE in second
+    assert last.startswith("muninn read the output folder after you stopped, and after 3 work")
+    assert critic_requests(env) == []
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "open_work_not_closed")
+    assert open_work_of(env, run) == {
+        "rounds": 3,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": True,
+    }
+
+
+def test_a_report_written_in_reply_to_the_last_message_does_not_end_the_work_when_still_complete(
+    env: Env,
+) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        ledger_only(["covered"]),
+        stop,
+        stop,
+        stop,
+        write_report(REPORT_TEXT + "Open work.\n"),
+        stop,
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.FAILED
+    node = env.node(run)
+    assert node.error is not None
+    assert "a REPORT.md older than the records" in node.error
+    assert critic_requests(env) == []
+    assert env.store.read_node_result(run.id, "audit") is None
+
+
+def test_a_ledger_seeded_after_the_work_message_needs_one_more_round_for_the_report(
+    env: Env,
+) -> None:
+    def no_ledger(messages: Sequence[BaseMessage]) -> AIMessage:
+        return calls(
+            ("write_file", {"path": "/output/run-metadata.json", "content": COMPLETE}),
+            ("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}),
+            ("write_file", {"path": "/output/findings.json", "content": "[]"}),
+            ("write_file", {"path": "/output/REPORT.md", "content": REPORT_TEXT}),
+            spawn(HUNTER_PROMPT, agent_id=HUNTER),
+        )
+
+    env.script.main = [no_ledger, stop, ledger_only(["covered"]), stop, write_report(), stop]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, first, second] = muninn_messages(env, run)
+    assert "- /output/coverage-ledger.json holds no coverage unit." in first
+    assert f"{REPORTS_STEP}\n- Finish again." in first
+    assert STALE_LINE in second
+    assert "holds no coverage unit" not in second
+    assert len(critic_requests(env)) == 1
+    assert open_work_of(env, run)["rounds"] == 2
