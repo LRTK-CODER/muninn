@@ -27,6 +27,8 @@ from audit_fixtures import (
     ALL_REFS,
     UNIT_REFS,
     confirmed_record,
+    hunter_entry,
+    hunter_reply,
     ledger_of,
     needs_validation_record,
     new_unit_arguments,
@@ -79,6 +81,7 @@ from muninn.flow.audit import (
 )
 from muninn.flow.folders import MAX_ATTACHED_CHARACTERS, Folders
 from muninn.flow.ports import (
+    AgentSpec,
     ModelProvider,
     NodeProgress,
     RunEvent,
@@ -4230,6 +4233,7 @@ def test_a_critic_reply_that_does_not_parse_goes_back_to_the_critic(env: Env) ->
 LEDGER_TOOL_NAMES = (
     "ledger_overview",
     "add_units",
+    "apply_reply",
     "update_unit",
     "reassign_unit",
     "put_record",
@@ -4433,3 +4437,464 @@ def test_a_rerun_from_a_later_node_keeps_the_handles_of_the_audit_node(env: Env)
     after = env.store.node_handles(again.id, "audit")
     assert before.is_file()
     assert after.read_text(encoding="utf-8") == before.read_text(encoding="utf-8")
+
+
+SCRIPTS = NodeSkillScripts(skill_path("security-audit"))
+UNIT_IDS = [SCRIPTS.coverage_id(refs) for refs in ALL_REFS]
+OPEN_END = json.dumps({"run_status": "incomplete", "incomplete_reason": "a test stops here"})
+
+
+def seeded_three(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(("add_units", {"units": [new_unit_arguments(refs) for refs in ALL_REFS]}))
+
+
+def hunting(agent: str, indexes: str, units: list[str] | None) -> Turn:
+    extra: dict[str, Any] = {} if units is None else {"units": units}
+    return lambda messages: calls(spawn(f"HUNT {agent} {indexes}", agent_id=agent, **extra))
+
+
+def stops_open(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(("write_file", {"path": "/output/run-metadata.json", "content": OPEN_END}))
+
+
+def hunter_text(agent: str, indexes: str, **change: Any) -> str:
+    wanted = [int(index) for index in indexes.split(",") if index]
+    entries = [{**hunter_entry(UNIT_IDS[i], agent_id=agent), **change} for i in wanted]
+    return json.dumps(hunter_reply(entries))
+
+
+def hunter_sub(messages: Sequence[BaseMessage]) -> AIMessage:
+    _, agent, indexes = messages[1].text.splitlines()[0].split()
+    return text(hunter_text(agent, indexes))
+
+
+def ledger_of_run(env: Env, run: Run) -> dict[str, dict[str, Any]]:
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    units = json.loads((output / "coverage-ledger.json").read_text(encoding="utf-8"))
+    return {unit["coverage_id"]: unit for unit in units}
+
+
+def tool_reply(env: Env, call_number: int) -> str:
+    return tool_outputs(env.requests("main")[call_number].messages)[-1].text
+
+
+def test_units_of_spawn_are_in_progress_while_the_sub_agent_runs(env: Env) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def sub(messages: Sequence[BaseMessage]) -> AIMessage:
+        ledger = json.loads((env.running_output() / "coverage-ledger.json").read_text("utf-8"))
+        seen.append({unit["coverage_id"]: unit for unit in ledger})
+        return hunter_sub(messages)
+
+    env.script.sub = sub
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    env.start(bookkeeping="muninn")
+
+    [during] = seen
+    for coverage_id in UNIT_IDS[:2]:
+        assert (during[coverage_id]["status"], during[coverage_id]["agent_id"]) == (
+            "in_progress",
+            "hunter-1",
+        )
+    assert during[UNIT_IDS[2]]["status"] == "planned"
+
+
+def test_the_reply_is_applied_when_the_sub_agent_returns_and_the_main_agent_gets_a_summary(
+    env: Env,
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", UNIT_IDS[1]]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ledger = ledger_of_run(env, run)
+    for coverage_id in UNIT_IDS[:2]:
+        assert ledger[coverage_id]["status"] == "covered"
+        assert ledger[coverage_id]["agent_id"] == "hunter-1"
+        assert ledger[coverage_id]["local_checks"][0]["agent_id"] == "hunter-1"
+    assert ledger[UNIT_IDS[2]]["status"] == "planned"
+    reply = tool_reply(env, 2)
+    assert "u1 covered" in reply
+    assert "u2 covered" in reply
+    assert "/replies/hunter-1.json" in reply
+    assert "The owner check applies before the update." not in reply
+    kept = env.store.node_bookkeeping(run.id, "audit") / "replies" / "hunter-1.json"
+    assert kept.read_text(encoding="utf-8") == json.dumps(
+        json.loads(hunter_text("hunter-1", "0,1")), indent=2, ensure_ascii=False
+    )
+
+
+def test_a_unit_that_is_not_planned_refuses_the_spawn_and_the_agent_id_stays_free(
+    env: Env,
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0", ["u1"]),
+        hunting("hunter-2", "0", ["u1"]),
+        hunting("hunter-2", "1", ["u2"]),
+        stops_open,
+    ]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    refused = tool_reply(env, 3)
+    assert refused.startswith("error: no sub-agent started:")
+    assert "u1" in refused
+    assert "planned" in refused
+    assert len(env.requests("research")) == 2
+    ledger = ledger_of_run(env, run)
+    assert ledger[UNIT_IDS[0]]["agent_id"] == "hunter-1"
+    assert ledger[UNIT_IDS[1]]["agent_id"] == "hunter-2"
+
+
+@pytest.mark.parametrize(
+    ("units", "why"),
+    [
+        (["u9"], "u9"),
+        (["u1", "u1"], "twice"),
+        (["u1", UNIT_IDS[0]], "twice"),
+        (["nothing"], "nothing"),
+    ],
+)
+def test_units_that_name_no_unit_or_the_same_unit_twice_start_no_sub_agent(
+    env: Env, units: list[str], why: str
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [seeded_three, hunting("hunter-1", "0", units), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    reply = tool_reply(env, 2)
+    assert reply.startswith("error: no sub-agent started:")
+    assert why in reply
+    assert env.requests("research") == []
+    assert all(unit["status"] == "planned" for unit in ledger_of_run(env, run).values())
+
+
+def test_units_without_an_agent_id_start_no_sub_agent(env: Env) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        lambda messages: calls(spawn("HUNT x 0", units=["u1"])),
+        stops_open,
+    ]
+
+    run = env.start(bookkeeping="muninn")
+
+    reply = tool_reply(env, 2)
+    assert reply.startswith("error: no sub-agent started:")
+    assert "agent_id" in reply
+    assert env.requests("research") == []
+    assert ledger_of_run(env, run)[UNIT_IDS[0]]["status"] == "planned"
+
+
+def test_a_reply_that_misses_a_unit_goes_back_to_the_sub_agent_and_the_fix_is_applied(
+    env: Env,
+) -> None:
+    env.script.sub = replies_by_send_back(
+        hunter_text("hunter-1", "0"), hunter_text("hunter-1", "0,1")
+    )
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    ledger = ledger_of_run(env, run)
+    assert [ledger[coverage_id]["status"] for coverage_id in UNIT_IDS[:2]] == ["covered"] * 2
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (1, 2)
+    [sent] = [m for m in env.requests("research")[1].messages if isinstance(m, HumanMessage)][1:]
+    assert sent.text.startswith("muninn checked your reply")
+    assert UNIT_IDS[1] in sent.text
+    assert "missing" in sent.text
+    assert "u1 covered" in tool_reply(env, 2)
+
+
+def test_a_reply_that_adds_a_unit_it_was_not_given_goes_back_too(env: Env) -> None:
+    env.script.sub = replies_by_send_back(
+        hunter_text("hunter-1", "0,2"), hunter_text("hunter-1", "0")
+    )
+    env.script.main = [seeded_three, hunting("hunter-1", "0", ["u1"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 1
+    [sent] = [m for m in env.requests("research")[1].messages if isinstance(m, HumanMessage)][1:]
+    assert UNIT_IDS[2] in sent.text
+    assert "not assigned" in sent.text
+    ledger = ledger_of_run(env, run)
+    assert ledger[UNIT_IDS[2]]["status"] == "planned"
+
+
+def test_a_unit_that_breaks_the_validator_goes_back_to_the_sub_agent(env: Env) -> None:
+    bad = hunter_text("hunter-1", "0,1", unresolved=["An open fact."])
+    env.script.sub = replies_by_send_back(bad, hunter_text("hunter-1", "0,1"))
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 1
+    [sent] = [m for m in env.requests("research")[1].messages if isinstance(m, HumanMessage)][1:]
+    assert "unresolved" in sent.text
+    ledger = ledger_of_run(env, run)
+    assert [ledger[coverage_id]["status"] for coverage_id in UNIT_IDS[:2]] == ["covered"] * 2
+
+
+def test_a_unit_that_is_still_wrong_after_two_send_backs_goes_back_to_planned(env: Env) -> None:
+    first = json.loads(hunter_text("hunter-1", "0,1"))
+    first["units"][1]["unresolved"] = ["An open fact."]
+    env.script.sub = replies_by_send_back(json.dumps(first))
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ledger = ledger_of_run(env, run)
+    assert ledger[UNIT_IDS[0]]["status"] == "covered"
+    back = ledger[UNIT_IDS[1]]
+    assert (back["status"], back["agent_id"], back["local_checks"]) == ("planned", None, [])
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+    reply = tool_reply(env, 2)
+    assert any(line.startswith("u2") and "planned" in line for line in reply.splitlines())
+    assert "u1 covered" in reply
+
+
+def test_a_reply_that_never_names_the_units_puts_them_all_back_to_planned(env: Env) -> None:
+    env.script.sub = replies_by_send_back("The router looks fine to me.")
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    ledger = ledger_of_run(env, run)
+    for coverage_id in UNIT_IDS[:2]:
+        assert (ledger[coverage_id]["status"], ledger[coverage_id]["agent_id"]) == (
+            "planned",
+            None,
+        )
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 2
+    reply = tool_reply(env, 2)
+    assert "u1" in reply
+    assert "u2" in reply
+    assert "planned" in reply
+    kept = env.store.node_bookkeeping(run.id, "audit") / "replies" / "hunter-1.md"
+    assert kept.read_text(encoding="utf-8") == "The router looks fine to me."
+
+
+def test_send_backs_for_json_and_for_the_units_share_one_count(env: Env) -> None:
+    env.script.sub = replies_by_send_back(
+        BROKEN_JSON, hunter_text("hunter-1", "0"), hunter_text("hunter-1", "0,1")
+    )
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+    ledger = ledger_of_run(env, run)
+    assert [ledger[coverage_id]["status"] for coverage_id in UNIT_IDS[:2]] == ["covered"] * 2
+
+
+def test_the_units_of_a_sub_agent_that_fails_go_back_to_planned(env: Env) -> None:
+    env.script.sub = failing_first(6, hunter_sub)
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.status is SubagentStatus.FAILED
+    ledger = ledger_of_run(env, run)
+    for coverage_id in UNIT_IDS[:2]:
+        assert (ledger[coverage_id]["status"], ledger[coverage_id]["agent_id"]) == (
+            "planned",
+            None,
+        )
+    reply = tool_reply(env, 2)
+    assert reply.startswith("error: the sub-agent failed")
+    assert "planned" in reply
+
+
+def test_a_sub_agent_without_units_is_not_applied_until_the_main_agent_asks(env: Env) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0,1", None),
+        lambda messages: calls(("apply_reply", {"agent_id": "hunter-1"})),
+        stops_open,
+    ]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert tool_reply(env, 2) == hunter_text("hunter-1", "0,1")
+    assert tool_reply(env, 3).startswith("applied")
+    ledger = ledger_of_run(env, run)
+    assert [ledger[coverage_id]["status"] for coverage_id in UNIT_IDS[:2]] == ["covered"] * 2
+
+
+def test_the_main_agent_reads_a_kept_reply_and_attaches_it_to_another_sub_agent(
+    env: Env,
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0,1", None),
+        lambda messages: calls(("read_file", {"path": "/replies/hunter-1.json", "end_line": 3})),
+        lambda messages: calls(
+            spawn(
+                "HUNT hunter-2 2",
+                agent_id="hunter-2",
+                attachments=[{"path": "/replies/hunter-1.json", "start_line": 1, "end_line": 3}],
+            )
+        ),
+        stops_open,
+    ]
+
+    env.start(bookkeeping="muninn")
+
+    pretty = json.dumps(json.loads(hunter_text("hunter-1", "0,1")), indent=2).splitlines()
+    read = tool_reply(env, 3)
+    assert read.splitlines()[0] == f"/replies/hunter-1.json ({len(pretty)} lines)"
+    assert read.splitlines()[1].endswith(pretty[0])
+    assert read.splitlines()[2].endswith(pretty[1])
+    assert len(read.splitlines()) == 4
+    prompt = env.requests("research")[1].messages[1].text
+    assert '<attached path="/replies/hunter-1.json" lines="1-3">' in prompt
+    assert "\n".join(pretty[:3]) in prompt
+
+
+def test_a_sub_agent_cannot_read_the_replies(env: Env) -> None:
+    def sub(messages: Sequence[BaseMessage]) -> AIMessage:
+        if tool_outputs(messages):
+            return text(tool_outputs(messages)[-1].text)
+        if messages[1].text.startswith("HUNT"):
+            return hunter_sub(messages)
+        return calls(("read_file", {"path": "/replies/hunter-1.json"}))
+
+    env.script.sub = sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0", None),
+        lambda messages: calls(spawn("READ the reply", agent_id="reader-1")),
+        stops_open,
+    ]
+
+    env.start(bookkeeping="muninn")
+
+    answer = tool_reply(env, 3)
+    assert answer.startswith("error:")
+    assert "/replies" in answer
+
+
+def test_the_notice_and_the_main_agents_read_tools_name_the_replies(env: Env) -> None:
+    env.script.main = [lambda messages: calls(("ledger_overview", {}))]
+
+    env.start(bookkeeping="muninn")
+
+    [system] = [m for m in env.requests("main")[0].messages if isinstance(m, SystemMessage)]
+    assert "/replies" in system.text
+    assert "apply_reply" in system.text
+    assert "units" in system.text
+
+
+def specs_of(monkeypatch: pytest.MonkeyPatch) -> list[AgentSpec]:
+    opened: list[AgentSpec] = []
+    original = LangChainAgentEngine.open
+
+    def capture(self: LangChainAgentEngine, spec: AgentSpec, meter: Any) -> Any:
+        opened.append(spec)
+        return original(self, spec, meter)
+
+    monkeypatch.setattr(LangChainAgentEngine, "open", capture)
+    return opened
+
+
+SPAWN_DESCRIPTION_OF_AGENT_BOOKKEEPING = (
+    "Start a sub-agent and wait for its reply. It starts with no other context than its prompt "
+    "and attachments, and can only read the three folders."
+)
+
+
+@pytest.mark.parametrize("bookkeeping", [None, "agent"])
+def test_with_agent_bookkeeping_spawn_has_no_units_and_nothing_is_kept(
+    env: Env, monkeypatch: pytest.MonkeyPatch, bookkeeping: str | None
+) -> None:
+    opened = specs_of(monkeypatch)
+    env.script.sub = hunter_sub
+    env.script.main = [
+        lambda messages: calls(spawn("HUNT hunter-1 0", agent_id="hunter-1")),
+        lambda messages: calls(("read_file", {"path": "/replies/hunter-1.json"})),
+        stops_open,
+    ]
+
+    run = env.start(bookkeeping=bookkeeping)
+
+    [main] = [spec for spec in opened if spec.name == "main"]
+    [spawn_tool] = [tool for tool in main.tools if tool.name == "spawn_subagent"]
+    assert sorted(spawn_tool.args) == ["agent_id", "attachments", "prompt", "role"]
+    assert spawn_tool.description == SPAWN_DESCRIPTION_OF_AGENT_BOOKKEEPING
+    assert [tool.name for tool in main.tools] == list(MAIN_TOOLS)
+    assert "/replies" not in "".join(tool.description for tool in main.tools)
+    assert tool_reply(env, 2).startswith("error:")
+    assert not env.store.node_bookkeeping(run.id, "audit").exists()
+    [system] = [m for m in env.requests("main")[0].messages if isinstance(m, SystemMessage)]
+    assert system.text == MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4)
+
+
+def test_with_muninn_bookkeeping_spawn_takes_units(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened = specs_of(monkeypatch)
+    env.script.main = [stops_open]
+
+    env.start(bookkeeping="muninn")
+
+    [main] = [spec for spec in opened if spec.name == "main"]
+    [spawn_tool] = [tool for tool in main.tools if tool.name == "spawn_subagent"]
+    assert sorted(spawn_tool.args) == ["agent_id", "attachments", "prompt", "role", "units"]
+    assert "units" in spawn_tool.description
+
+
+def test_a_rerun_from_a_later_node_keeps_the_replies_of_the_audit_node(env: Env) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [seeded_three, hunting("hunter-1", "0", ["u1"]), stops_open]
+    env.model.answer = lambda messages: {"findings": []}
+    flow = env.flow(4, None, REPORT_NODE, bookkeeping="muninn")
+    run = env.engine().start(env.project, flow)
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+
+    again = env.engine().rerun(run.id, flow, "report")
+
+    assert again.status is RunStatus.SUCCEEDED, again.stop_reason
+    before = env.store.node_bookkeeping(run.id, "audit")
+    after = env.store.node_bookkeeping(again.id, "audit")
+    assert (after / "replies" / "hunter-1.json").read_text(encoding="utf-8") == (
+        before / "replies" / "hunter-1.json"
+    ).read_text(encoding="utf-8")
+    assert (after / "candidates.json").exists() == (before / "candidates.json").exists()
+
+
+def test_a_second_start_of_the_node_forgets_the_replies(env: Env) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0", ["u1"]),
+        lambda messages: calls(("ledger_overview", {})),
+    ]
+    run = env.start(bookkeeping="muninn")
+    kept = env.store.node_bookkeeping(run.id, "audit") / "replies" / "hunter-1.json"
+    assert kept.exists()
+    env.script.main_calls = 0
+    env.script.main = [
+        lambda messages: calls(("write_file", {"path": "/output/REPORT.md", "content": "x"}))
+    ]
+
+    env.engine().resume(run.id)
+
+    assert not kept.exists()

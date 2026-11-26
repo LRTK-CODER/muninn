@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from langchain_core.tools import BaseTool, StructuredTool
+from muninn.flow.replies import Replies
 
 from audit_fixtures import (
     ADMIN_REFS,
@@ -55,6 +56,7 @@ TOOLS_OF_AGENT_BOOKKEEPING = {
 LEDGER_TOOLS = (
     "ledger_overview",
     "add_units",
+    "apply_reply",
     "update_unit",
     "reassign_unit",
     "put_record",
@@ -71,7 +73,9 @@ class Setup:
         self.folders = Folders([Root(OUTPUT, self.output, writable=True)], KEPT_FILES)
         self.tools: dict[str, BaseTool] = {
             tool.name: tool
-            for tool in LedgerTools(self.folders, self.output, scripts, self.handles).tools()
+            for tool in LedgerTools(
+                self.folders, self.output, scripts, self.handles, Replies(root / "node" / "kept")
+            ).tools()
         }
         self.files: dict[str, BaseTool] = {
             tool.name: tool for tool in main_tools_for(self.folders, self.output, scripts)
@@ -110,7 +114,13 @@ def main_tools_for(
     folders: Folders, output: Path, scripts: NodeSkillScripts, bookkeeping: str | None = "muninn"
 ) -> list[BaseTool]:
     ledger = (
-        LedgerTools(folders, output, scripts, output.parent / "handles.json")
+        LedgerTools(
+            folders,
+            output,
+            scripts,
+            output.parent / "handles.json",
+            Replies(output.parent / "kept"),
+        )
         if bookkeeping == "muninn"
         else None
     )
@@ -609,7 +619,9 @@ def test_a_new_tool_set_on_the_same_handle_file_keeps_the_handles(
     setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
     again = {
         tool.name: tool
-        for tool in LedgerTools(setup.folders, setup.output, setup.scripts, setup.handles).tools()
+        for tool in LedgerTools(
+            setup.folders, setup.output, setup.scripts, setup.handles, Replies(tmp_path / "kept")
+        ).tools()
     }
 
     reply = again["update_unit"].invoke({"unit": "u2", "fields": {"hardening": ["x"]}})
@@ -787,6 +799,7 @@ def test_the_arguments_of_each_ledger_tool_are_few_and_flat(tmp_path: Path) -> N
     assert arguments == {
         "ledger_overview": [],
         "add_units": ["units"],
+        "apply_reply": ["agent_id"],
         "update_unit": ["fields", "unit"],
         "reassign_unit": ["reason", "unit"],
         "put_record": ["record"],
