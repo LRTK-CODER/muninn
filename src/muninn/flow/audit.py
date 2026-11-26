@@ -678,7 +678,8 @@ class _StopGate:
       before the critic is asked again.
     - Work that is not closed, or a critic that is not clean after the last round, ends the audit
       as unfinished. An audit that says incomplete is accepted as it is. One that says complete
-      is told to end as incomplete, and the node fails if it still says complete after that.
+      is told to end as incomplete, and the node fails if it still says complete after that. An
+      audit that closed its work in reply to that message is not ended: the critic comes next.
 
     Every message goes through the output check again, and a critic that gives no readable reply
     twice fails the node.
@@ -710,7 +711,14 @@ class _StopGate:
                 if listed is not None:
                     idle = 0 if listed - work.keys else idle + 1
                 if idle == MAX_IDLE_WORK_ROUNDS or work_rounds == MAX_WORK_ROUNDS:
-                    check = self._end_with_work_open(check, work, work_rounds)
+                    if check.run_status != "complete":
+                        return self._ended(check, work_rounds, corrections, reply)
+                    check = self._send(last_work_message(work, work_rounds))
+                    left = self._read_work()
+                    if not left:
+                        continue
+                    if check.run_status == "complete":
+                        raise AuditOutputRefusedError([not_closed_problem(left, work_rounds)])
                     return self._ended(check, work_rounds, corrections, reply)
                 work_rounds += 1
                 listed = work.keys
@@ -762,16 +770,6 @@ class _StopGate:
         )
         if check.problems or check.run_status is None:
             raise AuditOutputRefusedError(check.problems)
-        return check
-
-    def _end_with_work_open(
-        self, check: AuditCheck, work: OpenWork, work_rounds: int
-    ) -> AuditCheck:
-        if check.run_status != "complete":
-            return check
-        check = self._send(last_work_message(work, work_rounds))
-        if check.run_status == "complete":
-            raise AuditOutputRefusedError([not_closed_problem(self._read_work(), work_rounds)])
         return check
 
     def _end_with_critic_not_clean(
