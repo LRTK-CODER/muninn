@@ -183,16 +183,19 @@ def test_the_reports_step_comes_with_a_stale_report_alone() -> None:
         assert step not in message
 
 
-def test_the_reports_step_is_left_out_when_only_missing_things_are_listed() -> None:
-    for missing in (
-        ("architecture.md",),
-        ("coverage units",),
-        ("architecture.md", "coverage units"),
-    ):
+def test_the_reports_step_is_left_out_when_only_a_missing_architecture_is_listed() -> None:
+    message = work_message(OpenWork(missing=("architecture.md",), units=(), fingerprints=()), 1)
+
+    assert "REPORT.md" not in message
+    assert FINISHING in message
+
+
+def test_the_reports_step_comes_with_a_ledger_that_has_no_unit() -> None:
+    for missing in (("coverage units",), ("architecture.md", "coverage units")):
         message = work_message(OpenWork(missing=missing, units=(), fingerprints=()), 1)
 
-        assert "REPORT.md" not in message
-        assert FINISHING in message
+        assert f"{SEEDING}\n{REPORTS}\n{FINISHING}\n\n" in message
+        assert message.count(REPORTS) == 1
 
 
 def test_a_part_that_does_not_apply_is_left_out_of_the_message() -> None:
