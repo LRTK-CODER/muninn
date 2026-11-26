@@ -47,7 +47,9 @@ interrogate reviewers: opus high, sonnet high
 0. **설계.** `brainstorming` 스킬(`.claude/skills/brainstorming/`)로 최소 버전의 설계 문서를 쓴다. 자동 진행에서는 Claude가 정하고, 사용자가 묻고 하라고 한 일에서는 사용자가 승인한다. 정해진 결정은 구현 전에 결정 파일로 남긴다(`decisions.md`).
    - 이 스킬은 Superpowers 7.0.2의 brainstorming을 복사해 끝부분만 pstack으로 넘기게 고친 것이다. Superpowers 플러그인은 이 프로젝트에서 꺼 두었다(`.claude/settings.json`).
 1. **쪼개기.** Claude가 Issue로 나누고 그 기능의 GitHub 마일스톤에 넣는다(`git-workflow.md`). Issue마다 `Done when`에 돌려서 확인할 수 있는 조건을 적는다.
-2. **시작.** 사용자가 `/pstack:poteto-mode`로 그 기능을 끝까지 하라고 한 번 입력한다. pstack 스킬은 사용자가 입력해야 열린다. 세션마다 한 번이면 되고, 그 세션에서 다음 일로 넘어갈 때는 다시 입력하지 않는다.
+2. **시작.** Claude가 `start-pstack` 스킬(`.claude/skills/start-pstack/`)로 poteto-mode를 직접 연다(사용자, 2026-11-26). 세션마다 한 번이면 되고, 그 세션에서 다음 일로 넘어갈 때는 다시 열지 않는다. 사용자가 `/pstack:poteto-mode`를 입력한 세션에서는 부르지 않는다.
+   - pstack 스킬 대부분은 Claude가 `Skill` 도구로 부르지 못하게 표시돼 있다(`disable-model-invocation`). Claude Code 문서에는 플러그인 스킬의 이 표시를 바꾸는 설정이 없다(2026-11-26에 확인). 그래서 pstack의 Claude Code 안내(`docs/harness/claude-code.md`)가 정한 대로 `SKILL.md`를 읽어서 따른다. poteto-mode가 가리키는 다른 pstack 스킬도 같은 방법으로 연다.
+   - 프로세스 설계는 이 단계를 사용자가 입력한다고 적었다. 사용자가 2026-11-26에 Claude에게 위임하겠다며 pstack을 Claude가 쓸 수 있게 하자고 했다. 여는 방법과 이 문장은 Claude가 정했고, 사용자가 읽고 승인한 것은 아니다.
 3. **만들기.** 메인 세션(Opus)이 계획과 설계를 하고, Sonnet subagent가 구현한다. Issue 하나에 브랜치와 worktree 하나, PR 하나다.
 4. **검증.** Claude가 직접 검증한다(테스트 실행, 앱 실행). 아래 "Codex 교차 리뷰" 기준에 해당하면 Codex 리뷰를 1회 돌린다.
 5. **머지.** PR을 열고 squash 머지한다.
@@ -56,7 +58,7 @@ interrogate reviewers: opus high, sonnet high
 
 기능이 아닌 일도 같은 기준을 따른다.
 
-- 간단하지 않은 버그 수정, 조사, 리팩터링은 `/pstack:poteto-mode`로 시작한다.
+- 간단하지 않은 버그 수정, 조사, 리팩터링은 `start-pstack`으로 poteto-mode를 열고 시작한다.
 - 오타, 한두 줄 수정, 단순 설정 변경은 pstack 없이 바로 처리한다.
 
 ## 누가 정하나
@@ -68,7 +70,7 @@ interrogate reviewers: opus high, sonnet high
 
 ## 자동 진행
 
-사용자는 묻지 않고 계속 진행하기를 원한다(2026-11-15, 2026-11-17, 2026-11-19). 그래서 이 프로젝트의 기본은 자동 진행이다. 사용자가 "물어보고 해"라고 하면 그 일에서는 묻는다.
+사용자는 묻지 않고 계속 진행하기를 원한다(2026-11-15, 2026-11-17, 2026-11-19, 2026-11-26). 그래서 이 프로젝트의 기본은 자동 진행이다. 사용자가 "물어보고 해"라고 하면 그 일에서는 묻는다.
 
 - **다음 일은 Claude가 고른다.** 순서는 아래와 같다.
   1. 열린 PR과 진행 중인 마일스톤의 Issue
@@ -95,6 +97,8 @@ Claude가 정하지 않는 것이 있다. 아래 일은 채택도 기각도 하�
 이 문서의 다른 절이 정한 멈춤(Claude 사용량 한도, Codex 사용량 기준)은 그대로다.
 
 이 절은 결정 0024와 다르다. 0024는 사용자가 다음 기능을 고르고 설계를 승인한다고 정했다. 사용자가 2026-11-19에 계속 자동 개발을 요청해서 Claude가 이 절을 썼고, 사용자가 문장을 읽고 승인한 것은 아니다. 사용자가 승인하면 0024를 대신하는 결정 파일을 쓴다. 되돌리라고 하면 이 절을 지운다.
+
+사용자는 2026-11-26에 Claude에게 위임해서 알아서 수행하게 하고 싶다고 했다. 위의 "Claude가 정하지 않는 것"을 바꾸라는 말은 없었고, 그 목록은 그대로다.
 
 ## pstack에서 쓰는 것
 
