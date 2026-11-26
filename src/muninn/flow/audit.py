@@ -55,6 +55,7 @@ from muninn.flow.ports import (
     AgentSpec,
     CallSource,
     ChatModel,
+    RetryNotice,
     SkillScripts,
 )
 from muninn.flow.tools import SandboxError
@@ -326,6 +327,7 @@ def run_audit(
         files=_files(task.output),
         coverage_critic=coverage,
         open_work=open_work,
+        model_retries=transcript.model_retries,
     )
 
 
@@ -408,6 +410,15 @@ class _Meter:
                 transcript.add(_role(received, conversation), received)
             else:
                 transcript.count(received)
+
+    def retrying(self, conversation: str, notice: RetryNotice) -> None:
+        what = "summarizer call" if notice.source is CallSource.SUMMARIZATION else "model call"
+        reason = (str(notice.error).splitlines() or [""])[0][:MAX_ERROR_CHARACTERS]
+        with self._lock:
+            self._conversations[conversation].retried(
+                f"{what} failed: {reason}. Trying again in {notice.wait:.0f} s "
+                f"(retry {notice.attempt} of {notice.attempts})."
+            )
 
     def replied(self, conversation: str, reply: ToolMessage) -> None:
         with self._lock:
@@ -592,6 +603,7 @@ def _ended(
         cached_input_tokens=transcript.cached_input_tokens,
         cost_usd=transcript.cost_usd,
         model_calls=transcript.model_calls,
+        model_retries=transcript.model_retries,
         tool_calls=transcript.tool_calls,
         error=error,
     )

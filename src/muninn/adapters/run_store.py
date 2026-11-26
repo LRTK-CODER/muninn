@@ -578,6 +578,7 @@ def _subagent_json(subagent: SubagentRun) -> JsonObject:
         "cached_input_tokens": subagent.cached_input_tokens,
         "cost_usd": subagent.cost_usd,
         "model_calls": subagent.model_calls,
+        "model_retries": subagent.model_retries,
         "tool_calls": subagent.tool_calls,
         "error": subagent.error,
         "agent_id": subagent.agent_id,

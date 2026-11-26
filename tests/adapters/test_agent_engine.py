@@ -17,12 +17,17 @@ from fake_api import (
     fake_api,
 )
 from fakes import ScriptedChatModel, text, tool_call
-from muninn.adapters.agent_engine import RETRY_WAITS, LangChainAgentEngine
+from muninn.adapters.agent_engine import (
+    SUMMARY_KEPT_MESSAGES,
+    SUMMARY_TRIGGER_TOKENS,
+    LangChainAgentEngine,
+)
 from muninn.adapters.api import ApiProvider
+from muninn.adapters.model_retry import RETRY_WAITS
 from muninn.core.errors import BudgetReachedError, ModelCallError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
-from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel
+from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel, RetryNotice
 from traced_memory import kept_by
 
 INSTRUCTIONS = "You are the scripted agent."
@@ -70,17 +75,18 @@ class Recorder:
         with self.lock:
             self.heard.append(Heard(conversation, CallSource.AGENT, "replied", [reply]))
 
-    def retrying(
-        self,
-        conversation: str,
-        source: CallSource,
-        error: Exception,
-        attempt: int,
-        attempts: int,
-        wait: float,
-    ) -> None:
+    def retrying(self, conversation: str, notice: RetryNotice) -> None:
         with self.lock:
-            self.retries.append(Retry(conversation, source, error, attempt, attempts, wait))
+            self.retries.append(
+                Retry(
+                    conversation,
+                    notice.source,
+                    notice.error,
+                    notice.attempt,
+                    notice.attempts,
+                    notice.wait,
+                )
+            )
 
     def count(self, event: str, source: CallSource = CallSource.AGENT) -> int:
         return sum(1 for each in self.heard if each.event == event and each.source is source)
@@ -657,8 +663,12 @@ def failing_then_answering(*errors: Exception) -> ScriptedChatModel:
     return ScriptedChatModel(respond=respond, answer=unused)
 
 
-def retrying_engine(sleeps: list[float], **options: int) -> LangChainAgentEngine:
-    return LangChainAgentEngine(sleep=sleeps.append, **options)
+def retrying_engine(
+    sleeps: list[float],
+    summary_trigger_tokens: int = SUMMARY_TRIGGER_TOKENS,
+    summary_kept_messages: int = SUMMARY_KEPT_MESSAGES,
+) -> LangChainAgentEngine:
+    return LangChainAgentEngine(summary_trigger_tokens, summary_kept_messages, sleep=sleeps.append)
 
 
 def open_main(

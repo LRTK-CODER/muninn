@@ -3634,6 +3634,10 @@ def overloaded() -> ModelCallError:
     return error
 
 
+def overloaded_turn(messages: Sequence[BaseMessage]) -> AIMessage:
+    raise overloaded()
+
+
 def failing_first(failures: int, then: Turn) -> Turn:
     left = [failures]
 
@@ -3651,7 +3655,7 @@ def retry_lines(lines: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def test_a_503_in_the_main_conversation_is_tried_again_and_recorded_once(env: Env) -> None:
-    env.script.main = [failing_first(1, lambda messages: valid_output_writes())]
+    env.script.main = [overloaded_turn, lambda messages: valid_output_writes()]
 
     run = env.start()
 
@@ -3685,7 +3689,7 @@ def test_a_run_with_no_retry_has_no_retry_line_and_saves_no_retry_count(env: Env
 def test_a_main_conversation_that_keeps_failing_fails_the_node_with_the_last_error(
     env: Env,
 ) -> None:
-    env.script.main = [failing_first(6, lambda messages: valid_output_writes())]
+    env.script.main = [overloaded_turn] * 6 + [lambda messages: valid_output_writes()]
 
     run = env.start()
 

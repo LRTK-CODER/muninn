@@ -51,6 +51,16 @@ def print_open_work(store: LocalRunStore, run: Run) -> None:
         typer.echo(visible(f"Open work of audit node {node.node_id}: {sent} sent, {end}"))
 
 
+def print_model_retries(store: LocalRunStore, run: Run) -> None:
+    for node in _audit_nodes(store, run):
+        saved = store.read_node_result(run.id, node.node_id)
+        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        if isinstance(output, AuditOutput) and output.model_retries:
+            typer.echo(
+                visible(f"Model retries of audit node {node.node_id}: {output.model_retries}")
+            )
+
+
 def print_coverage_critics(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         saved = store.read_node_result(run.id, node.node_id)

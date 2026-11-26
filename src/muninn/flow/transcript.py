@@ -19,7 +19,8 @@ class Transcript:
     node's. `subagent` opens the transcript of a sub-agent's conversation: it keeps its own totals
     at its own price and adds each of them to the node's totals as well.
 
-    `cost_usd` is None once any model reply carried no usage data. `usage` returns the
+    `model_retries` counts the retries of this conversation's own model calls, not those of a
+    sub-agent. `cost_usd` is None once any model reply carried no usage data. `usage` returns the
     subscription usage the model reported most recently.
     """
 
@@ -46,6 +47,7 @@ class Transcript:
         self.cached_input_tokens = 0
         self.tool_calls = 0
         self.model_calls = 0
+        self.model_retries = 0
         self.cost_usd: float | None = 0.0
 
     def subagent(
@@ -106,6 +108,11 @@ class Transcript:
             "at": datetime.now(UTC).isoformat(),
         }
         self._write(line)
+
+    def retried(self, note: str) -> None:
+        """Record that a failed model call is being tried again."""
+        self.model_retries += 1
+        self._write({"role": "retry", "content": note, "at": datetime.now(UTC).isoformat()})
 
     def count(self, message: AIMessage) -> JsonObject:
         """Add a reply's usage and cost to the totals and the allowance, and return them.
