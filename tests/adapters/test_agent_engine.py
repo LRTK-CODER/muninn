@@ -1172,10 +1172,10 @@ def test_a_failure_of_the_last_try_that_may_have_been_billed_makes_the_cost_unkn
 def test_a_failure_that_ends_the_call_at_once_and_may_have_been_billed_makes_the_cost_unknown() -> (
     None
 ):
-    failure = caused_by(ResponseFailedError("invalid_prompt", "refused"))
+    failure = caused_by(httpx.DecodingError("garbled reply"))
     transcript, conversation = budgeted(failing_then_answering(failure), [])
 
-    with pytest.raises(ModelCallError, match="refused"):
+    with pytest.raises(ModelCallError, match="garbled reply"):
         conversation.send("Start.")
 
     assert transcript.model_retries == 0
@@ -1336,3 +1336,22 @@ def test_an_error_with_another_provider_code_and_no_status_ends_the_call_at_once
         ).send("Start.")
 
     assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        ResponseFailedError("server_error", "failed"),
+        ResponseFailedError("invalid_prompt", "refused"),
+        CodedError("server_error"),
+    ],
+    ids=lambda cause: f"{type(cause).__name__}-{cause.code}",
+)
+def test_a_failure_the_provider_reported_itself_keeps_the_cost_known(cause: Exception) -> None:
+    failure = caused_by(cause)
+    transcript, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
+
+    with pytest.raises(ModelCallError):
+        conversation.send("Start.")
+
+    assert transcript.allowance.cost_known
