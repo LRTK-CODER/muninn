@@ -1,6 +1,12 @@
 from collections.abc import Sequence
 
-from muninn.core.audit import ARCHITECTURE_FILE, MISSING_UNITS, OpenUnit, OpenWork
+from muninn.core.audit import (
+    ARCHITECTURE_FILE,
+    MISSING_UNITS,
+    REPORT_FILE,
+    OpenUnit,
+    OpenWork,
+)
 from muninn.core.results import plural
 from muninn.flow.audit_check import FINDINGS_FILE, LEDGER_FILE
 from muninn.flow.audit_tools import OUTPUT
@@ -31,7 +37,7 @@ VALIDATING = (
     "needs_validation or rejected. No target code runs here, so no record is confirmed."
 )
 REPORTS = (
-    f"Then bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in {OUTPUT} in line with "
+    f"Bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in {OUTPUT} in line with "
     "the final records and ledger, as the skill's Phase 6 says."
 )
 UNITS_REST = f"every unit in {OUTPUT}/{LEDGER_FILE} whose status is planned or in_progress"
@@ -55,7 +61,7 @@ def work_message(work: OpenWork, round_number: int) -> str:
         steps.append(RECORDING)
     if work.fingerprints:
         steps.append(VALIDATING)
-    if work.units or work.fingerprints:
+    if work.units or work.fingerprints or REPORT_FILE in work.missing or work.stale_report:
         steps.append(REPORTS)
     steps.append(FINISHING)
     return (
@@ -88,6 +94,10 @@ def open_work_text(work: OpenWork) -> str:
         parts.append(f"{plural(len(work.units), 'unit')} with no result")
     if work.fingerprints:
         parts.append(f"{plural(len(work.fingerprints), 'fingerprint')} with no record")
+    if REPORT_FILE in work.missing:
+        parts.append(f"no {REPORT_FILE}")
+    if work.stale_report:
+        parts.append(f"a {REPORT_FILE} older than the records")
     if len(parts) < 2:
         return "".join(parts) or "nothing"
     return f"{', '.join(parts[:-1])} and {parts[-1]}"
@@ -108,6 +118,13 @@ def _listing(work: OpenWork) -> str:
         lacking.append(f"{OUTPUT}/{ARCHITECTURE_FILE} is missing.")
     if MISSING_UNITS in work.missing:
         lacking.append(f"{OUTPUT}/{LEDGER_FILE} holds no coverage unit.")
+    if REPORT_FILE in work.missing:
+        lacking.append(f"{OUTPUT}/{REPORT_FILE} is missing.")
+    if work.stale_report:
+        lacking.append(
+            f"{OUTPUT}/{REPORT_FILE} was written before the records or the state of a unit "
+            "last changed."
+        )
     if lacking:
         blocks.append(_bullets(lacking))
     if work.units:

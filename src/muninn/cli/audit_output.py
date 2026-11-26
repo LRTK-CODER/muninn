@@ -9,12 +9,11 @@ import typer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import fail, visible
 from muninn.cli.flow_changes import stored_flow
-from muninn.core.audit import MISSING_UNITS
+from muninn.core.audit import MISSING_UNITS, REPORT_FILE
 from muninn.core.flow import AuditNode
 from muninn.core.models import NodeRun, NodeStatus, Run
 from muninn.core.results import AuditOutput, Findings, parse_result, plural
 
-REPORT_FILE = "REPORT.md"
 MISSING_NAMES = {MISSING_UNITS: "coverage unit"}
 MAX_REPORT_CHARACTERS = 100_000
 
@@ -45,6 +44,8 @@ def print_open_work(store: LocalRunStore, run: Run) -> None:
         if work.unrecorded_fingerprints:
             left.append(f"{plural(work.unrecorded_fingerprints, 'fingerprint')} with no record")
         left += [f"no {MISSING_NAMES.get(name, name)}" for name in work.missing]
+        if work.stale_report:
+            left.append(f"a {REPORT_FILE} older than the records")
         end = f"at the end {', '.join(left)}" if left else "nothing open at the end"
         sent = plural(work.rounds, "work round")
         typer.echo(visible(f"Open work of audit node {node.node_id}: {sent} sent, {end}"))

@@ -27,7 +27,12 @@ from muninn.core.flow import AuditNode
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
 from muninn.core.results import AuditOutput, CoverageCritic, OpenWorkRounds, plural
-from muninn.flow.audit_check import check_audit_output, read_open_work
+from muninn.flow.audit_check import (
+    OutputState,
+    check_audit_output,
+    read_open_work,
+    read_output_state,
+)
 from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
 from muninn.flow.audit_work import (
     MAX_IDLE_WORK_ROUNDS,
@@ -112,10 +117,11 @@ STOP_NOTICE = f"""
 
 After you stop, muninn reads {OUTPUT}, whatever run_status you wrote. It sends back the work the \
 output still shows as open: a missing architecture.md, a coverage ledger with no unit, a unit \
-that is planned or in_progress, and a fingerprint that a unit lists with no record in \
-findings.json. When nothing is open, it runs the skill's final coverage critic itself and sends \
-you its reply when it names missing work. A final critic that has not run yet is therefore no \
-reason to end as incomplete."""
+that is planned or in_progress, a fingerprint that a unit lists with no record in \
+findings.json, and a REPORT.md that is missing or was written before the records last changed. \
+When nothing is open, it runs the skill's final coverage critic itself and sends you its reply \
+when it names missing work. A final critic that has not run yet is therefore no reason to end \
+as incomplete."""
 
 SUBAGENT_INSTRUCTIONS = """\
 You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
@@ -664,7 +670,9 @@ class _StopGate:
     """muninn's own decision whether an audit is over, whatever run_status the agent wrote. It
     starts on an audit that passed the output check.
 
-    muninn reads the open work of the output folder with no model call: see `read_open_work`.
+    muninn reads the open work of the output folder with no model call: see `read_open_work`. It
+    also keeps what the folder showed at the stop before, to find a REPORT.md that is older than
+    the records: see `_report_is_stale`.
 
     - With work open, the list goes back to the main conversation as the next task, and the output
       check runs again after the agent stops. This goes on while a round closes at least one item
@@ -698,6 +706,8 @@ class _StopGate:
         self._scripts = scripts
         self._rounds = task.node.critic_rounds
         self._folders = task.folders(output_writable=False)
+        self._seen: OutputState | None = None
+        self._stale = False
 
     def run(self, check: AuditCheck) -> _Gated:
         work_rounds = 0
@@ -736,7 +746,25 @@ class _StopGate:
             check = self._send(_critic_correction(reply, corrections, self._rounds))
 
     def _read_work(self) -> OpenWork:
-        return read_open_work(self._task.output)
+        state = read_output_state(self._task.output)
+        return read_open_work(
+            self._task.output,
+            stale_report=self._report_is_stale(state) and state.report is not None,
+        )
+
+    def _report_is_stale(self, state: OutputState) -> bool:
+        """Whether REPORT.md is older than the records, from the state at this read and the one
+        before. A report that was written again since the last read is in line, even with the
+        same bytes, and so is one written together with the records. A report that was not
+        written again while the records or the state of a unit changed is stale until it is. The
+        first read has nothing to compare with. A second read of the same stop changes nothing."""
+        if self._seen is not None:
+            if state.report != self._seen.report:
+                self._stale = False
+            elif state.records != self._seen.records:
+                self._stale = True
+        self._seen = state
+        return self._stale
 
     def _ended(
         self,
@@ -754,6 +782,7 @@ class _StopGate:
                 unfinished_units=len(left.units),
                 unrecorded_fingerprints=len(left.fingerprints),
                 missing=list(left.missing),
+                stale_report=left.stale_report,
             ),
         )
 

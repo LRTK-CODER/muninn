@@ -1,3 +1,5 @@
+import hashlib
+import json
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -16,6 +18,8 @@ MAX_SHOWN_ID_CHARACTERS = 80
 MAX_SHOWN_AGENT_IDS = 5
 ARCHITECTURE_FILE = "architecture.md"
 MISSING_UNITS = "coverage units"
+REPORT_FILE = "REPORT.md"
+UNREADABLE = "unreadable"
 
 
 class ScriptRun(BaseModel):
@@ -161,15 +165,18 @@ class OpenFingerprint:
 class OpenWork:
     """What an audit output still shows as unfinished, read from its files.
 
-    `missing` names what the output lacks: ARCHITECTURE_FILE and MISSING_UNITS.
+    `missing` names what the output lacks: ARCHITECTURE_FILE, MISSING_UNITS and REPORT_FILE.
+    `stale_report` says that REPORT_FILE is there and was written before the records or the state
+    of a unit last changed.
     """
 
     missing: tuple[str, ...]
     units: tuple[OpenUnit, ...]
     fingerprints: tuple[OpenFingerprint, ...]
+    stale_report: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.missing or self.units or self.fingerprints)
+        return bool(self.missing or self.units or self.fingerprints or self.stale_report)
 
     @property
     def keys(self) -> frozenset[tuple[str, ...]]:
@@ -180,21 +187,33 @@ class OpenWork:
             [("missing", name) for name in self.missing]
             + [("unit", unit.name, unit.status) for unit in self.units]
             + [("fingerprint", found.fingerprint) for found in self.fingerprints]
+            + ([("stale", REPORT_FILE)] if self.stale_report else [])
         )
 
 
-def open_work(ledger_units: object, records: object, *, architecture: bool) -> OpenWork:
+def open_work(
+    ledger_units: object,
+    records: object,
+    *,
+    architecture: bool,
+    report: bool = True,
+    stale_report: bool = False,
+) -> OpenWork:
     """The unfinished work of an audit: a missing architecture file (`architecture` says whether
-    it is there), a ledger with no unit, each unit that is planned or in progress, and each
-    fingerprint that a live unit lists with no record. Archived attempts are not live. Ledger
-    units or records that are not a list count as none. Malformed shapes are skipped: the
-    validators report them.
+    it is there), a ledger with no unit, a missing report (`report` says whether it is there), a
+    report that is there and older than the records (`stale_report`, which counts only with the
+    report there), each unit that is planned or in progress, and each fingerprint that a live
+    unit lists with no record. Archived attempts are not live. Ledger units or records that are
+    not a list count as none. Malformed shapes are skipped: the validators report them.
     """
     missing = [] if architecture else [ARCHITECTURE_FILE]
     if not isinstance(ledger_units, list) or not ledger_units:
         missing.append(MISSING_UNITS)
+    if not report:
+        missing.append(REPORT_FILE)
     recorded = set(_recorded_fingerprints(records))
     return OpenWork(
+        stale_report=stale_report and report,
         missing=tuple(missing),
         units=tuple(_open_units(ledger_units)),
         fingerprints=tuple(
@@ -203,6 +222,54 @@ def open_work(ledger_units: object, records: object, *, architecture: bool) -> O
             if fingerprint not in recorded
         ),
     )
+
+
+def record_digest(ledger_units: object, records: object) -> str:
+    """One sha256 hex digest of what a report of an audit is derived from: the records of
+    findings.json and, for each ledger unit that is an object, its coverage ID, its status and its
+    fingerprints. The order of the records, the units and the fingerprints does not count, and no
+    other field of a unit does. A file that is not a list gives the same marker whatever it holds.
+    """
+    try:
+        kept = {"records": _record_part(records), "units": _unit_part(ledger_units)}
+        text = json.dumps(kept)
+    except RecursionError:
+        text = "too deep"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def _record_part(records: object) -> object:
+    if not isinstance(records, list):
+        return UNREADABLE
+    return sorted(_canonical(record) for record in records)
+
+
+def _unit_part(ledger_units: object) -> object:
+    if not isinstance(ledger_units, list):
+        return UNREADABLE
+    parts = []
+    for unit in ledger_units:
+        if isinstance(unit, dict):
+            parts.append(
+                _canonical(
+                    [
+                        unit.get("coverage_id"),
+                        unit.get("status"),
+                        _fingerprint_part(unit.get("result_fingerprints")),
+                    ]
+                )
+            )
+    return sorted(parts)
+
+
+def _fingerprint_part(fingerprints: object) -> object:
+    if not isinstance(fingerprints, list):
+        return _canonical(fingerprints)
+    return sorted(_canonical(item) for item in fingerprints)
 
 
 def _open_units(ledger_units: object) -> list[OpenUnit]:
