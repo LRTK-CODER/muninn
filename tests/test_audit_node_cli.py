@@ -888,3 +888,20 @@ def test_node_show_of_a_sub_agent_prints_its_model_retries_only_when_there_were_
 
     assert "Model retries: 3" in retried[:3]
     assert "Model retries" not in plain
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_of_a_sub_agent_prints_its_send_backs_only_when_there_were_some(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, second, *_] = store.list_subagents(run.id, "audit")
+    store.save_subagent(run.id, "audit", replace(first, send_backs=2))
+
+    sent_back = show_subagent(run.id, first.number).splitlines()
+    plain = show_subagent(run.id, second.number)
+
+    assert "Reply send-backs: 2" in sent_back[:3]
+    assert "send-backs" not in plain
