@@ -61,7 +61,13 @@ def work_message(work: OpenWork, round_number: int) -> str:
         steps.append(RECORDING)
     if work.fingerprints:
         steps.append(VALIDATING)
-    if work.units or work.fingerprints or REPORT_FILE in work.missing or work.stale_report:
+    if (
+        work.units
+        or work.fingerprints
+        or MISSING_UNITS in work.missing
+        or REPORT_FILE in work.missing
+        or work.stale_report
+    ):
         steps.append(REPORTS)
     steps.append(FINISHING)
     return (

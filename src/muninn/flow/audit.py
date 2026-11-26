@@ -235,6 +235,46 @@ class SpawnArguments(BaseModel):
     )
 
 
+class _ReportWatch:
+    """Whether REPORT.md is older than the records, from what the output folder showed at each
+    stop of the main agent. `look` takes the state of the folder at a stop, before the output
+    check runs, so it sees every stop, also one that the check sends back. Looking again at the
+    same stop changes nothing.
+
+    - A report that was written again since the last look is in line, even with the same bytes,
+      and so is one written together with the records.
+    - A report that was not written again while the records or the state of a unit changed is
+      stale until it is written again.
+    - The first look has nothing to compare with.
+    - Once the gate has `hold`-ed a stale report, it stays stale for the rest of the audit: the
+      write that muninn's own last message asks for does not close it.
+    """
+
+    def __init__(self, output: Path) -> None:
+        self._output = output
+        self._seen: OutputState | None = None
+        self._stale = False
+        self._held = False
+
+    def look(self) -> None:
+        state = read_output_state(self._output)
+        if self._seen is not None and not self._held:
+            if state.report != self._seen.report:
+                self._stale = False
+            elif state.records != self._seen.records:
+                self._stale = True
+        self._seen = state
+
+    @property
+    def stale(self) -> bool:
+        """Whether the report is stale and still a regular file."""
+        return self._stale and self._seen is not None and self._seen.report is not None
+
+    def hold(self) -> None:
+        """Keep a stale report stale from now on."""
+        self._held = self._held or self.stale
+
+
 def run_audit(
     task: AuditTask,
     engine: AgentEngine,
@@ -261,18 +301,18 @@ def run_audit(
     subagents = _Subagents(task, engine, meter, save_subagent)
     folders = task.folders(output_writable=True)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
-    gated = task.node.critic_rounds > 0
-    if gated:
+    watch = _ReportWatch(task.output) if task.node.critic_rounds > 0 else None
+    if watch is not None:
         instructions += STOP_NOTICE
     script_tools = AuditScriptTools(folders, task.output, scripts).tools()
     tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
-    check = _settled(conversation, task.output, scripts, subagents.agent_ids, gated=gated)
+    check = _settled(conversation, task.output, scripts, subagents.agent_ids, watch)
     coverage = None
     open_work = None
-    if gated and not check.problems and check.run_status is not None:
-        gate = _StopGate(task, subagents, conversation, scripts).run(check)
+    if watch is not None and not check.problems and check.run_status is not None:
+        gate = _StopGate(task, subagents, conversation, scripts, watch).run(check)
         check, coverage, open_work = gate.check, gate.coverage, gate.open_work
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
@@ -294,15 +334,14 @@ def _settled(
     output: Path,
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
-    *,
-    gated: bool,
+    watch: _ReportWatch | None,
 ) -> AuditCheck:
-    check = _checked(output, scripts, started, gated=gated)
+    check = _checked(output, scripts, started, watch)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
         if not check.problems:
             break
         conversation.send(_correction(check.problems, round_number))
-        check = _checked(output, scripts, started, gated=gated)
+        check = _checked(output, scripts, started, watch)
     return check
 
 
@@ -310,12 +349,16 @@ def _checked(
     output: Path,
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
-    *,
-    gated: bool,
+    watch: _ReportWatch | None,
 ) -> AuditCheck:
     """The output check. The ledger may only name agents that `started` holds when the check runs.
-    With `gated`, the open work of the output is not a problem here: the stop gate reads it."""
-    check = check_audit_output(output, scripts, started(), open_work_is_not_a_problem=gated)
+    With a `watch`, the audit is gated: the watch looks at the folder first, at every stop, and
+    the open work of the output is not a problem here, because the stop gate reads it."""
+    if watch is not None:
+        watch.look()
+    check = check_audit_output(
+        output, scripts, started(), open_work_is_not_a_problem=watch is not None
+    )
     for run in (check.ledger, check.findings):
         if run is not None and run.did_not_run:
             raise ToolUnavailableError(run.output.strip())
@@ -671,8 +714,7 @@ class _StopGate:
     starts on an audit that passed the output check.
 
     muninn reads the open work of the output folder with no model call: see `read_open_work`. It
-    also keeps what the folder showed at the stop before, to find a REPORT.md that is older than
-    the records: see `_report_is_stale`.
+    asks the `_ReportWatch` whether REPORT.md is older than the records.
 
     - With work open, the list goes back to the main conversation as the next task, and the output
       check runs again after the agent stops. This goes on while a round closes at least one item
@@ -699,15 +741,15 @@ class _StopGate:
         subagents: _Subagents,
         conversation: AgentConversation,
         scripts: SkillScripts,
+        watch: _ReportWatch,
     ) -> None:
         self._task = task
         self._subagents = subagents
         self._conversation = conversation
         self._scripts = scripts
+        self._watch = watch
         self._rounds = task.node.critic_rounds
         self._folders = task.folders(output_writable=False)
-        self._seen: OutputState | None = None
-        self._stale = False
 
     def run(self, check: AuditCheck) -> _Gated:
         work_rounds = 0
@@ -721,6 +763,7 @@ class _StopGate:
                 if listed is not None:
                     idle = 0 if listed - work.keys else idle + 1
                 if idle == MAX_IDLE_WORK_ROUNDS or work_rounds == MAX_WORK_ROUNDS:
+                    self._watch.hold()
                     if check.run_status != "complete":
                         return self._ended(check, work_rounds, corrections, reply)
                     check = self._send(last_work_message(work, work_rounds))
@@ -746,25 +789,7 @@ class _StopGate:
             check = self._send(_critic_correction(reply, corrections, self._rounds))
 
     def _read_work(self) -> OpenWork:
-        state = read_output_state(self._task.output)
-        return read_open_work(
-            self._task.output,
-            stale_report=self._report_is_stale(state) and state.report is not None,
-        )
-
-    def _report_is_stale(self, state: OutputState) -> bool:
-        """Whether REPORT.md is older than the records, from the state at this read and the one
-        before. A report that was written again since the last read is in line, even with the
-        same bytes, and so is one written together with the records. A report that was not
-        written again while the records or the state of a unit changed is stale until it is. The
-        first read has nothing to compare with. A second read of the same stop changes nothing."""
-        if self._seen is not None:
-            if state.report != self._seen.report:
-                self._stale = False
-            elif state.records != self._seen.records:
-                self._stale = True
-        self._seen = state
-        return self._stale
+        return read_open_work(self._task.output, stale_report=self._watch.stale)
 
     def _ended(
         self,
@@ -795,7 +820,7 @@ class _StopGate:
             self._task.output,
             self._scripts,
             self._subagents.agent_ids,
-            gated=True,
+            self._watch,
         )
         if check.problems or check.run_status is None:
             raise AuditOutputRefusedError(check.problems)
