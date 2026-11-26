@@ -93,6 +93,11 @@ class ModelCalls(Protocol):
         call again. `starting` is called again for the new try."""
         ...
 
+    def cost_unknown(self, conversation: str) -> None:
+        """Called when a call ended in an error, retries included, and the provider may have
+        processed its request, so what it cost is not known. It is not a retry."""
+        ...
+
     def replied(self, conversation: str, reply: ToolMessage) -> None:
         """Called with the reply of each tool call when it ends, before the next model call.
 

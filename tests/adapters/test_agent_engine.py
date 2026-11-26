@@ -95,6 +95,9 @@ class Recorder:
                 )
             )
 
+    def cost_unknown(self, conversation: str) -> None:
+        pass
+
     def count(self, event: str, source: CallSource = CallSource.AGENT) -> int:
         return sum(1 for each in self.heard if each.event == event and each.source is source)
 

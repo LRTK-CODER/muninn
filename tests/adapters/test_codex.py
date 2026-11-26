@@ -581,6 +581,9 @@ class NoCalls:
     def retrying(self, conversation: str, notice: RetryNotice) -> None:
         pass
 
+    def cost_unknown(self, conversation: str) -> None:
+        pass
+
     def replied(self, conversation: str, reply: ToolMessage) -> None:
         pass
 

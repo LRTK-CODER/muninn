@@ -421,6 +421,10 @@ class _Meter:
                 cost_unknown=notice.cost_unknown,
             )
 
+    def cost_unknown(self, conversation: str) -> None:
+        with self._lock:
+            self._conversations[conversation].forget_cost()
+
     def replied(self, conversation: str, reply: ToolMessage) -> None:
         with self._lock:
             self._record(conversation, reply)

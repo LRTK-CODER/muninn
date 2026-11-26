@@ -114,7 +114,7 @@ class Transcript:
         it, the cost is unknown, as for a reply with no usage data."""
         self.model_retries += 1
         if cost_unknown:
-            self._forget_cost()
+            self.forget_cost()
         self._write({"role": "retry", "content": note, "at": datetime.now(UTC).isoformat()})
 
     def count(self, message: AIMessage) -> JsonObject:
@@ -126,7 +126,7 @@ class Transcript:
             totals.model_calls += 1
         metadata = message.usage_metadata
         if metadata is None:
-            self._forget_cost()
+            self.forget_cost()
             return {}
         usage = TokenUsage(
             input_tokens=metadata["input_tokens"],
@@ -150,7 +150,8 @@ class Transcript:
         recorded["cost_usd"] = cost
         return recorded
 
-    def _forget_cost(self) -> None:
+    def forget_cost(self) -> None:
+        """Record that what a model call cost is not known, as for a reply with no usage data."""
         for totals in self._totals():
             totals.cost_usd = None
         self.allowance.add(None)

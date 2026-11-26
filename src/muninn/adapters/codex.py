@@ -96,6 +96,8 @@ class _WithArgumentDeltas:
             if event.type == "response.failed" and event.response.error is not None:
                 error = event.response.error
                 raise ResponseFailedError(error.code, error.message)
+            if event.type == "error" and event.code is not None:
+                raise ResponseFailedError(event.code, event.message)
             if event.type == "response.function_call_arguments.delta":
                 with_deltas.add(event.item_id)
             elif (
