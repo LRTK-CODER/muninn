@@ -72,6 +72,7 @@ COMMIT;
 LOCK_FILE = "run.lock"
 OUTPUT_DIR = "output"
 SUBAGENTS_DIR = "subagents"
+HANDLES_FILE = "handles.json"
 SUBAGENT_FILE = "agent.json"
 CONVERSATION_FILE = "conversation.jsonl"
 
@@ -413,7 +414,14 @@ class LocalRunStore:
 
     def reset_node(self, run_id: str, node_id: str) -> None:
         directory = self._node_path(run_id, node_id)
-        for name in ("result.json", "issues.json", CONVERSATION_FILE, "exec.json", "stderr.log"):
+        for name in (
+            "result.json",
+            "issues.json",
+            CONVERSATION_FILE,
+            "exec.json",
+            "stderr.log",
+            HANDLES_FILE,
+        ):
             (directory / name).unlink(missing_ok=True)
         _remove_if_present(directory / OUTPUT_DIR)
         _remove_if_present(directory / SUBAGENTS_DIR)
@@ -423,6 +431,12 @@ class LocalRunStore:
         _remove_if_present(folder)
         folder.mkdir(parents=True)
         return folder
+
+    def node_handles(self, run_id: str, node_id: str) -> Path:
+        return self._node_path(run_id, node_id) / HANDLES_FILE
+
+    def copy_node_handles(self, source: Path, run_id: str, node_id: str) -> None:
+        shutil.copyfile(source, self.node_handles(run_id, node_id))
 
     def node_output(self, run_id: str, node_id: str) -> Path | None:
         folder = self._node_path(run_id, node_id) / OUTPUT_DIR

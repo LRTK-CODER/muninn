@@ -340,6 +340,29 @@ def test_reset_node_drops_the_output_folder_of_an_audit_node(started: LocalRunSt
     assert (other / "REPORT.md").read_text(encoding="utf-8") == "y"
 
 
+def test_the_handles_of_a_node_have_a_file_in_its_folder_outside_the_output(
+    started: LocalRunStore,
+) -> None:
+    handles = started.node_handles(RUN_ID, "audit")
+    output = started.fresh_node_output(RUN_ID, "audit")
+
+    assert handles.parent == output.parent
+    assert handles != output
+    assert not handles.exists()
+
+
+def test_reset_node_drops_the_handles_of_that_node_only(started: LocalRunStore) -> None:
+    for node in ("audit", "other"):
+        handles = started.node_handles(RUN_ID, node)
+        handles.parent.mkdir(parents=True, exist_ok=True)
+        handles.write_text("{}", encoding="utf-8")
+
+    started.reset_node(RUN_ID, "audit")
+
+    assert not started.node_handles(RUN_ID, "audit").exists()
+    assert started.node_handles(RUN_ID, "other").exists()
+
+
 def test_a_copied_node_output_holds_the_files_and_links_of_the_source(
     started: LocalRunStore, tmp_path: Path
 ) -> None:

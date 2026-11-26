@@ -56,6 +56,7 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
+from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
     AgentEngine,
@@ -70,6 +71,7 @@ from muninn.flow.transcript import Transcript
 
 MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
+SORT_TOOL = "sort_coverage_ledger"
 MAX_ERROR_CHARACTERS = 500
 MAX_CHECK_ROUNDS = 2
 MAX_SEND_BACKS = 2
@@ -122,6 +124,20 @@ runs `node {skill}/validate-findings.cjs /output/findings.json`; both return the
 output. coverage_id returns the coverage ID of a unit's canonical_refs by the skill's rule. \
 sort_coverage_ledger puts the units of /output/coverage-ledger.json in the order the validator \
 requires. No other code runs."""
+
+BOOKKEEPING_NOTICE = f"""
+
+In this audit muninn keeps {OUTPUT}/coverage-ledger.json and {OUTPUT}/findings.json. \
+write_file and edit_file refuse both. Read them with read_file or ledger_overview, and change \
+them only with these tools. Each of them saves a change only when the skill's validator accepts \
+it, and keeps the units and the records sorted. sort_coverage_ledger does not exist here.
+- ledger_overview lists each unit on one line, with a handle such as u1, and each record.
+- add_units adds units, or makes the ledger. You give canonical_refs, the human fields and \
+starting_paths. muninn makes the coverage_id and fills the evidence fields empty.
+- update_unit replaces fields of one unit. reassign_unit archives the evidence of a unit and \
+plans it again in the next wave.
+- put_record adds or replaces one record of findings.json. remove_record deletes one.
+A unit is named by its handle or its coverage_id."""
 
 STOP_NOTICE = f"""
 
@@ -177,6 +193,7 @@ class AuditTask:
     source: Path
     skill: Path
     output: Path
+    handles: Path | None = None
 
     @property
     def skill_root(self) -> str:
@@ -188,12 +205,14 @@ class AuditTask:
         return f"{self.node.task.rstrip()}\n\n{facts}"
 
     def folders(self, *, output_writable: bool) -> Folders:
+        kept = output_writable and self.node.bookkeeping == "muninn"
         return Folders(
             [
                 Root("/target", self.source, writable=False),
                 Root(self.skill_root, self.skill, writable=False),
                 Root(OUTPUT, self.output, writable=output_writable),
-            ]
+            ],
+            KEPT_FILES if kept else None,
         )
 
 
@@ -311,11 +330,13 @@ def run_audit(
     subagents = _Subagents(task, engine, meter, save_subagent)
     folders = task.folders(output_writable=True)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
+    ledger = _ledger_tools(task, folders, scripts)
+    if ledger is not None:
+        instructions += BOOKKEEPING_NOTICE
     watch = _ReportWatch(task.output) if task.node.critic_rounds > 0 else None
     if watch is not None:
         instructions += STOP_NOTICE
-    script_tools = AuditScriptTools(folders, task.output, scripts).tools()
-    tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
+    tools = main_tools(folders, task.output, scripts, subagents.tool(), ledger)
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
     check = _settled(conversation, task.output, scripts, subagents.agent_ids, watch)
@@ -338,6 +359,37 @@ def run_audit(
         open_work=open_work,
         model_retries=transcript.model_retries,
     )
+
+
+def main_tools(
+    folders: Folders,
+    output: Path,
+    scripts: SkillScripts,
+    spawn: BaseTool,
+    ledger: LedgerTools | None,
+) -> list[BaseTool]:
+    """The tools of the main agent. With `ledger`, muninn keeps the ledger and the records: the
+    agent has no sort_coverage_ledger, and gets the tools that change them."""
+    script_tools = AuditScriptTools(folders, output, scripts).tools()
+    if ledger is None:
+        return [*read_tools(folders), *write_tools(folders), *script_tools, spawn]
+    return [
+        *read_tools(folders),
+        *write_tools(folders),
+        *(tool for tool in script_tools if tool.name != SORT_TOOL),
+        *ledger.tools(),
+        spawn,
+    ]
+
+
+def _ledger_tools(task: AuditTask, folders: Folders, scripts: SkillScripts) -> LedgerTools | None:
+    if task.node.bookkeeping == "agent":
+        return None
+    if task.handles is None:
+        raise ValueError("an audit whose ledger muninn keeps needs a file for its handles")
+    tools = LedgerTools(folders, task.output, scripts, task.handles)
+    tools.start()
+    return tools
 
 
 def _settled(

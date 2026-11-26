@@ -2,7 +2,7 @@ import functools
 import json
 import os
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -65,11 +65,18 @@ class Folders:
     itself, never through `..`, and never to a place that resolves outside the root. The tool
     calls of one reply run at the same time, so writes and edits take turns. A file is replaced
     whole: a reader sees the old text or the new one, and a write that fails leaves the old one.
+
+    `refused_writes` maps a path to the reason `write_file` and `edit_file` give for refusing it.
+    The refusal holds for the same file under any spelling of its path. It does not bind
+    `rewrite_file`, which is how muninn's own tools change such a file.
     """
 
-    def __init__(self, roots: Sequence[Root]) -> None:
+    def __init__(
+        self, roots: Sequence[Root], refused_writes: Mapping[str, str] | None = None
+    ) -> None:
         self._roots = {root.prefix: (root, SourceSandbox(root.host, root.prefix)) for root in roots}
         self._writing = threading.Lock()
+        self._refused = dict(refused_writes or {})
 
     @property
     def prefixes(self) -> list[str]:
@@ -101,6 +108,7 @@ class Folders:
 
     def write_file(self, path: str, content: str) -> str:
         target = self._writable(path)
+        self._refuse_if_kept(target)
         with self._writing:
             target.parent.mkdir(parents=True, exist_ok=True)
             _write(target, content)
@@ -115,20 +123,28 @@ class Folders:
                 )
             return text.replace(old_string, new_string, 1)
 
+        self._refuse_if_kept(self._writable(path))
         self.rewrite_file(path, replace)
         return f"edited {path}"
 
-    def rewrite_file(self, path: str, transform: Callable[[str], str]) -> str:
+    def rewrite_file(
+        self, path: str, transform: Callable[[str], str], *, create: bool = False
+    ) -> str:
         """Replace an existing file's text with `transform` of it, and return the new text.
 
-        The file is read and written under the same lock as every other write, so no write lands
-        between the two. When `transform` raises, the file is unchanged.
+        With `create`, a file that is not there yet counts as empty text and is made. The file is
+        read and written under the same lock as every other write, so no write lands between the
+        two. When `transform` raises, the file is unchanged, or still not there.
         """
         target = self._writable(path)
         with self._writing:
-            if not target.is_file():
+            if target.is_file():
+                text = target.read_text(encoding="utf-8", newline="")
+            elif create and not target.exists():
+                text = ""
+            else:
                 raise SandboxError(f"{path!r} is not an existing file")
-            rewritten = transform(target.read_text(encoding="utf-8", newline=""))
+            rewritten = transform(text)
             _write(target, rewritten)
         return rewritten
 
@@ -137,6 +153,14 @@ class Folders:
             if path == prefix or path.startswith(prefix + "/"):
                 return root, sandbox, path[len(prefix) :].lstrip("/") or "."
         raise SandboxError(f"{path!r} is not under {_listed(self.prefixes)}")
+
+    def _refuse_if_kept(self, target: Path) -> None:
+        for kept, reason in self._refused.items():
+            root, _, inside = self._split(kept)
+            held = (root.host.resolve() / inside).resolve()
+            for path in (target, *target.parents):
+                if path.parent == held.parent and path.name.casefold() == held.name.casefold():
+                    raise SandboxError(reason)
 
     def _writable(self, path: str) -> Path:
         root, _, inside = self._split(path)

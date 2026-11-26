@@ -86,6 +86,15 @@ class RunStore(Protocol):
         """The node's output folder, emptied of anything an earlier start of the node left."""
         ...
 
+    def node_handles(self, run_id: str, node_id: str) -> Path:
+        """The file where muninn keeps the handles of the node's ledger units. It lies in the
+        node's folder, outside the output folder, and is not there until the first handle."""
+        ...
+
+    def copy_node_handles(self, source: Path, run_id: str, node_id: str) -> None:
+        """Copy the handle file `source` to the node's own."""
+        ...
+
     def node_output(self, run_id: str, node_id: str) -> Path | None:
         """The node's output folder, or None when the node has none."""
         ...

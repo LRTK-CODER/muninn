@@ -133,6 +133,9 @@ class AuditNode(BaseModel):
     `task` holds the text of the task file the flow file names, and `skill` the skill it names.
     `critic_rounds` is how many times muninn sends an audit back to the main agent after its own
     final coverage critic did not accept the coverage. With 0, muninn runs no critic.
+    `bookkeeping` says who keeps coverage-ledger.json and findings.json: the main agent, which
+    writes them as files, or muninn, whose tools make every change and save only what the skill's
+    validators accept.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -148,6 +151,9 @@ class AuditNode(BaseModel):
     )
     subagent_model: ModelSpecText | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    bookkeeping: Literal["agent", "muninn"] = Field(
+        default="agent", exclude_if=lambda value: value == "agent"
     )
 
     @property
