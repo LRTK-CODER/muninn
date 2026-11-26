@@ -129,7 +129,6 @@ def _line(outcome: Outcome) -> str:
 
 def candidate_targets(
     units: Sequence[Unit],
-    records: Sequence[Record],
     open_fingerprints: Sequence[str],
     wanted: Sequence[str],
     replies: Replies,
@@ -143,16 +142,19 @@ def candidate_targets(
         names = sorted(set(wanted))
         unknown = [name for name in names if _unlisted(name, units)]
         if unknown:
-            extra = len(unknown) - MAX_REFUSED_FINGERPRINTS
-            listed = ", ".join(
-                repr(shown(name, SHOWN_ID_CHARACTERS))
-                for name in unknown[:MAX_REFUSED_FINGERPRINTS]
-            ) + (f" and {extra} more" if extra > 0 else "")
             raise ValueError(
-                f"no unit of the coverage ledger lists {listed}, in its state now or in an "
-                "archived attempt, so no verifier started; give fingerprints that a unit lists"
+                f"no unit of the coverage ledger lists {_named(unknown)}, in its state now or in "
+                "an archived attempt, so no verifier started; give fingerprints that a unit lists"
             )
     return [Target(name, _candidate_material(name, units, replies)) for name in names]
+
+
+def _named(names: Sequence[str]) -> str:
+    extra = len(names) - MAX_REFUSED_FINGERPRINTS
+    listed = ", ".join(
+        repr(shown(name, SHOWN_ID_CHARACTERS)) for name in names[:MAX_REFUSED_FINGERPRINTS]
+    )
+    return listed + (f" and {extra} more" if extra > 0 else "")
 
 
 def _unlisted(fingerprint: str, units: Sequence[Unit]) -> bool:
@@ -178,13 +180,9 @@ def record_targets(records: Sequence[Record], wanted: Sequence[str]) -> list[Tar
         names = sorted(set(wanted))
         missing = [name for name in names if name not in by_fingerprint]
         if missing:
-            extra = len(missing) - MAX_REFUSED_FINGERPRINTS
-            listed = ", ".join(
-                repr(shown(name, SHOWN_ID_CHARACTERS))
-                for name in missing[:MAX_REFUSED_FINGERPRINTS]
-            ) + (f" and {extra} more" if extra > 0 else "")
             raise ValueError(
-                f"findings.json has no record with fingerprint {listed}, so no verifier started"
+                f"findings.json has no record with fingerprint {_named(missing)}, so no verifier "
+                "started"
             )
     return [Target(name, _record_material(by_fingerprint[name])) for name in names]
 
@@ -282,7 +280,7 @@ def _entry(reply: str | None, fingerprint: str) -> object | None:
         return None
     try:
         hunter = read_hunter(json.loads(reply))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return next(
         (
@@ -421,13 +419,11 @@ class Verifiers:
         attachments: list[Attachment] | None = None,
         fingerprints: list[str] | None = None,
     ) -> str:
-        units, records = read_units_and_records(self._output)
+        units, _ = read_units_and_records(self._output)
         open_fingerprints = [
             found.fingerprint for found in read_open_work(self._output).fingerprints
         ]
-        targets = candidate_targets(
-            units, records, open_fingerprints, fingerprints or [], self._replies
-        )
+        targets = candidate_targets(units, open_fingerprints, fingerprints or [], self._replies)
         return self._verify(_CANDIDATES, targets, prompt, attachments, self._candidate_outcome)
 
     def verify_records(
