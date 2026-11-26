@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import openai
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
@@ -3744,8 +3744,8 @@ def test_a_sub_agent_that_keeps_failing_is_a_failed_sub_agent_with_its_retries(e
     assert record.error == "the API returned status 503: overloaded"
 
 
-def failed_on_the_wire(transport_error: httpx.TransportError) -> ModelCallError:
-    sdk_error = openai.APIConnectionError(request=httpx.Request("POST", "http://api.test/v1"))
+def failed_on_the_wire(transport_error: httpx2.TransportError) -> ModelCallError:
+    sdk_error = openai.APIConnectionError(request=httpx2.Request("POST", "http://api.test/v1"))
     sdk_error.__cause__ = transport_error
     error = ModelCallError(f"API call failed: {sdk_error}")
     error.__cause__ = sdk_error
@@ -3765,14 +3765,14 @@ def failing_once_with(error: ModelCallError) -> Turn:
 
 
 MAY_HAVE_BEEN_BILLED = [
-    failed_on_the_wire(httpx.ReadTimeout("read timed out")),
-    failed_on_the_wire(httpx.ReadError("connection reset")),
-    failed_on_the_wire(httpx.RemoteProtocolError("server disconnected")),
+    failed_on_the_wire(httpx2.ReadTimeout("read timed out")),
+    failed_on_the_wire(httpx2.ReadError("connection reset")),
+    failed_on_the_wire(httpx2.RemoteProtocolError("server disconnected")),
 ]
 NEVER_SENT = [
-    failed_on_the_wire(httpx.ConnectError("connection refused")),
-    failed_on_the_wire(httpx.ConnectTimeout("connect timed out")),
-    failed_on_the_wire(httpx.PoolTimeout("no free connection")),
+    failed_on_the_wire(httpx2.ConnectError("connection refused")),
+    failed_on_the_wire(httpx2.ConnectTimeout("connect timed out")),
+    failed_on_the_wire(httpx2.PoolTimeout("no free connection")),
     overloaded(),
 ]
 
