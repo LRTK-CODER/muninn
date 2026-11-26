@@ -152,6 +152,15 @@ def test_the_wave_of_a_new_unit_is_the_largest_in_the_ledger_or_1() -> None:
     assert largest_wave([first, second]) == 3
 
 
+def test_an_integral_float_wave_counts_as_that_integer() -> None:
+    unit = {**ledger_unit(ROUTER_ID, ROUTER_REFS), "wave": 2.0}
+
+    wave = largest_wave([unit])
+
+    assert wave == 2
+    assert isinstance(wave, int)
+
+
 def test_added_units_are_sorted_by_coverage_id_with_the_old_ones() -> None:
     old = [ledger_unit("b", ROUTER_REFS)]
 

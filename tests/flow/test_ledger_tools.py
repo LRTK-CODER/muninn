@@ -319,14 +319,19 @@ def test_update_unit_refused_by_the_validator_leaves_the_ledger_as_it_was(setup:
 
 
 @needs_node
-def test_update_unit_cannot_change_the_identity_of_a_unit(setup: Setup) -> None:
+def test_update_unit_cannot_change_the_identity_of_a_covered_unit(setup: Setup) -> None:
     setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    setup.call("update_unit", unit="u1", fields=covered_fields())
     ledger = setup.raw(LEDGER)
 
-    reply = setup.call("update_unit", unit="u1", fields={"canonical_refs": ADMIN_REFS})
+    refs = setup.call("update_unit", unit="u1", fields={"canonical_refs": ADMIN_REFS})
+    identity = setup.call("update_unit", unit="u1", fields={"coverage_id": "x"})
 
-    assert reply.startswith("error:")
-    assert "canonical_refs" in reply
+    for reply in (refs, identity):
+        assert reply.startswith("error:")
+    assert "canonical_refs" in refs
+    assert "planned" in refs
+    assert "coverage_id" in identity
     assert setup.raw(LEDGER) == ledger
 
 
@@ -796,3 +801,132 @@ def test_an_unreadable_ledger_is_refused_not_overwritten(setup: Setup) -> None:
 
     assert reply.startswith("error:")
     assert setup.raw(LEDGER) == "not json"
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/output/coverage-ledger.json/x",
+        "/output/findings.json/a/b.json",
+        "/output/./coverage-ledger.json/x",
+        "/output/Coverage-Ledger.json/x",
+    ],
+)
+def test_a_path_beneath_a_kept_file_is_refused_and_the_tools_still_work(
+    setup: Setup, path: str
+) -> None:
+    written = setup.call("write_file", path=path, content="x")
+    edited = setup.call("edit_file", path=path, old_string="a", new_string="b")
+
+    for reply in (written, edited):
+        assert reply.startswith("error:")
+        assert "add_units" in reply
+    assert not (setup.output / LEDGER).exists()
+    assert not (setup.output / FINDINGS).exists()
+    assert not (setup.output / "Coverage-Ledger.json").exists()
+    added = setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    assert not added.startswith("error"), added
+
+
+@needs_node
+def test_update_unit_cannot_rewrite_the_archived_attempts(setup: Setup) -> None:
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    setup.call("update_unit", unit="u1", fields=covered_fields())
+    setup.call("reassign_unit", unit="u1", reason="The hunter stopped early.")
+    ledger = setup.raw(LEDGER)
+
+    for attempts in ([], [{"wave": 1}]):
+        reply = setup.call("update_unit", unit="u1", fields={"attempts": attempts})
+
+        assert reply.startswith("error:")
+        assert "attempts" in reply
+        assert "reassign_unit" in reply
+        assert setup.raw(LEDGER) == ledger
+
+
+@needs_node
+@pytest.mark.parametrize("status", ["planned", "deferred"])
+def test_update_unit_corrects_the_references_of_a_unit_with_no_evidence(
+    setup: Setup, status: str
+) -> None:
+    extra = {"status": "deferred", "unresolved": ["Later"]} if status == "deferred" else {}
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS, **extra)])
+    setup.call("add_units", units=[new_unit_arguments(UNUSUAL_REFS)])
+    surface = f"Surface of {ROUTER_REFS['surface']}"
+
+    reply = setup.call("update_unit", unit="u1", fields={"canonical_refs": ADMIN_REFS})
+
+    assert not reply.startswith("error"), reply
+    by_id = {unit["coverage_id"]: unit for unit in setup.ledger()}
+    assert sorted(by_id) == sorted([id_of(setup, ADMIN_REFS), id_of(setup, UNUSUAL_REFS)])
+    corrected = by_id[id_of(setup, ADMIN_REFS)]
+    assert corrected["canonical_refs"] == ADMIN_REFS
+    assert corrected["surface"] == surface
+    assert json.loads(setup.table() or "{}")["units"][0] == id_of(setup, ADMIN_REFS)
+    assert "u1" in setup.call("ledger_overview")
+    again = setup.call("update_unit", unit="u1", fields=covered_fields())
+    assert not again.startswith("error"), again
+    run = setup.scripts.validate_coverage_ledger(setup.output / LEDGER)
+    assert run.passed, run.output
+
+
+@needs_node
+def test_update_unit_refuses_to_change_the_references_of_a_unit_with_a_result(
+    setup: Setup,
+) -> None:
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    setup.call("update_unit", unit="u1", fields=covered_fields())
+    setup.call("reassign_unit", unit="u1", reason="The hunter stopped early.")
+    ledger = setup.raw(LEDGER)
+
+    reply = setup.call("update_unit", unit="u1", fields={"canonical_refs": ADMIN_REFS})
+
+    assert reply.startswith("error:")
+    assert "attempts" in reply
+    assert setup.raw(LEDGER) == ledger
+
+
+@needs_node
+def test_update_unit_refuses_references_that_name_another_unit(setup: Setup) -> None:
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS), new_unit_arguments(ADMIN_REFS)])
+    ledger, table = setup.raw(LEDGER), setup.table()
+
+    reply = setup.call("update_unit", unit="u1", fields={"canonical_refs": ADMIN_REFS})
+
+    assert reply.startswith("error:")
+    assert "already in the ledger" in reply
+    assert setup.raw(LEDGER) == ledger
+    assert setup.table() == table
+
+
+@needs_node
+def test_update_unit_refuses_references_that_are_not_four_strings(setup: Setup) -> None:
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    ledger = setup.raw(LEDGER)
+
+    reply = setup.call("update_unit", unit="u1", fields={"canonical_refs": {"surface": "x"}})
+
+    assert reply.startswith("error:")
+    assert setup.raw(LEDGER) == ledger
+
+
+@needs_node
+def test_a_wave_of_zero_is_given_to_the_validator_and_refused(setup: Setup) -> None:
+    reply = setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS, wave=0)])
+
+    assert reply.startswith("error:")
+    assert "wave" in reply
+    assert setup.raw(LEDGER) is None
+
+
+@needs_node
+def test_a_stored_wave_of_two_point_zero_counts_as_two(setup: Setup) -> None:
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    setup.call("update_unit", unit="u1", fields={"wave": 2.0})
+
+    reply = setup.call("add_units", units=[new_unit_arguments(ADMIN_REFS)])
+
+    assert not reply.startswith("error"), reply
+    waves = {unit["canonical_refs"]["surface"]: unit["wave"] for unit in setup.ledger()}
+    assert waves[ADMIN_REFS["surface"]] == 2

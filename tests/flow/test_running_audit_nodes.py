@@ -4357,3 +4357,79 @@ def test_a_second_start_of_the_node_forgets_the_handles(env: Env) -> None:
 
     assert before
     assert not handles.exists()
+
+
+def seed_units_with_tools(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(
+        ("add_units", {"units": [new_unit_arguments(refs) for refs in ALL_REFS]}),
+        spawn(HUNTER_PROMPT, agent_id=HUNTER),
+    )
+
+
+def hunt_without_candidates(messages: Sequence[BaseMessage]) -> AIMessage:
+    source = {
+        "agent_id": HUNTER,
+        "reviewed_paths": ["src/router.ts"],
+        "invariant": "The route checks object ownership.",
+        "method": "source",
+        "result": "The owner check applies before the update.",
+        "artifact": None,
+    }
+    return calls(
+        *[
+            (
+                "update_unit",
+                {
+                    "unit": f"u{number}",
+                    "fields": {
+                        "status": "covered",
+                        "agent_id": HUNTER,
+                        "reviewed_paths": ["src/router.ts"],
+                        "local_checks": [source],
+                    },
+                },
+            )
+            for number in range(1, len(ALL_REFS) + 1)
+        ],
+        (
+            "write_file",
+            {"path": "/output/run-metadata.json", "content": '{"run_status": "complete"}'},
+        ),
+    )
+
+
+def test_an_audit_with_no_candidate_ends_complete_with_muninn_bookkeeping(env: Env) -> None:
+    env.script.main = [seed_units_with_tools, hunt_without_candidates]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    result = AuditOutput.from_json(saved)
+    assert result.run_status == "complete"
+    assert result.records == {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+    assert result.findings is not None
+    assert result.findings.passed
+    assert result.files == ["coverage-ledger.json", "findings.json", "run-metadata.json"]
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert json.loads((output / "findings.json").read_text(encoding="utf-8")) == []
+
+
+def test_a_rerun_from_a_later_node_keeps_the_handles_of_the_audit_node(env: Env) -> None:
+    env.script.main = [seed_with_tools, hunt_with_tools, record_with_tools]
+    env.model.answer = lambda messages: {"findings": []}
+    flow = env.flow(4, None, REPORT_NODE, bookkeeping="muninn")
+    run = env.engine().start(env.project, flow)
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    main_calls = len(env.requests("main"))
+
+    again = env.engine().rerun(run.id, flow, "report")
+
+    assert again.status is RunStatus.SUCCEEDED, again.stop_reason
+    assert len(env.requests("main")) == main_calls
+    before = env.store.node_handles(run.id, "audit")
+    after = env.store.node_handles(again.id, "audit")
+    assert before.is_file()
+    assert after.read_text(encoding="utf-8") == before.read_text(encoding="utf-8")
