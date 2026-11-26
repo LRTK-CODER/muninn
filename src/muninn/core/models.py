@@ -157,6 +157,7 @@ class SubagentRun:
     cached_input_tokens: int = 0
     cost_usd: float | None = 0.0
     model_calls: int = 0
+    model_retries: int = 0
     tool_calls: int = 0
     error: str | None = None
     agent_id: str | None = None

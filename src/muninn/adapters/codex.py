@@ -20,6 +20,7 @@ from langchain_openai.chatgpt_oauth import (
 from openai.types.responses import ResponseFunctionCallArgumentsDeltaEvent
 from pydantic import model_validator
 
+from muninn.adapters.model_retry import ResponseFailedError
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
@@ -59,6 +60,8 @@ class CodexChatModel(_ChatOpenAICodex):
             yield from super()._stream(*args, **kwargs)
         except (openai.APIError, httpx.HTTPError, _ChatGPTOAuthRefreshError) as error:
             raise _translate(error) from error
+        except ResponseFailedError as error:
+            raise ModelCallError(f"Codex call failed: {error}") from error
 
     async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
         try:
@@ -90,6 +93,11 @@ class _WithArgumentDeltas:
     def __iter__(self) -> Iterator[Any]:
         with_deltas: set[str] = set()
         for event in self._stream:
+            if event.type == "response.failed" and event.response.error is not None:
+                error = event.response.error
+                raise ResponseFailedError(error.code, error.message)
+            if event.type == "error" and event.code is not None:
+                raise ResponseFailedError(event.code, event.message)
             if event.type == "response.function_call_arguments.delta":
                 with_deltas.add(event.item_id)
             elif (

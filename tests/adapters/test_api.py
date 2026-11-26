@@ -15,6 +15,7 @@ from fake_api import (
     anthropic_text_reply,
     failure_reply,
     fake_api,
+    openai_failed_reply,
     openai_reply,
 )
 from fake_codex import Reply
@@ -291,6 +292,18 @@ def test_a_server_error_is_a_model_call_error_and_is_not_retried(
     with pytest.raises(ModelCallError, match=r"500.*boom"):
         ask(name, server)
 
+    assert len(server.requests) == 1
+
+
+def test_a_failed_response_in_a_200_reply_is_a_model_call_error_with_the_providers_code(
+    server: FakeApi,
+) -> None:
+    server.replies.append(openai_failed_reply("server_error", "The server had an error"))
+
+    with pytest.raises(ModelCallError, match="The server had an error") as caught:
+        ask("openai", server)
+
+    assert getattr(caught.value.__cause__, "code", None) == "server_error"
     assert len(server.requests) == 1
 
 

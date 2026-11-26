@@ -1,12 +1,20 @@
 import contextvars
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from typing import Any, override
 from uuid import UUID, uuid4
 
 from langchain.agents import AgentState, create_agent
-from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware, ToolCallRequest
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelRequest,
+    ModelResponse,
+    SummarizationMiddleware,
+    ToolCallRequest,
+)
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import ContextOverflowError
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -16,11 +24,12 @@ from langchain_core.messages import (
 )
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import LLMResult
-from langchain_core.runnables import Runnable, RunnableConfig
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from muninn.adapters.model_retry import RETRY_WAITS, ModelRetry
 from muninn.core.errors import ModelCallError
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ModelCalls
 
@@ -42,20 +51,29 @@ class LangChainAgentEngine:
     next user message, with the next `send`. The summarizer shortens them once they pass
     `summary_trigger_tokens`, keeping the last `summary_kept_messages` messages. Only the latest
     messages are kept, so a `send` that raises leaves the conversation as it was before it.
+
+    A model call that fails in a way that may pass, the summarizer's included, is tried again after
+    each of `retry_waits` seconds: see `wait_at_least`. `sleep` does the waiting.
     """
 
     def __init__(
         self,
         summary_trigger_tokens: int = SUMMARY_TRIGGER_TOKENS,
         summary_kept_messages: int = SUMMARY_KEPT_MESSAGES,
+        retry_waits: Sequence[float] = RETRY_WAITS,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._trigger_tokens = summary_trigger_tokens
         self._kept_messages = summary_kept_messages
+        self._retry_waits = tuple(retry_waits)
+        self._sleep = sleep
 
     def open(self, spec: AgentSpec, calls: ModelCalls) -> AgentConversation:
         model = spec.model.model
+        retry = ModelRetry(calls, spec.name, self._retry_waits, self._sleep)
         summarizer = _KeepsHumanMessages(
             model,
+            retry,
             trigger=("tokens", self._trigger_tokens),
             keep=("messages", self._kept_messages),
             trim_tokens_to_summarize=None,
@@ -64,7 +82,7 @@ class LangChainAgentEngine:
             model,
             list(spec.tools),
             system_prompt=spec.instructions,
-            middleware=[summarizer, _ToolReplies(spec.name, calls)],
+            middleware=[summarizer, _RetriesModelCalls(retry), _ToolReplies(spec.name, calls)],
         )
         return _Conversation(graph, _ModelCallBridge(spec.name, calls))
 
@@ -95,7 +113,18 @@ class _KeepsHumanMessages(SummarizationMiddleware):
     shorter than the messages it replaces is not used. When the model refuses the summary prompt as
     too long, the messages it would have replaced are dropped and a line that says so stands where
     the summary would.
+
+    The summarizer's model call is tried again by `retry` and not by LangChain, whose own retries
+    send a call again whatever failed.
     """
+
+    def __init__(self, model: BaseChatModel, retry: ModelRetry, **options: Any) -> None:
+        super().__init__(model, **options)
+        self._summary_model = RunnableLambda(
+            lambda prompt, config: retry.run(
+                CallSource.SUMMARIZATION, lambda: self.model.invoke(prompt, config=config)
+            )
+        )
 
     @override
     def before_model(self, state: AgentState[Any], runtime: Runtime[Any]) -> dict[str, Any] | None:
@@ -136,6 +165,23 @@ class _KeepsHumanMessages(SummarizationMiddleware):
         before_summary = [first] if first.id not in kept_ids else []
         after_summary = [latest] if latest is not first and latest.id not in kept_ids else []
         return {"messages": [removal, *before_summary, summary, *after_summary, *kept]}
+
+
+class _RetriesModelCalls(AgentMiddleware):
+    """Tries the model call of the agent again when `retry` says so. Each try is a model call of
+    its own, so every one reaches `ModelCalls.starting`."""
+
+    def __init__(self, retry: ModelRetry) -> None:
+        super().__init__()
+        self._retry = retry
+
+    @override
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
+    ) -> ModelResponse[Any] | AIMessage:
+        return self._retry.run(CallSource.AGENT, lambda: handler(request))
 
 
 class _ToolReplies(AgentMiddleware):

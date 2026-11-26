@@ -22,6 +22,7 @@ from muninn.cli.audit_output import (
     export_output_folder,
     print_coverage_critics,
     print_incomplete,
+    print_model_retries,
     print_open_work,
     print_reports,
 )
@@ -331,6 +332,8 @@ def _show_subagent(store: LocalRunStore, run_id: str, node_id: str, number: int)
     )
     if record.agent_id is not None:
         typer.echo(visible(f"Agent ID: {record.agent_id}"))
+    if record.model_retries:
+        typer.echo(f"Model retries: {record.model_retries}")
     if record.error:
         typer.echo(visible(f"Error: {record.error}"))
     typer.echo("\nConversation:")
@@ -477,6 +480,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
         if node.kind == "audit":
             _print_subagents(store, run.id, node.node_id)
     print_open_work(store, run)
+    print_model_retries(store, run)
     print_coverage_critics(store, run)
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:

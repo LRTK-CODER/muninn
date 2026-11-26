@@ -55,6 +55,20 @@ class CallSource(StrEnum):
     SUMMARIZATION = "summarization"
 
 
+@dataclass(frozen=True, slots=True)
+class RetryNotice:
+    """A failed model call that is about to be tried again: why it failed, which retry this is out
+    of how many, and how many seconds the engine waits first. `cost_unknown` says the provider may
+    have processed the request, so what it cost is not known."""
+
+    source: CallSource
+    error: Exception
+    attempt: int
+    attempts: int
+    wait: float
+    cost_unknown: bool = False
+
+
 class ModelCalls(Protocol):
     """Hears about every model call an engine makes for a conversation, the summarizer's included.
 
@@ -64,7 +78,7 @@ class ModelCalls(Protocol):
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
         """Called before each call with the messages it sends. Raising stops the call and the run.
 
-        A refused summarizer call may be tried again, so this can be called again for it. The
+        A call that is tried again calls this again with the same messages: see `retrying`. The
         message that stands for the older messages a summarizer removed carries `lc_source:
         summarization` in its `additional_kwargs`.
         """
@@ -72,6 +86,16 @@ class ModelCalls(Protocol):
 
     def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
         """Called with the reply of each call that `starting` let through."""
+        ...
+
+    def retrying(self, conversation: str, notice: RetryNotice) -> None:
+        """Called when a call failed in a way that may pass, before the engine waits and sends the
+        call again. `starting` is called again for the new try."""
+        ...
+
+    def cost_unknown(self, conversation: str) -> None:
+        """Called when a call ended in an error, retries included, and the provider may have
+        processed its request, so what it cost is not known. It is not a retry."""
         ...
 
     def replied(self, conversation: str, reply: ToolMessage) -> None:

@@ -607,3 +607,25 @@ def test_reset_node_drops_the_sub_agent_records_of_an_audit_node(started: LocalR
     assert started.list_subagents(RUN_ID, "audit") == []
     assert started.read_subagent_messages(RUN_ID, "audit", 1) == []
     assert started.list_subagents(RUN_ID, "other") == [subagent(1)]
+
+
+def test_a_sub_agent_record_keeps_its_model_retries(started: LocalRunStore) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1, model_retries=3))
+
+    [record] = started.list_subagents(RUN_ID, "audit")
+
+    assert record.model_retries == 3
+
+
+def test_a_sub_agent_record_stored_without_model_retries_still_loads(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1))
+    [path] = muninn_home.rglob("agent.json")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored.pop("model_retries", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [record] = started.list_subagents(RUN_ID, "audit")
+
+    assert record.model_retries == 0

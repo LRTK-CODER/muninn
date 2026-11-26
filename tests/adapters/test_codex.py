@@ -7,7 +7,7 @@ import threading
 import urllib.parse
 import urllib.request
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import pytest
 from langchain_core.exceptions import ContextOverflowError
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import chatgpt_oauth
 from langchain_openai.chat_models import codex as codex_library
@@ -25,10 +25,13 @@ from pydantic import BaseModel
 from fake_codex import (
     REVOKED_PATH,
     FakeCodex,
+    Reply,
     batched_call_reply,
     call_reply,
     error_reply,
+    failed_response_reply,
     fake_codex,
+    flat_stream_error_reply,
     id_token,
     stream_error_reply,
     text_reply,
@@ -37,6 +40,7 @@ from fake_codex import (
     with_headers,
 )
 from folder_cases import list_files_tool, list_with_unencodable_name, strings_in
+from muninn.adapters.agent_engine import LangChainAgentEngine
 from muninn.adapters.codex import (
     CodexProvider,
     UsageRecorder,
@@ -49,6 +53,7 @@ from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.core.usage import UsageWindow
+from muninn.flow.ports import AgentSpec, CallSource, RetryNotice
 
 RESET_EPOCH = 1_900_000_000
 
@@ -552,3 +557,97 @@ def test_a_proxy_from_the_environment_still_builds_a_model(
     chat = CodexProvider(muninn_home).chat_model(ModelSpec.parse("codex:gpt-fake"))
 
     assert chat.usage() is None
+
+
+def test_a_response_failed_event_becomes_a_model_call_error_with_the_providers_code_as_cause(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies.append(failed_response_reply("server_error", "The server had an error"))
+
+    with pytest.raises(ModelCallError, match="The server had an error") as raised:
+        model_for(provider).invoke([HumanMessage("x")])
+
+    assert getattr(raised.value.__cause__, "code", None) == "server_error"
+    assert len(server.requests) == 1
+
+
+class NoCalls:
+    def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
+        pass
+
+    def finished(self, conversation: str, source: CallSource, received: AIMessage) -> None:
+        pass
+
+    def retrying(self, conversation: str, notice: RetryNotice) -> None:
+        pass
+
+    def cost_unknown(self, conversation: str) -> None:
+        pass
+
+    def replied(self, conversation: str, reply: ToolMessage) -> None:
+        pass
+
+
+def test_a_response_failed_event_with_a_server_error_is_tried_again_by_the_audit_engine(
+    provider: CodexProvider, server: FakeCodex
+) -> None:
+    server.replies += [failed_response_reply("server_error"), text_reply("done")]
+    sleeps: list[float] = []
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+    conversation = LangChainAgentEngine(sleep=sleeps.append).open(
+        AgentSpec("main", chat, "You are the agent.", []), NoCalls()
+    )
+
+    assert conversation.send("Start.") == "done"
+
+    assert sleeps == [5.0]
+    assert len(server.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        stream_error_reply({"code": "server_error", "message": "The server had an error"}),
+        flat_stream_error_reply("server_error", "The server had an error"),
+    ],
+    ids=["nested", "flat"],
+)
+def test_a_stream_error_event_with_a_server_error_is_tried_again_by_the_audit_engine(
+    provider: CodexProvider, server: FakeCodex, reply: Reply
+) -> None:
+    server.replies += [reply, text_reply("done")]
+    sleeps: list[float] = []
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+    conversation = LangChainAgentEngine(sleep=sleeps.append).open(
+        AgentSpec("main", chat, "You are the agent.", []), NoCalls()
+    )
+
+    assert conversation.send("Start.") == "done"
+
+    assert sleeps == [5.0]
+    assert len(server.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        stream_error_reply({"code": "invalid_prompt", "message": "refused"}),
+        flat_stream_error_reply("invalid_prompt", "refused"),
+    ],
+    ids=["nested", "flat"],
+)
+def test_a_stream_error_event_that_waiting_cannot_fix_ends_the_call_at_once(
+    provider: CodexProvider, server: FakeCodex, reply: Reply
+) -> None:
+    server.replies += [reply, text_reply("done")]
+    sleeps: list[float] = []
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+    conversation = LangChainAgentEngine(sleep=sleeps.append).open(
+        AgentSpec("main", chat, "You are the agent.", []), NoCalls()
+    )
+
+    with pytest.raises(ModelCallError, match="refused"):
+        conversation.send("Start.")
+
+    assert sleeps == []
+    assert len(server.requests) == 1

@@ -12,9 +12,11 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.outputs import ChatResult
 from langchain_openai import ChatOpenAI
+from openai.types.responses import ResponseError
 from pydantic import SecretStr
 
 from muninn.adapters.api_keys import find_api_key
+from muninn.adapters.model_retry import ResponseFailedError
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
@@ -55,6 +57,14 @@ def _retry_after(response: httpx.Response | None) -> datetime | None:
 _API_ERRORS = (anthropic.APIError, openai.APIError, httpx.HTTPError)
 
 
+def _failed_response(error: ValueError) -> ResponseFailedError | None:
+    """LangChain raises a response the API answered as failed as a bare `ValueError` that holds the
+    response's error."""
+    if not error.args or not isinstance(error.args[0], ResponseError):
+        return None
+    return ResponseFailedError(error.args[0].code, error.args[0].message)
+
+
 class ApiChatAnthropic(ChatAnthropic):
     """ChatAnthropic with provider errors mapped to core errors."""
 
@@ -83,6 +93,11 @@ class ApiChatOpenAI(ChatOpenAI):
             return super()._generate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
+        except ValueError as error:
+            failed = _failed_response(error)
+            if failed is None:
+                raise
+            raise ModelCallError(f"API call failed: {failed}") from failed
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
         try:

@@ -756,7 +756,10 @@ class OpenWorkRounds(BaseModel):
 
 
 class AuditOutput(NodeResult):
-    """A finished audit: how it ended, how many records it holds, and what the validators said."""
+    """A finished audit: how it ended, how many records it holds, and what the validators said.
+
+    `model_retries` counts the retries of the main conversation's model calls, and is left out of
+    the saved result when there were none. Each sub-agent's own count is in its record."""
 
     name: ClassVar[str] = "audit-output"
     version: ClassVar[int] = 1
@@ -772,6 +775,7 @@ class AuditOutput(NodeResult):
         default=None, exclude_if=lambda value: value is None
     )
     open_work: OpenWorkRounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    model_retries: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {

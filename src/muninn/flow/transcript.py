@@ -19,7 +19,8 @@ class Transcript:
     node's. `subagent` opens the transcript of a sub-agent's conversation: it keeps its own totals
     at its own price and adds each of them to the node's totals as well.
 
-    `cost_usd` is None once any model reply carried no usage data. `usage` returns the
+    `model_retries` counts the retries of this conversation's own model calls, not those of a
+    sub-agent. `cost_usd` is None once any model reply carried no usage data. `usage` returns the
     subscription usage the model reported most recently.
     """
 
@@ -46,6 +47,7 @@ class Transcript:
         self.cached_input_tokens = 0
         self.tool_calls = 0
         self.model_calls = 0
+        self.model_retries = 0
         self.cost_usd: float | None = 0.0
 
     def subagent(
@@ -107,6 +109,14 @@ class Transcript:
         }
         self._write(line)
 
+    def retried(self, note: str, *, cost_unknown: bool = False) -> None:
+        """Record that a failed model call is being tried again. When the provider may have billed
+        it, the cost is unknown, as for a reply with no usage data."""
+        self.model_retries += 1
+        if cost_unknown:
+            self.forget_cost()
+        self._write({"role": "retry", "content": note, "at": datetime.now(UTC).isoformat()})
+
     def count(self, message: AIMessage) -> JsonObject:
         """Add a reply's usage and cost to the totals and the allowance, and return them.
 
@@ -116,9 +126,7 @@ class Transcript:
             totals.model_calls += 1
         metadata = message.usage_metadata
         if metadata is None:
-            for totals in self._totals():
-                totals.cost_usd = None
-            self.allowance.add(None)
+            self.forget_cost()
             return {}
         usage = TokenUsage(
             input_tokens=metadata["input_tokens"],
@@ -141,6 +149,12 @@ class Transcript:
             recorded["cached_input_tokens"] = usage.cached_input_tokens
         recorded["cost_usd"] = cost
         return recorded
+
+    def forget_cost(self) -> None:
+        """Record that what a model call cost is not known, as for a reply with no usage data."""
+        for totals in self._totals():
+            totals.cost_usd = None
+        self.allowance.add(None)
 
     def _totals(self) -> tuple["Transcript", ...]:
         return (self,) if self._node is self else (self, self._node)

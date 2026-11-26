@@ -1,17 +1,40 @@
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 
+from fake_api import (
+    FakeApi,
+    anthropic_text_reply,
+    failure_reply,
+    fake_api,
+    openai_failed_reply,
+    openai_text_reply,
+)
 from fakes import ScriptedChatModel, text, tool_call
-from muninn.adapters.agent_engine import LangChainAgentEngine
-from muninn.core.errors import BudgetReachedError, ModelCallError
+from muninn.adapters.agent_engine import (
+    SUMMARY_KEPT_MESSAGES,
+    SUMMARY_TRIGGER_TOKENS,
+    LangChainAgentEngine,
+)
+from muninn.adapters.api import ApiProvider
+from muninn.adapters.model_retry import RETRY_WAITS, ResponseFailedError
+from muninn.core.errors import BudgetReachedError, ModelCallError, UsageLimitError
+from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
-from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel
+from muninn.core.pricing import Price, Rates
+from muninn.flow.audit import _Meter
+from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel, RetryNotice
+from muninn.flow.transcript import Transcript
 from traced_memory import kept_by
 
 INSTRUCTIONS = "You are the scripted agent."
@@ -27,11 +50,22 @@ class Heard:
 
 
 @dataclass
+class Retry:
+    conversation: str
+    source: CallSource
+    error: Exception
+    attempt: int
+    attempts: int
+    wait: float
+
+
+@dataclass
 class Recorder:
     """A ModelCalls that keeps what it heard and can refuse a call."""
 
     refuse: Callable[[str, CallSource], bool] = lambda conversation, source: False
     heard: list[Heard] = field(default_factory=list)
+    retries: list[Retry] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
@@ -47,6 +81,22 @@ class Recorder:
     def replied(self, conversation: str, reply: ToolMessage) -> None:
         with self.lock:
             self.heard.append(Heard(conversation, CallSource.AGENT, "replied", [reply]))
+
+    def retrying(self, conversation: str, notice: RetryNotice) -> None:
+        with self.lock:
+            self.retries.append(
+                Retry(
+                    conversation,
+                    notice.source,
+                    notice.error,
+                    notice.attempt,
+                    notice.attempts,
+                    notice.wait,
+                )
+            )
+
+    def cost_unknown(self, conversation: str) -> None:
+        pass
 
     def count(self, event: str, source: CallSource = CallSource.AGENT) -> int:
         return sum(1 for each in self.heard if each.event == event and each.source is source)
@@ -239,7 +289,7 @@ def test_summarizer_calls_are_reported_as_summarization_of_the_same_conversation
     assert any("SUMMARY of the echoes" in message.text for message in later)
 
 
-def test_a_refused_summarizer_call_is_retried_without_a_request_and_then_stops() -> None:
+def test_a_refused_summarizer_call_stops_the_conversation_without_a_second_try() -> None:
     model = summarizing_model()
     recorder = Recorder(refuse=lambda conversation, source: source is CallSource.SUMMARIZATION)
     engine = LangChainAgentEngine(summary_trigger_tokens=1, summary_kept_messages=2)
@@ -251,8 +301,9 @@ def test_a_refused_summarizer_call_is_retried_without_a_request_and_then_stops()
         conversation.send("Echo four words.")
 
     assert not any(is_summary_request(request.messages) for request in model.requests)
-    assert recorder.count("starting", CallSource.SUMMARIZATION) == 3
+    assert recorder.count("starting", CallSource.SUMMARIZATION) == 1
     assert recorder.count("finished", CallSource.SUMMARIZATION) == 0
+    assert recorder.retries == []
 
 
 def test_a_second_send_after_summarizing_sends_the_summary_and_the_kept_messages() -> None:
@@ -584,3 +635,723 @@ def test_a_summary_longer_than_what_it_replaces_is_not_used() -> None:
         AIMessage,
         ToolMessage,
     ]
+
+
+class ProviderError(Exception):
+    """What an SDK error looks like to muninn: a status, a provider code, a message."""
+
+    def __init__(
+        self, status_code: int, code: str | None = None, headers: dict[str, str] | None = None
+    ) -> None:
+        super().__init__(f"provider status {status_code}")
+        self.status_code = status_code
+        self.code = code
+        self.response = httpx.Response(status_code, headers=headers)
+
+
+def api_error(
+    status: int, code: str | None = None, headers: dict[str, str] | None = None
+) -> ModelCallError:
+    error = ModelCallError(f"the API returned status {status}: provider text")
+    error.__cause__ = ProviderError(status, code, headers)
+    return error
+
+
+def caused_by(cause: Exception) -> ModelCallError:
+    error = ModelCallError(f"API call failed: {cause}")
+    error.__cause__ = cause
+    return error
+
+
+def resets_in(seconds: float, cause: Exception | None = None) -> UsageLimitError:
+    error = UsageLimitError("usage limit reached", datetime.now(UTC) + timedelta(seconds=seconds))
+    error.__cause__ = cause
+    return error
+
+
+def failing_then_answering(*errors: Exception) -> ScriptedChatModel:
+    pending = list(errors)
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if pending:
+            raise pending.pop(0)
+        return text("done")
+
+    return ScriptedChatModel(respond=respond, answer=unused)
+
+
+def retrying_engine(
+    sleeps: list[float],
+    summary_trigger_tokens: int = SUMMARY_TRIGGER_TOKENS,
+    summary_kept_messages: int = SUMMARY_KEPT_MESSAGES,
+) -> LangChainAgentEngine:
+    return LangChainAgentEngine(summary_trigger_tokens, summary_kept_messages, sleep=sleeps.append)
+
+
+def open_main(
+    model: ScriptedChatModel, recorder: Recorder, sleeps: list[float]
+) -> AgentConversation:
+    return retrying_engine(sleeps).open(AgentSpec("main", chat(model), INSTRUCTIONS, []), recorder)
+
+
+def test_a_call_that_fails_once_with_a_503_is_tried_again_and_the_conversation_goes_on() -> None:
+    model = failing_then_answering(api_error(503))
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    reply = open_main(model, recorder, sleeps).send("Start.")
+
+    [retry] = recorder.retries
+    assert reply == "done"
+    assert sleeps == [5.0]
+    assert (retry.conversation, retry.source, retry.attempt, retry.attempts, retry.wait) == (
+        "main",
+        CallSource.AGENT,
+        1,
+        5,
+        5.0,
+    )
+    assert "503" in str(retry.error)
+    assert recorder.count("starting") == 2
+    assert recorder.count("finished") == 1
+    assert len(model.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        api_error(408),
+        api_error(409),
+        api_error(429, "rate_limit_exceeded"),
+        api_error(500),
+        api_error(503),
+        api_error(529),
+        caused_by(httpx.ConnectError("connection refused")),
+        caused_by(httpx.ReadTimeout("timed out")),
+    ],
+    ids=lambda failure: str(failure.__cause__),
+)
+def test_a_failure_that_looks_transient_is_tried_again(failure: ModelCallError) -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    reply = open_main(failing_then_answering(failure), recorder, sleeps).send("Start.")
+
+    assert reply == "done"
+    assert sleeps == [5.0]
+    assert len(recorder.retries) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        api_error(400),
+        api_error(401),
+        api_error(404),
+        api_error(422),
+        api_error(429, "insufficient_quota"),
+        caused_by(ContextOverflowError("long")),
+        caused_by(RuntimeError("a bug")),
+        ModelCallError("API call failed: no provider error behind it"),
+        RuntimeError("a bug of muninn"),
+        UsageLimitError("usage limit reached with no reset time"),
+        resets_in(2 * 3600),
+    ],
+    ids=lambda failure: f"{type(failure).__name__}-{failure.__cause__}-{failure}",
+)
+def test_a_failure_that_cannot_pass_by_waiting_ends_the_call_at_once(failure: Exception) -> None:
+    model = failing_then_answering(failure, failure)
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(type(failure)):
+        open_main(model, recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_usage_limit_of_the_provider_that_resets_soon_is_waited_out_until_the_reset() -> None:
+    model = failing_then_answering(resets_in(30, ProviderError(429)))
+    sleeps: list[float] = []
+
+    reply = open_main(model, Recorder(), sleeps).send("Start.")
+
+    assert reply == "done"
+    assert sleeps == [pytest.approx(30, abs=3)]
+
+
+def test_the_error_still_ends_the_call_after_the_last_try() -> None:
+    model = failing_then_answering(*[api_error(503) for _ in range(6)])
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(ModelCallError, match="status 503"):
+        open_main(model, recorder, sleeps).send("Start.")
+
+    assert sleeps == [5.0, 10.0, 20.0, 40.0, 60.0]
+    assert tuple(sleeps) == RETRY_WAITS
+    assert [(retry.attempt, retry.attempts) for retry in recorder.retries] == [
+        (n, 5) for n in range(1, 6)
+    ]
+    assert recorder.count("starting") == 6
+    assert recorder.count("finished") == 0
+
+
+def test_a_call_that_fails_five_times_and_then_answers_succeeds() -> None:
+    model = failing_then_answering(*[api_error(500) for _ in range(5)])
+    sleeps: list[float] = []
+
+    assert open_main(model, Recorder(), sleeps).send("Start.") == "done"
+    assert len(sleeps) == 5
+
+
+def test_the_budget_is_checked_before_each_try() -> None:
+    model = failing_then_answering(api_error(503), api_error(503))
+    starts: list[int] = []
+
+    def refuse_the_second(conversation: str, source: CallSource) -> bool:
+        starts.append(1)
+        return len(starts) == 2
+
+    recorder = Recorder(refuse=refuse_the_second)
+    sleeps: list[float] = []
+
+    with pytest.raises(BudgetReachedError):
+        open_main(model, recorder, sleeps).send("Start.")
+
+    assert recorder.count("starting") == 2
+    assert sleeps == [5.0]
+    assert len(recorder.retries) == 1
+    assert model.requests == []
+
+
+def test_a_summarizer_call_that_fails_once_with_a_503_is_tried_again() -> None:
+    summaries = []
+
+    def summarize() -> AIMessage:
+        summaries.append(1)
+        if len(summaries) == 1:
+            raise api_error(503)
+        return text(SUMMARY)
+
+    model = reading_model([LARGE] * 8, summarize=summarize)
+    recorder = Recorder()
+    sleeps: list[float] = []
+    engine = retrying_engine(sleeps, summary_trigger_tokens=20_000, summary_kept_messages=4)
+
+    reply = engine.open(AgentSpec("main", chat(model), INSTRUCTIONS, [reader()]), recorder).send(
+        TASK
+    )
+
+    answered = [each for each in model.requests if is_summary_request(each.messages)]
+    [retry] = recorder.retries
+    assert reply == "done"
+    assert answered
+    assert (retry.conversation, retry.source, retry.attempt) == (
+        "main",
+        CallSource.SUMMARIZATION,
+        1,
+    )
+    assert sleeps == [5.0]
+    assert recorder.count("starting", CallSource.SUMMARIZATION) == len(answered) + 1
+    assert any(holding(request, SUMMARY) for request in agent_requests(model))
+
+
+def test_a_summarizer_call_that_fails_with_a_400_is_not_tried_again() -> None:
+    def refuse() -> AIMessage:
+        raise api_error(400)
+
+    model = reading_model([LARGE] * 8, summarize=refuse)
+    recorder = Recorder()
+    sleeps: list[float] = []
+    engine = retrying_engine(sleeps, summary_trigger_tokens=20_000, summary_kept_messages=4)
+    conversation = engine.open(AgentSpec("main", chat(model), INSTRUCTIONS, [reader()]), recorder)
+
+    with pytest.raises(ModelCallError, match="status 400"):
+        conversation.send(TASK)
+
+    assert recorder.count("starting", CallSource.SUMMARIZATION) == 1
+    assert sleeps == []
+
+
+def anthropic_model(server: FakeApi, model: str = "claude-fake") -> ChatModel:
+    provider = ApiProvider(
+        "anthropic",
+        home=Path("unused-home"),
+        environ={"ANTHROPIC_API_KEY": "k"},
+        base_url=server.url,
+    )
+    return provider.chat_model(ModelSpec.parse(f"anthropic:{model}"))
+
+
+def test_a_503_of_the_real_api_adapter_is_tried_again() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [failure_reply(503, "overloaded"), anthropic_text_reply("done")]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        reply = conversation.send("Start.")
+
+        assert len(server.requests) == 2
+    assert reply == "done"
+    assert sleeps == [5.0]
+    assert len(recorder.retries) == 1
+
+
+def test_a_429_that_says_the_quota_is_used_up_is_not_tried_again_through_the_real_adapter() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        provider_model = ApiProvider(
+            "openai",
+            home=Path("unused-home"),
+            environ={"OPENAI_API_KEY": "k"},
+            base_url=f"{server.url}/v1",
+        ).chat_model(ModelSpec.parse("openai:gpt-fake"))
+        server.replies += [
+            failure_reply(429, "You exceeded your current quota", code="insufficient_quota")
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", provider_model, INSTRUCTIONS, []), recorder
+        )
+
+        with pytest.raises(ModelCallError, match="429"):
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert sleeps == []
+    assert recorder.retries == []
+
+
+def test_a_429_with_a_short_retry_after_is_waited_out_through_the_real_adapter() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(429, "slow down", {"retry-after": "8"}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+    assert sleeps == [pytest.approx(8, abs=2)]
+
+
+def test_a_429_with_a_long_retry_after_ends_the_call_through_the_real_adapter() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [failure_reply(429, "slow down", {"retry-after": "3600"})]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        with pytest.raises(UsageLimitError):
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert sleeps == []
+
+
+def http_date_in(seconds: float) -> str:
+    return format_datetime(datetime.now(UTC) + timedelta(seconds=seconds), usegmt=True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "waited"),
+    [
+        (api_error(503, headers={"retry-after": "56"}), 56.0),
+        (api_error(503, headers={"retry-after-ms": "30000"}), 30.0),
+        (api_error(503, headers={"retry-after": "2"}), 5.0),
+        (api_error(429, headers={"retry-after-ms": "20000", "retry-after": "50"}), 20.0),
+        (api_error(429, headers={"retry-after": http_date_in(30)}), pytest.approx(30, abs=3)),
+    ],
+    ids=["seconds", "milliseconds", "shorter-than-the-backoff", "ms-first", "http-date"],
+)
+def test_the_wait_before_a_retry_is_at_least_the_delay_the_provider_asked_for(
+    failure: ModelCallError, waited: object
+) -> None:
+    sleeps: list[float] = []
+
+    reply = open_main(failing_then_answering(failure), Recorder(), sleeps).send("Start.")
+
+    assert reply == "done"
+    assert sleeps == [waited]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        api_error(503, headers={"retry-after": "3600"}),
+        api_error(503, headers={"retry-after": "61"}),
+        api_error(503, headers={"retry-after-ms": "61000"}),
+        api_error(429, headers={"retry-after": http_date_in(3600)}),
+    ],
+    ids=["an-hour", "just-over-the-longest-wait", "milliseconds", "http-date"],
+)
+def test_a_provider_delay_longer_than_the_longest_wait_ends_the_call_at_once(
+    failure: ModelCallError,
+) -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(ModelCallError):
+        open_main(failing_then_answering(failure, failure), recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_503_with_a_retry_after_of_the_real_adapter_is_waited_out() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(503, "overloaded", {"retry-after": "56"}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+    assert sleeps == [56.0]
+
+
+def test_a_429_with_an_http_date_of_the_real_adapter_is_waited_out() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(429, "slow down", {"retry-after": http_date_in(30)}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+    assert sleeps == [pytest.approx(30, abs=3)]
+
+
+def test_a_usage_limit_that_muninn_raised_itself_is_not_tried_again() -> None:
+    model = failing_then_answering(resets_in(30), resets_in(30))
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(UsageLimitError):
+        open_main(model, recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_429_that_says_the_quota_is_used_up_is_not_waited_out_for_its_short_retry_after() -> None:
+    quota = resets_in(8, ProviderError(429, "insufficient_quota"))
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(UsageLimitError):
+        open_main(failing_then_answering(quota, quota), recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_quota_used_up_with_a_short_retry_after_is_not_tried_again_through_the_real_adapter() -> (
+    None
+):
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        model = ApiProvider(
+            "openai",
+            home=Path("unused-home"),
+            environ={"OPENAI_API_KEY": "k"},
+            base_url=f"{server.url}/v1",
+        ).chat_model(ModelSpec.parse("openai:gpt-fake"))
+        server.replies += [
+            failure_reply(
+                429, "You exceeded your current quota", {"retry-after": "8"}, "insufficient_quota"
+            ),
+            openai_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", model, INSTRUCTIONS, []), recorder
+        )
+
+        with pytest.raises(UsageLimitError):
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert sleeps == []
+
+
+def openai_chat(server: FakeApi) -> ChatModel:
+    return ApiProvider(
+        "openai",
+        home=Path("unused-home"),
+        environ={"OPENAI_API_KEY": "k"},
+        base_url=f"{server.url}/v1",
+    ).chat_model(ModelSpec.parse("openai:gpt-fake"))
+
+
+def test_a_failed_response_with_a_server_error_in_a_200_reply_is_tried_again() -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [openai_failed_reply("server_error"), openai_text_reply("done")]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", openai_chat(server), INSTRUCTIONS, []), recorder
+        )
+
+        assert conversation.send("Start.") == "done"
+
+        assert len(server.requests) == 2
+    assert sleeps == [5.0]
+    assert len(recorder.retries) == 1
+
+
+@pytest.mark.parametrize("code", ["invalid_prompt", "bio_policy", "invalid_image"])
+def test_a_failed_response_that_waiting_cannot_fix_ends_the_call_at_once(code: str) -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [openai_failed_reply(code), openai_text_reply("done")]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", openai_chat(server), INSTRUCTIONS, []), recorder
+        )
+
+        with pytest.raises(ModelCallError) as raised:
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert getattr(raised.value.__cause__, "code", None) == code
+    assert sleeps == []
+
+
+def budgeted(model: ScriptedChatModel, sleeps: list[float]) -> tuple[Transcript, AgentConversation]:
+    transcript = Transcript(
+        SimpleNamespace(append_message=lambda *args: None),
+        "run",
+        "node",
+        Price(Rates(1.0, 1.0, 1.0)),
+    )
+    transcript.allowance.limit = 5.0
+    conversation = retrying_engine(sleeps).open(
+        AgentSpec("main", chat(model), INSTRUCTIONS, []), _Meter(transcript)
+    )
+    return transcript, conversation
+
+
+def test_a_failure_of_the_last_try_that_may_have_been_billed_makes_the_cost_unknown() -> None:
+    model = failing_then_answering(
+        *[api_error(503) for _ in range(5)], caused_by(httpx.ReadTimeout("timed out"))
+    )
+    sleeps: list[float] = []
+    transcript, conversation = budgeted(model, sleeps)
+
+    with pytest.raises(ModelCallError, match="timed out"):
+        conversation.send("Start.")
+
+    assert len(sleeps) == 5
+    assert transcript.model_retries == 5
+    assert not transcript.allowance.cost_known
+
+
+def test_a_failure_that_ends_the_call_at_once_and_may_have_been_billed_makes_the_cost_unknown() -> (
+    None
+):
+    failure = caused_by(httpx.DecodingError("garbled reply"))
+    transcript, conversation = budgeted(failing_then_answering(failure), [])
+
+    with pytest.raises(ModelCallError, match="garbled reply"):
+        conversation.send("Start.")
+
+    assert transcript.model_retries == 0
+    assert not transcript.allowance.cost_known
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        api_error(400),
+        api_error(503),
+        caused_by(httpx.ConnectError("connection refused")),
+        caused_by(ContextOverflowError("long")),
+        resets_in(2 * 3600, ProviderError(429)),
+    ],
+    ids=lambda failure: f"{type(failure).__name__}-{failure.__cause__}",
+)
+def test_a_failure_that_did_not_cost_anything_keeps_the_cost_known(
+    failure: Exception,
+) -> None:
+    transcript, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
+
+    with pytest.raises(type(failure)):
+        conversation.send("Start.")
+
+    assert transcript.allowance.cost_known
+
+
+def test_a_504_may_have_been_billed_so_the_budget_stops_the_next_try() -> None:
+    transcript, conversation = budgeted(failing_then_answering(api_error(504)), [])
+
+    with pytest.raises(BudgetReachedError, match="unknown"):
+        conversation.send("Start.")
+
+    assert transcript.model_retries == 1
+    assert not transcript.allowance.cost_known
+
+
+def test_a_429_whose_two_delays_disagree_waits_for_the_longer_one() -> None:
+    headers = {"retry-after": "8", "retry-after-ms": "120000"}
+    quota = resets_in(8, ProviderError(429, headers=headers))
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(UsageLimitError):
+        open_main(failing_then_answering(quota, quota), recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_429_whose_longer_delay_is_in_milliseconds_waits_that_long_if_it_can() -> None:
+    headers = {"retry-after": "8", "retry-after-ms": "20000"}
+    sleeps: list[float] = []
+
+    reply = open_main(
+        failing_then_answering(resets_in(8, ProviderError(429, headers=headers))),
+        Recorder(),
+        sleeps,
+    ).send("Start.")
+
+    assert reply == "done"
+    assert sleeps == [pytest.approx(20.0)]
+
+
+def test_a_429_with_two_disagreeing_delays_ends_the_call_through_the_real_adapter() -> None:
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(429, "slow down", {"retry-after": "8", "retry-after-ms": "120000"}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), Recorder()
+        )
+
+        with pytest.raises(UsageLimitError):
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        api_error(503, headers={"x-should-retry": "false"}),
+        api_error(500, headers={"X-Should-Retry": "False"}),
+        api_error(408, headers={"x-should-retry": "false"}),
+        resets_in(8, ProviderError(429, headers={"x-should-retry": "false"})),
+    ],
+    ids=["503", "mixed-case", "408", "usage-limit"],
+)
+def test_a_response_that_says_not_to_retry_ends_the_call_at_once(failure: Exception) -> None:
+    recorder = Recorder()
+    sleeps: list[float] = []
+
+    with pytest.raises(type(failure)):
+        open_main(failing_then_answering(failure, failure), recorder, sleeps).send("Start.")
+
+    assert sleeps == []
+    assert recorder.retries == []
+    assert recorder.count("starting") == 1
+
+
+def test_a_response_that_says_to_retry_is_tried_again() -> None:
+    failure = api_error(503, headers={"x-should-retry": "true"})
+    sleeps: list[float] = []
+
+    assert open_main(failing_then_answering(failure), Recorder(), sleeps).send("Start.") == "done"
+    assert sleeps == [5.0]
+
+
+def test_a_503_that_says_not_to_retry_ends_the_call_through_the_real_adapter() -> None:
+    sleeps: list[float] = []
+    with fake_api() as server:
+        server.replies += [
+            failure_reply(503, "overloaded", {"x-should-retry": "false"}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = retrying_engine(sleeps).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, []), Recorder()
+        )
+
+        with pytest.raises(ModelCallError, match="503"):
+            conversation.send("Start.")
+
+        assert len(server.requests) == 1
+    assert sleeps == []
+
+
+class CodedError(Exception):
+    """An error of a provider SDK that has a provider code and no HTTP status."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"coded {code}")
+        self.code = code
+
+
+@pytest.mark.parametrize("code", ["server_error", "rate_limit_exceeded"])
+def test_an_error_with_a_transient_provider_code_and_no_status_is_tried_again(code: str) -> None:
+    sleeps: list[float] = []
+
+    reply = open_main(failing_then_answering(caused_by(CodedError(code))), Recorder(), sleeps).send(
+        "Start."
+    )
+
+    assert reply == "done"
+    assert sleeps == [5.0]
+
+
+def test_an_error_with_another_provider_code_and_no_status_ends_the_call_at_once() -> None:
+    sleeps: list[float] = []
+
+    with pytest.raises(ModelCallError):
+        open_main(
+            failing_then_answering(caused_by(CodedError("invalid_prompt"))), Recorder(), sleeps
+        ).send("Start.")
+
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        ResponseFailedError("server_error", "failed"),
+        ResponseFailedError("invalid_prompt", "refused"),
+        CodedError("server_error"),
+    ],
+    ids=lambda cause: f"{type(cause).__name__}-{cause.code}",
+)
+def test_a_failure_the_provider_reported_itself_keeps_the_cost_known(cause: Exception) -> None:
+    failure = caused_by(cause)
+    transcript, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
+
+    with pytest.raises(ModelCallError):
+        conversation.send("Start.")
+
+    assert transcript.allowance.cost_known
