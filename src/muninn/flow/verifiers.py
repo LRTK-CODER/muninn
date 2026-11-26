@@ -396,7 +396,8 @@ class Verifiers:
 
     Each verifier goes down the same path as a sub-agent that spawn_subagent starts, so its
     conversation, its cost and its kept reply are as for any other. muninn decides no verdict: it
-    applies what `apply_reply` applies, and reports the rest.
+    applies what `apply_reply` applies, and reports the rest. Like the tools of the ledger, each
+    call first defers the planned units when the hunting time of the audit is over.
     """
 
     def __init__(
@@ -419,6 +420,7 @@ class Verifiers:
         attachments: list[Attachment] | None = None,
         fingerprints: list[str] | None = None,
     ) -> str:
+        self._ledger.defer_after_limit()
         units, _ = read_units_and_records(self._output)
         open_fingerprints = [
             found.fingerprint for found in read_open_work(self._output).fingerprints
@@ -432,6 +434,7 @@ class Verifiers:
         attachments: list[Attachment] | None = None,
         fingerprints: list[str] | None = None,
     ) -> str:
+        self._ledger.defer_after_limit()
         _, records = read_units_and_records(self._output)
         targets = record_targets(records, fingerprints or [])
         return self._verify(_RECORDS, targets, prompt, attachments, self._record_outcome)
