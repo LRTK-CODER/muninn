@@ -199,6 +199,7 @@ class Env:
     source: Path
     script: Script
     model: ScriptedChatModel
+    sleeps: list[float] = field(default_factory=list)
 
     def engine(
         self,
@@ -209,9 +210,11 @@ class Env:
         scripts: Callable[[Path], SkillScripts] = NodeSkillScripts,
     ) -> Engine:
         agent_engine = (
-            LangChainAgentEngine()
+            LangChainAgentEngine(sleep=self.sleeps.append)
             if summary_trigger_tokens is None
-            else LangChainAgentEngine(summary_trigger_tokens, summary_kept_messages=KEPT)
+            else LangChainAgentEngine(
+                summary_trigger_tokens, summary_kept_messages=KEPT, sleep=self.sleeps.append
+            )
         )
         return Engine(
             self.store,
@@ -3617,3 +3620,119 @@ def test_a_ledger_seeded_after_the_work_message_needs_one_more_round_for_the_rep
     assert "holds no coverage unit" not in second
     assert len(critic_requests(env)) == 1
     assert open_work_of(env, run)["rounds"] == 2
+
+
+class ProviderError(Exception):
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"provider status {status_code}")
+        self.status_code = status_code
+
+
+def overloaded() -> ModelCallError:
+    error = ModelCallError("the API returned status 503: overloaded")
+    error.__cause__ = ProviderError(503)
+    return error
+
+
+def failing_first(failures: int, then: Turn) -> Turn:
+    left = [failures]
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if left[0] > 0:
+            left[0] -= 1
+            raise overloaded()
+        return then(messages)
+
+    return answer
+
+
+def retry_lines(lines: Sequence[dict[str, Any]]) -> list[str]:
+    return [line["content"] for line in lines if line["role"] == "retry"]
+
+
+def test_a_503_in_the_main_conversation_is_tried_again_and_recorded_once(env: Env) -> None:
+    env.script.main = [failing_first(1, lambda messages: valid_output_writes())]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    lines = env.store.read_messages(run.id, "audit")
+    [retry] = retry_lines(lines)
+    assert "503" in retry
+    assert "retry 1 of 5" in retry
+    assert "5 s" in retry
+    assert [line["role"] for line in lines[:4]] == ["system", "muninn", "retry", "assistant"]
+    assert [line["role"] for line in lines].count("system") == 1
+    assert muninn_messages(env, run) == [first_message(run)]
+    assert env.sleeps == [5.0]
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert AuditOutput.from_json(saved).model_retries == 1
+
+
+def test_a_run_with_no_retry_has_no_retry_line_and_saves_no_retry_count(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    run = env.start()
+
+    assert retry_lines(env.store.read_messages(run.id, "audit")) == []
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert "model_retries" not in saved
+    assert env.sleeps == []
+
+
+def test_a_main_conversation_that_keeps_failing_fails_the_node_with_the_last_error(
+    env: Env,
+) -> None:
+    env.script.main = [failing_first(6, lambda messages: valid_output_writes())]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).error == "the API returned status 503: overloaded"
+    assert env.sleeps == [5.0, 10.0, 20.0, 40.0, 60.0]
+    lines = env.store.read_messages(run.id, "audit")
+    assert len(retry_lines(lines)) == 5
+    assert [line["role"] for line in lines].count("assistant") == 0
+
+
+def test_a_503_in_a_sub_agent_is_tried_again_and_counted_for_that_sub_agent_only(env: Env) -> None:
+    once = failing_first(1, sub_answer)
+    env.script.sub = lambda messages: (
+        once(messages) if messages[1].text.startswith("UNIT-2") else sub_answer(messages)
+    )
+    env.script.main = [three_spawns, lambda messages: valid_output_writes(hunter=False)]
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    talks = conversations(env, run)
+    retried = {
+        talks[record.number][1]["content"]: (record.model_retries, record.status)
+        for record in env.store.list_subagents(run.id, "audit")
+    }
+    assert retried == {
+        "UNIT-1 check the router": (0, SubagentStatus.DONE),
+        "UNIT-2 check the store": (1, SubagentStatus.DONE),
+        "UNIT-3 check the parser": (0, SubagentStatus.DONE),
+    }
+    [second] = [r for r in env.store.list_subagents(run.id, "audit") if r.model_retries]
+    assert len(retry_lines(talks[second.number])) == 1
+    assert second.model_calls == 1
+    assert env.sleeps == [5.0]
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert "model_retries" not in saved
+
+
+def test_a_sub_agent_that_keeps_failing_is_a_failed_sub_agent_with_its_retries(env: Env) -> None:
+    env.script.sub = failing_first(6, sub_answer)
+    env.script.main = [lambda messages: calls(spawn("UNIT-1 check")), stop]
+
+    run = env.start(max_subagents=1)
+
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.status is SubagentStatus.FAILED
+    assert record.model_retries == 5
+    assert record.error == "the API returned status 503: overloaded"

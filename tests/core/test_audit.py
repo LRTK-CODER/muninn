@@ -404,3 +404,13 @@ def test_a_unit_with_very_many_distinct_attempt_agents_is_checked_quickly() -> N
 
     assert time.perf_counter() - started < 5
     assert "and 99995 more" in problem
+
+
+def test_audit_output_saves_its_model_retries_only_when_there_were_some() -> None:
+    plain = audit_output()
+    retried = plain.model_copy(update={"model_retries": 2})
+
+    assert "model_retries" not in plain.to_json()
+    assert retried.to_json()["model_retries"] == 2
+    assert AuditOutput.from_json(retried.to_json()) == retried
+    assert AuditOutput.from_json(plain.to_json()).model_retries == 0

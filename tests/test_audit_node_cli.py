@@ -841,3 +841,50 @@ def test_run_show_of_an_old_stored_result_without_the_open_work_field_prints_as_
     assert "Open work" not in shown.output
     assert "Coverage critic of audit node audit" in shown.output
     assert "Traceback" not in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_prints_the_model_retries_of_the_main_conversation(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True))
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    saved = store.read_node_result(run.id, "audit")
+    assert saved is not None
+    store.write_node_result(run.id, "audit", {**saved, "model_retries": 2})
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert "Model retries of audit node audit: 2" in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_prints_no_model_retries_line_when_there_were_none(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True))
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert "Model retries" not in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_node_show_of_a_sub_agent_prints_its_model_retries_only_when_there_were_some(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, spawning_auditor())
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    [first, second, *_] = store.list_subagents(run.id, "audit")
+    store.save_subagent(run.id, "audit", replace(first, model_retries=3))
+
+    retried = show_subagent(run.id, first.number).splitlines()
+    plain = show_subagent(run.id, second.number)
+
+    assert "Model retries: 3" in retried[:3]
+    assert "Model retries" not in plain

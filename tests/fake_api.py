@@ -81,10 +81,12 @@ def openai_reply(
     return Reply(200, json.dumps(body).encode(), "application/json")
 
 
-def failure_reply(status: int, message: str, headers: dict[str, str] | None = None) -> Reply:
+def failure_reply(
+    status: int, message: str, headers: dict[str, str] | None = None, code: str | None = None
+) -> Reply:
     body = {
         "type": "error",
-        "error": {"type": "api_error", "message": message, "code": None, "param": None},
+        "error": {"type": "api_error", "message": message, "code": code, "param": None},
     }
     return Reply(status, json.dumps(body).encode(), "application/json", headers or {})
 
