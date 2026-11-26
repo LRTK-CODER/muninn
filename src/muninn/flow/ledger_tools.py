@@ -629,15 +629,14 @@ class LedgerTools:
         ]
 
     def _watched(self, function: Callable[..., str]) -> Callable[..., str]:
-        """`function` with the limit applied before and after it: planned units are deferred when
-        the hunting time is over."""
+        """`function` with the limit applied before it: planned units are deferred when the
+        hunting time is over. Nothing changes the ledger after the reply is made, so the reply
+        always matches the ledger at that moment."""
 
         @functools.wraps(function)
         def watched(**kwargs: object) -> str:
             self.defer_after_limit()
-            reply = function(**kwargs)
-            self.defer_after_limit()
-            return reply
+            return function(**kwargs)
 
         return watched
 

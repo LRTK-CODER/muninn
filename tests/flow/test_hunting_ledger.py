@@ -153,6 +153,25 @@ def test_a_unit_that_goes_back_to_planned_after_the_limit_is_deferred(limited: L
 
 
 @needs_node
+def test_a_reply_after_the_limit_shows_the_ledger_as_it_is_and_the_next_call_defers(
+    limited: Limited,
+) -> None:
+    ids = limited.seed(1)
+    limited.clock.pass_minutes(11)
+    limited.call("ledger_overview")
+    assert limited.statuses() == ["deferred"]
+
+    reply = limited.call("update_unit", unit=ids[0], fields={"status": "planned", "unresolved": []})
+
+    assert not reply.startswith("error"), reply
+    assert "planned" in reply
+    assert limited.statuses() == ["planned"]
+    limited.call("ledger_overview")
+    assert deferred_by_the_limit(limited.unit(ids[0]))
+    limited.passes_the_validators()
+
+
+@needs_node
 def test_add_units_after_the_limit_adds_them_as_deferred_and_says_so(limited: Limited) -> None:
     limited.clock.pass_minutes(10)
 
