@@ -4921,3 +4921,34 @@ def test_a_second_start_of_the_node_forgets_the_replies(env: Env) -> None:
     env.engine().resume(run.id)
 
     assert not kept.exists()
+
+
+def test_the_work_message_of_the_gate_names_verify_candidates_when_muninn_keeps_the_ledger(
+    env: Env,
+) -> None:
+    env.script.sub = hunter_with_candidates
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0,1,2", ["u1", "u2", "u3"]),
+        lambda messages: calls(
+            (
+                "write_file",
+                {"path": "/output/run-metadata.json", "content": '{"run_status": "complete"}'},
+            )
+        ),
+    ]
+
+    run = env.start(bookkeeping="muninn", critic_rounds=1)
+
+    [first, *_] = [message for message in muninn_messages(env, run) if "still open" in message]
+    assert "Fingerprints with no record" in first
+    assert "verify_candidates" in first
+    assert "fresh verifier sub-agent, then write its final record" not in first
+
+
+def hunter_with_candidates(messages: Sequence[BaseMessage]) -> AIMessage:
+    entries = [
+        hunter_entry(UNIT_IDS[index], "candidate", (fingerprint,))
+        for index, fingerprint in enumerate(FINGERPRINTS)
+    ]
+    return text(json.dumps(hunter_reply(entries)))

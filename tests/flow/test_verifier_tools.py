@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from test_running_audit_nodes import (
     FINGERPRINTS,
     UNIT_IDS,
@@ -821,3 +821,20 @@ def test_the_record_verifiers_run_together_and_one_that_fails_does_not_stop_the_
     reply = reply_to(env, 4)
     assert reply.splitlines()[0] == "verify_records: 2 verifiers ran: 1 verified, 1 failed"
     assert f"call verify_records again with only: {SECOND}" in reply
+
+
+def test_the_main_agent_is_told_what_the_two_tools_do(env: Env) -> None:
+    env.script.main = [lambda messages: calls(("ledger_overview", {}))]
+    env.start(bookkeeping="muninn")
+    [kept] = [m for m in env.requests("main")[0].messages if isinstance(m, SystemMessage)]
+
+    for phrase in (
+        "verify_candidates",
+        "verify_records",
+        "candidate-verifier-<n>",
+        "record-verifier-<n>",
+        "one summary",
+        "decides no verdict",
+    ):
+        assert phrase in kept.text, phrase
+    assert "spawn_subagent" in kept.text

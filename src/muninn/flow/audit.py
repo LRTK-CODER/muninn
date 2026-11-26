@@ -153,6 +153,16 @@ record in place of the one it checked. It returns a short summary, with the unco
 hardening entries of a hunter in full, and refuses a reply it cannot apply with the reason.
 A unit is named by its handle or its coverage_id.
 
+verify_candidates and verify_records each start one verifier for every target with one call, \
+run them together, and return one summary with a line for each. You give them the prompt and the \
+attachments that all verifiers share, and muninn adds each target's own material. \
+verify_candidates starts a general verifier, agent_id candidate-verifier-<n>, for each fingerprint \
+that a unit lists with no record, or for the fingerprints you give; it applies a reply with the \
+target's fingerprint like apply_reply, and not one with another fingerprint. verify_records \
+starts a research verifier, agent_id record-verifier-<n>, for each needs_validation or confirmed \
+record, or for the records you give; it applies nothing, so a replace is yours to decide. muninn \
+decides no verdict. A reply that is not applied is kept at the path in the summary.
+
 muninn keeps the last reply of each sub-agent that you started with an agent_id, in {REPLIES}, a \
 fourth folder that only you can see, read-only. A reply that is one JSON value is \
 {REPLIES}/<agent_id>.json, pretty-printed, and any other reply is {REPLIES}/<agent_id>.md. Read \
@@ -1214,7 +1224,8 @@ class _StopGate:
                     return self._ended(check, work_rounds, corrections, reply)
                 work_rounds += 1
                 listed = work.keys
-                check = self._send(work_message(work, work_rounds))
+                keeps = self._task.node.bookkeeping == "muninn"
+                check = self._send(work_message(work, work_rounds, muninn_keeps_ledger=keeps))
                 continue
             listed = None
             idle = 0

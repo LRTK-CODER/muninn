@@ -344,3 +344,24 @@ def test_a_message_for_a_hundred_thousand_open_items_is_built_from_the_first_twe
     assert "- and 99980 more" in message
     assert len(message) < 20_000
     assert peak < 1024 * 1024
+
+
+def test_with_muninn_keeping_the_ledger_the_step_for_an_unrecorded_fingerprint_names_the_tool() -> (
+    None
+):
+    kept = work_message(FULL, 1, muninn_keeps_ledger=True)
+    agent = work_message(FULL, 1)
+
+    assert "verify_candidates" in kept
+    assert "verify_candidates" not in agent
+    assert VALIDATING in agent
+    assert VALIDATING not in kept
+    assert kept.replace("verify_candidates", "") != agent
+    for step in (RECONNAISSANCE, SEEDING, HUNTING, RECORDING, REPORTS, FINISHING):
+        assert step in kept
+
+
+def test_the_other_steps_are_the_same_whoever_keeps_the_ledger() -> None:
+    planned = units(1)
+
+    assert work_message(planned, 3, muninn_keeps_ledger=True) == work_message(planned, 3)
