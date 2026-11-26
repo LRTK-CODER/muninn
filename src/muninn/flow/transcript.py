@@ -109,9 +109,12 @@ class Transcript:
         }
         self._write(line)
 
-    def retried(self, note: str) -> None:
-        """Record that a failed model call is being tried again."""
+    def retried(self, note: str, *, cost_unknown: bool = False) -> None:
+        """Record that a failed model call is being tried again. When the provider may have billed
+        it, the cost is unknown, as for a reply with no usage data."""
         self.model_retries += 1
+        if cost_unknown:
+            self._forget_cost()
         self._write({"role": "retry", "content": note, "at": datetime.now(UTC).isoformat()})
 
     def count(self, message: AIMessage) -> JsonObject:
@@ -123,9 +126,7 @@ class Transcript:
             totals.model_calls += 1
         metadata = message.usage_metadata
         if metadata is None:
-            for totals in self._totals():
-                totals.cost_usd = None
-            self.allowance.add(None)
+            self._forget_cost()
             return {}
         usage = TokenUsage(
             input_tokens=metadata["input_tokens"],
@@ -148,6 +149,11 @@ class Transcript:
             recorded["cached_input_tokens"] = usage.cached_input_tokens
         recorded["cost_usd"] = cost
         return recorded
+
+    def _forget_cost(self) -> None:
+        for totals in self._totals():
+            totals.cost_usd = None
+        self.allowance.add(None)
 
     def _totals(self) -> tuple["Transcript", ...]:
         return (self,) if self._node is self else (self, self._node)

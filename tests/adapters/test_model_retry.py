@@ -61,7 +61,7 @@ def sdk_model(name: str, port: int) -> BaseChatModel:
 
 def budgeted_conversation(name: str, port: int, sleeps: list[float]) -> tuple[Transcript, Any]:
     transcript = Transcript(
-        SimpleNamespace(append_message=lambda *args: None),  # type: ignore[arg-type]
+        SimpleNamespace(append_message=lambda *args: None),
         "run",
         "node",
         Price(Rates(1.0, 1.0, 1.0)),

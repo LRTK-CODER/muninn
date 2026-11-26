@@ -417,7 +417,8 @@ class _Meter:
         with self._lock:
             self._conversations[conversation].retried(
                 f"{what} failed: {reason}. Trying again in {notice.wait:.0f} s "
-                f"(retry {notice.attempt} of {notice.attempts})."
+                f"(retry {notice.attempt} of {notice.attempts}).",
+                cost_unknown=notice.cost_unknown,
             )
 
     def replied(self, conversation: str, reply: ToolMessage) -> None:

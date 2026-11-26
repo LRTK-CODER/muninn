@@ -58,13 +58,15 @@ class CallSource(StrEnum):
 @dataclass(frozen=True, slots=True)
 class RetryNotice:
     """A failed model call that is about to be tried again: why it failed, which retry this is out
-    of how many, and how many seconds the engine waits first."""
+    of how many, and how many seconds the engine waits first. `cost_unknown` says the provider may
+    have processed the request, so what it cost is not known."""
 
     source: CallSource
     error: Exception
     attempt: int
     attempts: int
     wait: float
+    cost_unknown: bool = False
 
 
 class ModelCalls(Protocol):
