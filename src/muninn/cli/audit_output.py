@@ -76,6 +76,27 @@ def print_coverage_critics(store: LocalRunStore, run: Run) -> None:
             )
 
 
+def print_hunting_limits(store: LocalRunStore, run: Run) -> None:
+    for node in _audit_nodes(store, run):
+        saved = store.read_node_result(run.id, node.node_id)
+        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        if isinstance(output, AuditOutput) and output.hunting is not None:
+            limit = output.hunting
+            typer.echo(
+                visible(
+                    f"Hunting time of audit node {node.node_id}: limit "
+                    f"{plural_minutes(limit.minutes)}, "
+                    f"{'reached' if limit.reached else 'not reached'}, "
+                    f"{plural(limit.deferred_units, 'unit')} deferred, "
+                    f"{plural(limit.refused_hunters, 'hunter')} refused"
+                )
+            )
+
+
+def plural_minutes(minutes: float) -> str:
+    return f"{minutes:g} minute{'' if minutes == 1 else 's'}"
+
+
 def print_reports(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         if node.status is not NodeStatus.SUCCEEDED:

@@ -1,3 +1,4 @@
+import functools
 import json
 import re
 import tempfile
@@ -48,6 +49,7 @@ from muninn.core.results import plural
 from muninn.flow.audit_check import FINDINGS_FILE, LEDGER_FILE
 from muninn.flow.audit_tools import OUTPUT
 from muninn.flow.folders import Folders, reply_tool
+from muninn.flow.hunting import HUNTING_TIME_OVER, HuntingTime, deferred_by_the_limit
 from muninn.flow.ports import SkillScripts
 from muninn.flow.replies import Replies
 
@@ -113,19 +115,21 @@ class LedgerTools:
     kept in `handles`, a file outside the output folder.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         folders: Folders,
         output: Path,
         scripts: SkillScripts,
         handles: Path,
         replies: Replies,
+        hunting: HuntingTime | None = None,
     ) -> None:
         self._folders = folders
         self._output = output
         self._scripts = scripts
         self._handles = handles
         self._replies = replies
+        self._hunting = hunting
         self._given: set[str] = set()
 
     def start(self) -> None:
@@ -138,19 +142,55 @@ class LedgerTools:
     def ledger_overview(self) -> str:
         units = self._units(self._read(LEDGER_FILE))
         records = self._records(self._read(FINDINGS_FILE))
-        return overview(units, records, self._table().with_units(units), self._replies.candidates())
+        text = overview(units, records, self._table().with_units(units), self._replies.candidates())
+        return text if self._hunting is None else f"{text}\n{self._hunting.line()}"
+
+    def defer_after_limit(self, *, running: bool = False) -> int:
+        """After the hunting time, defer every planned unit with the reason hunting_time_over. With
+        `running`, a unit that is in_progress is deferred too: use it when no hunter runs. Returns
+        the number of units deferred, and changes nothing before the limit."""
+        if self._hunting is None or not self._hunting.over():
+            return 0
+        wanted = {"planned", "in_progress"} if running else {"planned"}
+        if not any(unit.get("status") in wanted for unit in self._units(self._read(LEDGER_FILE))):
+            return 0
+        count = 0
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            nonlocal count
+            now = {
+                unit["coverage_id"]: deferred_by_the_limit(unit)
+                for unit in old
+                if unit.get("status") in wanted
+            }
+            count = len(now)
+            return _Change(_replaced(old, now), table, "")
+
+        self._change_ledger(make)
+        self._hunting.add_deferred(count)
+        return count
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:
             raise ValueError("give at least one unit")
+        over = self._hunting is not None and self._hunting.over()
+        deferred = 0
 
         def make(old: list[Unit], table: HandleTable) -> _Change:
+            nonlocal deferred
             wave = largest_wave(old)
+            specs = [
+                spec.model_copy(update={"status": "deferred", "unresolved": [HUNTING_TIME_OVER]})
+                if over and spec.status == "planned"
+                else spec
+                for spec in units
+            ]
+            deferred = sum(1 for spec, kept in zip(specs, units, strict=True) if spec is not kept)
             made = [
                 new_unit(
                     spec, self._coverage_id(number, spec), wave if spec.wave is None else spec.wave
                 )
-                for number, spec in enumerate(units, 1)
+                for number, spec in enumerate(specs, 1)
             ]
             added = with_units(old, made)
             table = table.with_ids(unit["coverage_id"] for unit in made)
@@ -162,9 +202,17 @@ class LedgerTools:
             if len(made) > MAX_ADDED_LINES:
                 lines.append(f"and {len(made) - MAX_ADDED_LINES} more")
             head = f"added {plural(len(made), 'unit')}; the ledger has {plural(len(added), 'unit')}"
+            if deferred:
+                head += (
+                    f"\nthe hunting time is over, so muninn deferred {plural(deferred, 'unit')} "
+                    f"of them with the reason {HUNTING_TIME_OVER}"
+                )
             return _Change(added, table, "\n".join([head, *lines]))
 
-        return self._change_ledger(make)
+        reply = self._change_ledger(make)
+        if self._hunting is not None:
+            self._hunting.add_deferred(deferred)
+        return reply
 
     def update_unit(self, unit: str, fields: dict[str, Any]) -> str:
         def make(old: list[Unit], table: HandleTable) -> _Change:
@@ -186,6 +234,12 @@ class LedgerTools:
         return self._change_ledger(make)
 
     def reassign_unit(self, unit: str, reason: str) -> str:
+        if self._hunting is not None and self._hunting.over():
+            raise ValueError(
+                "the hunting time is over, so no hunter can take a unit again; muninn did not "
+                "reassign it and its evidence stays in the unit"
+            )
+
         def make(old: list[Unit], table: HandleTable) -> _Change:
             coverage_id, handle = self._named(unit, old, table)
             again = reassigned(_one(old, coverage_id), reason)
@@ -309,6 +363,7 @@ class LedgerTools:
             return _Change(_replaced(old, back), table, "")
 
         self._change_ledger(make)
+        self.defer_after_limit()
         return released
 
     def hunter_problems(self, reply: str, agent_id: str, assigned: Sequence[str]) -> list[str]:
@@ -375,9 +430,15 @@ class LedgerTools:
 
         self._change_ledger(make)
         self._replies.remember(found)
+        self.defer_after_limit()
         return text
 
     def _apply_hunter(self, reading: HunterReply, agent_id: str) -> str:
+        if self._hunting is not None and self._hunting.started_late(agent_id):
+            raise ValueError(
+                f"{agent_id} started after the hunting time was over, so muninn does not apply "
+                "its reply as a hunter's"
+            )
         found: dict[str, Candidate] = {}
         text = ""
 
@@ -511,14 +572,14 @@ class LedgerTools:
     def tools(self) -> list[BaseTool]:
         return [
             reply_tool(
-                self.ledger_overview,
+                self._watched(self.ledger_overview),
                 f"List every unit of {LEDGER_PATH} on one line, with its handle (u1, u2, ...), "
                 f"status, owner, wave, fingerprints, number of checks and unresolved facts, and "
                 f"every record of {FINDINGS_PATH} on one line. Use it instead of reading the "
                 "files.",
             ),
             reply_tool(
-                self.add_units,
+                self._watched(self.add_units),
                 f"Add units to {LEDGER_PATH}, or make it when it is not there. For each unit "
                 "give canonical_refs, the human surface, boundary, subsystem and attack_class, "
                 "and starting_paths. muninn makes the coverage_id, fills the evidence fields "
@@ -526,7 +587,7 @@ class LedgerTools:
                 "reason in unresolved. Returns the handle of each new unit.",
             ),
             reply_tool(
-                self.apply_reply,
+                self._watched(self.apply_reply),
                 "Apply the last reply of a sub-agent to the ledger and the records, by the skill's "
                 "rules. agent_id is the agent_id the sub-agent was started with. A hunter's reply "
                 "gives each unit it names its disposition, paths, checks, fingerprints and "
@@ -539,7 +600,7 @@ class LedgerTools:
                 "uncovered and hardening entries in full.",
             ),
             reply_tool(
-                self.update_unit,
+                self._watched(self.update_unit),
                 f"Replace the given fields of one unit of {LEDGER_PATH}. unit is its handle "
                 "(u1) or its coverage_id. fields is an object of field names and their new "
                 "values, for example status, agent_id, reviewed_paths, local_checks, "
@@ -549,23 +610,35 @@ class LedgerTools:
                 "is saved only when the skill's validator accepts it.",
             ),
             reply_tool(
-                self.reassign_unit,
+                self._watched(self.reassign_unit),
                 "Plan a covered, candidate or blocked unit again: its evidence moves to attempts "
                 "with the reason, its wave goes up by 1, and it is planned with no owner. unit is "
                 "its handle (u1) or its coverage_id.",
             ),
             reply_tool(
-                self.put_record,
+                self._watched(self.put_record),
                 f"Add one record to {FINDINGS_PATH}, or replace the record with the same "
                 "fingerprint, keeping the records in fingerprint order. The record must be one "
                 "the skill's validator accepts, not confirmed, and its fingerprint must be listed "
                 "in result_fingerprints of a unit, in its current state or an archived attempt.",
             ),
             reply_tool(
-                self.remove_record,
+                self._watched(self.remove_record),
                 f"Delete the record with this fingerprint from {FINDINGS_PATH}.",
             ),
         ]
+
+    def _watched(self, function: Callable[..., str]) -> Callable[..., str]:
+        """`function` with the limit applied before it: planned units are deferred when the
+        hunting time is over. Nothing changes the ledger after the reply is made, so the reply
+        always matches the ledger at that moment."""
+
+        @functools.wraps(function)
+        def watched(**kwargs: object) -> str:
+            self.defer_after_limit()
+            return function(**kwargs)
+
+        return watched
 
     def _derived_coverage_id(self, refs: dict[str, str]) -> str:
         try:

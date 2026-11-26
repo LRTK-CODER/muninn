@@ -1,0 +1,582 @@
+import functools
+import json
+from collections.abc import Sequence
+from typing import Any
+
+import pytest
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from test_hunting_time import Clock
+from test_running_audit_nodes import (
+    SCRIPTS,
+    SKILL,
+    UNIT_IDS,
+    Env,
+    Turn,
+    audit_result,
+    calls,
+    critic_reply,
+    failing_first,
+    hunter_sub,
+    hunting,
+    ledger_of_run,
+    muninn_messages,
+    seeded_three,
+    spawn,
+    stop,
+    stops_open,
+    tool_outputs,
+    tool_reply,
+)
+from test_running_audit_nodes import env as running_env  # noqa: F401
+from typer.testing import CliRunner
+
+from audit_fixtures import ALL_REFS, needs_node, new_unit_arguments
+from muninn.cli.app import app
+from muninn.core.flow import Flow
+from muninn.core.models import Run, RunStatus, SubagentStatus
+from muninn.core.results import AuditOutput, CoverageCritic
+from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, run_audit
+from muninn.flow.audit_check import check_audit_output
+from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
+
+runner_cli = CliRunner()
+INCOMPLETE = json.dumps({"run_status": "incomplete", "incomplete_reason": "a time limit"})
+ARCHITECTURE = "# Architecture\n"
+REPORT = "# Report\n\nThe time limit ended the pass.\n"
+OVERVIEW: tuple[str, dict[str, Any]] = ("ledger_overview", {})
+
+
+@pytest.fixture
+def env(running_env: Env) -> Env:  # noqa: F811
+    return running_env
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    moving = Clock()
+    monkeypatch.setattr("muninn.flow.runner.run_audit", functools.partial(run_audit, clock=moving))
+    return moving
+
+
+def limited_flow(
+    env: Env, minutes: float = 10, critic_rounds: int = 0, max_subagents: int = 4
+) -> Flow:
+    flow = env.flow(max_subagents, critic_rounds=critic_rounds, bookkeeping="muninn")
+    data = flow.model_dump()
+    data["nodes"][0]["hunting_minutes"] = minutes
+    return Flow.model_validate(data)
+
+
+def start(env: Env, minutes: float = 10, critic_rounds: int = 0) -> Run:
+    return env.engine().start(env.project, limited_flow(env, minutes, critic_rounds))
+
+
+def after_the_limit(clock: Clock, turn: Turn) -> Turn:
+    def late(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return turn(messages)
+
+    return late
+
+
+def writes(*files: str, metadata: str = INCOMPLETE) -> Turn:
+    texts = {"architecture.md": ARCHITECTURE, "REPORT.md": REPORT}
+    pairs = [("write_file", {"path": f"/output/{name}", "content": texts[name]}) for name in files]
+    pairs.append(("write_file", {"path": "/output/run-metadata.json", "content": metadata}))
+    return lambda messages: calls(*pairs)
+
+
+def not_hunted(messages: Sequence[BaseMessage]) -> AIMessage:
+    units = [
+        new_unit_arguments(refs, status="out_of_scope", unresolved=["Outside the source boundary."])
+        for refs in ALL_REFS
+    ]
+    return calls(("add_units", {"units": units}))
+
+
+def result_of(env: Env, run: Run) -> AuditOutput:
+    return audit_result(env, run)
+
+
+def passes_the_validators(env: Env, run: Run) -> None:
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    ledger = SCRIPTS.validate_coverage_ledger(output / "coverage-ledger.json")
+    assert ledger.passed, ledger.output
+    findings = SCRIPTS.validate_findings(output / "findings.json")
+    assert findings.passed, findings.output
+
+
+def reasons(env: Env, run: Run) -> list[tuple[str, object, object]]:
+    units = ledger_of_run(env, run).values()
+    return [(unit["status"], unit["agent_id"], unit["unresolved"]) for unit in units]
+
+
+@needs_node
+def test_before_the_limit_the_hunter_summary_and_the_overview_end_with_the_time_left(
+    env: Env, clock: Clock
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0,1", ["u1", "u2"]),
+        lambda messages: calls(OVERVIEW),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    line = "hunting time left: 10.0 minutes of 10"
+    assert tool_reply(env, 2).splitlines()[-1] == line
+    assert "u1 covered" in tool_reply(env, 2)
+    assert tool_reply(env, 3).splitlines()[-1] == line
+    assert ledger_of_run(env, run)[UNIT_IDS[2]]["status"] == "planned"
+
+
+@needs_node
+def test_after_the_limit_a_spawn_with_units_starts_no_sub_agent_and_says_what_to_do(
+    env: Env, clock: Clock
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, hunting("hunter-1", "0,1", ["u1", "u2"])),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    refused = tool_reply(env, 2)
+    assert refused.startswith("error: no sub-agent started:")
+    assert "hunting time" in refused
+    assert "deferred 3 units" in refused
+    assert "no other hunter and no other coverage critic" in refused
+    assert "Phase 3" in refused
+    assert "REPORT.md" in refused
+    assert env.requests("research") == []
+    assert env.store.list_subagents(run.id, "audit") == []
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_a_hunter_that_waits_for_a_slot_past_the_limit_does_not_start(
+    env: Env, clock: Clock
+) -> None:
+    def slow(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return hunter_sub(messages)
+
+    env.script.sub = slow
+    env.script.main = [
+        seeded_three,
+        lambda messages: calls(
+            spawn("HUNT hunter-1 0", agent_id="hunter-1", units=["u1"]),
+            spawn("HUNT hunter-2 1", agent_id="hunter-2", units=["u2"]),
+        ),
+        stops_open,
+    ]
+
+    run = env.engine().start(env.project, limited_flow(env, max_subagents=1))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    replies = [reply.text for reply in tool_outputs(env.requests("main")[2].messages)]
+    [refusal] = [reply for reply in replies if reply.startswith("error: no sub-agent started:")]
+    assert "hunting time" in refusal
+    assert "no other hunter and no other coverage critic" in refusal
+    assert len(env.requests("research")) == 1
+    records = env.store.list_subagents(run.id, "audit")
+    assert sorted(record.status.value for record in records) == ["done", "failed"]
+    [failed] = [record for record in records if record.status is SubagentStatus.FAILED]
+    assert failed.error is not None
+    assert "hunting time ended while it waited for a slot" in failed.error
+    assert (failed.model_calls, failed.cost_usd) == (0, 0.0)
+    assert result_of(env, run).subagents == 2
+    assert sorted(status for status, _, _ in reasons(env, run)) == [
+        "covered",
+        "deferred",
+        "deferred",
+    ]
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert saved["hunting"]["refused_hunters"] == 1
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_a_refused_spawn_does_not_use_up_the_agent_id(env: Env, clock: Clock) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, hunting("hunter-1", "0", ["u1"])),
+        hunting("hunter-1", "0", None),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert tool_reply(env, 2).startswith("error: no sub-agent started:")
+    assert not tool_reply(env, 3).startswith("error")
+    assert [r.agent_id for r in env.store.list_subagents(run.id, "audit")] == ["hunter-1"]
+
+
+@needs_node
+def test_a_sub_agent_without_units_that_starts_after_the_limit_cannot_be_applied_as_a_hunter(
+    env: Env, clock: Clock
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, hunting("hunter-1", "0,1", None)),
+        lambda messages: calls(("apply_reply", {"agent_id": "hunter-1"})),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert tool_reply(env, 3).startswith("error:")
+    assert "hunting time" in tool_reply(env, 3)
+    assert {status for status, _, _ in reasons(env, run)} == {"deferred"}
+
+
+@needs_node
+def test_a_hunter_that_ends_after_the_limit_has_its_reply_applied_and_the_rest_is_deferred(
+    env: Env, clock: Clock
+) -> None:
+    def slow(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return hunter_sub(messages)
+
+    env.script.sub = slow
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ledger = ledger_of_run(env, run)
+    assert [ledger[unit]["status"] for unit in UNIT_IDS] == ["covered", "covered", "deferred"]
+    summary = tool_reply(env, 2)
+    assert "u1 covered" in summary
+    assert summary.splitlines()[-1].startswith("the hunting time of 10 minutes is over")
+    assert "deferred 1 unit " in summary.splitlines()[-1]
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_the_units_of_a_hunter_that_fails_after_the_limit_are_deferred_not_planned(
+    env: Env, clock: Clock
+) -> None:
+    def failing(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return failing_first(6, hunter_sub)(messages)
+
+    env.script.sub = failing
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"]), stops_open]
+
+    run = start(env)
+
+    failure = tool_reply(env, 2)
+    assert failure.startswith("error: the sub-agent failed")
+    assert failure.splitlines()[-1].startswith("the hunting time of 10 minutes is over")
+    assert "deferred 3 units" in failure.splitlines()[-1]
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_an_audit_with_no_gate_that_stops_after_the_limit_with_a_planned_unit_is_not_sent_back(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [seeded_three, after_the_limit(clock, writes("architecture.md", "REPORT.md"))]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(env.requests("main")) == 3
+    assert muninn_messages(env, run)[1:] == []
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic is None
+    assert env.script.critic_calls == 0
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_a_report_written_before_muninn_deferred_the_units_at_a_stop_is_sent_back_once(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, writes("architecture.md", "REPORT.md")),
+        stop,
+        writes("REPORT.md"),
+    ]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert "/output/REPORT.md was written before the records" in work
+    assert "planned" not in work
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic is None
+    assert result.open_work is not None
+    assert result.open_work.rounds == 1
+    assert result.open_work.stale_report is False
+    assert env.script.critic_calls == 0
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_a_limit_that_passes_while_the_validators_run_is_seen_before_work_is_sent_back(
+    env: Env, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = check_audit_output
+    runs: list[int] = []
+
+    def slow_check(*args: Any, **kwargs: Any) -> Any:
+        runs.append(1)
+        if len(runs) == 1:
+            clock.pass_minutes(11)
+        return checked(*args, **kwargs)
+
+    monkeypatch.setattr("muninn.flow.audit.check_audit_output", slow_check)
+    env.script.main = [
+        seeded_three,
+        writes("architecture.md", "REPORT.md"),
+        stop,
+        writes("REPORT.md"),
+    ]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert "/output/REPORT.md was written before the records" in work
+    assert "planned" not in work
+    assert "unfinished" not in work
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    assert env.script.critic_calls == 0
+
+
+@needs_node
+@pytest.mark.parametrize("critic_rounds", [0, 2])
+def test_a_unit_that_is_in_progress_when_the_agent_stops_after_the_limit_is_deferred_too(
+    env: Env, clock: Clock, critic_rounds: int
+) -> None:
+    hold = calls(
+        (
+            "update_unit",
+            {"unit": "u1", "fields": {"status": "in_progress", "agent_id": "hunter-1"}},
+        )
+    )
+    env.script.main = [
+        seeded_three,
+        lambda messages: hold,
+        after_the_limit(clock, writes("architecture.md", "REPORT.md")),
+        stop,
+        writes("REPORT.md"),
+    ]
+
+    run = start(env, critic_rounds=critic_rounds)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 1 + (critic_rounds > 0)
+    assert env.script.critic_calls == 0
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_after_the_limit_the_gate_runs_no_critic_but_still_sends_back_the_other_open_work(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, writes("architecture.md")),
+        stop,
+        writes("REPORT.md"),
+    ]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert "/output/REPORT.md is missing." in work
+    assert "planned" not in work
+    assert env.script.critic_calls == 0
+    result = result_of(env, run)
+    assert result.coverage_critic is None
+    assert result.open_work is not None
+    assert result.open_work.rounds == 1
+    assert result.run_status == "incomplete"
+
+
+@needs_node
+def test_before_the_limit_the_gate_runs_the_critic_as_before(env: Env, clock: Clock) -> None:
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md")]
+    env.script.critic = ['{"missing_units": [], "reassign_ids": [], "stop": true}']
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.script.critic_calls == 1
+
+
+class LateCritic(list[str | Exception]):
+    """Critic replies that pass the limit while each of them is being given."""
+
+    def __init__(self, clock: Clock, *replies: str) -> None:
+        super().__init__(replies)
+        self.clock = clock
+
+    def __getitem__(self, index: Any) -> Any:
+        self.clock.pass_minutes(11)
+        return super().__getitem__(index)
+
+
+@needs_node
+def test_a_critic_that_returns_after_the_limit_sends_nothing_back(env: Env, clock: Clock) -> None:
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md")]
+    env.script.critic = LateCritic(clock, critic_reply(missing=1))
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 1
+    assert env.script.critic_calls == 1
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic == CoverageCritic(corrections=0, missing_units=1, reassign_ids=0)
+
+
+@needs_node
+def test_a_critic_that_gives_an_unreadable_reply_after_the_limit_is_not_asked_again(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md")]
+    env.script.critic = LateCritic(clock, "no json at all", "no json at all")
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.script.critic_calls == 1
+    assert len(muninn_messages(env, run)) == 1
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic is None
+
+
+@needs_node
+def test_the_result_holds_the_limit_whether_it_was_reached_and_what_it_stopped(
+    env: Env, clock: Clock
+) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, hunting("hunter-1", "0", ["u1"])),
+        hunting("hunter-2", "1", ["u2"]),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert saved["hunting"] == {
+        "minutes": 10,
+        "reached": True,
+        "deferred_units": 3,
+        "refused_hunters": 2,
+    }
+
+
+@needs_node
+def test_the_result_of_a_limit_that_was_not_reached_says_so(env: Env, clock: Clock) -> None:
+    env.script.main = [seeded_three, stops_open]
+
+    run = start(env)
+
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert saved["hunting"] == {
+        "minutes": 10,
+        "reached": False,
+        "deferred_units": 0,
+        "refused_hunters": 0,
+    }
+
+
+@needs_node
+def test_run_show_prints_one_line_for_the_limit(env: Env, clock: Clock) -> None:
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, hunting("hunter-1", "0", ["u1"])),
+        stops_open,
+    ]
+    run = start(env)
+
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+
+    assert shown.exit_code == 0, shown.output
+    lines = [line for line in shown.output.splitlines() if line.startswith("Hunting time")]
+    assert lines == [
+        "Hunting time of audit node audit: limit 10 minutes, reached, "
+        "3 units deferred, 1 hunter refused"
+    ]
+
+
+@needs_node
+def test_run_show_says_a_limit_that_was_not_reached(env: Env, clock: Clock) -> None:
+    env.script.main = [seeded_three, stops_open]
+    run = start(env, minutes=1.5)
+
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+
+    assert (
+        "Hunting time of audit node audit: limit 1.5 minutes, not reached, "
+        "0 units deferred, 0 hunters refused"
+    ) in shown.output
+
+
+@needs_node
+def test_a_node_without_a_limit_has_no_hunting_in_its_result_and_no_line_in_run_show(
+    env: Env,
+) -> None:
+    env.script.main = [seeded_three, stops_open]
+
+    run = env.start(bookkeeping="muninn")
+
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    assert "hunting" not in saved
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+    assert "Hunting time" not in shown.output
+
+
+@needs_node
+def test_with_a_limit_the_instructions_of_the_main_agent_say_what_muninn_does_at_it(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [stops_open]
+
+    start(env, minutes=12)
+
+    [first, *_] = env.requests("main")
+    [system] = [m for m in first.messages if isinstance(m, SystemMessage)]
+    assert system.text == (
+        MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4) + BOOKKEEPING_NOTICE + hunting_notice(12)
+    )
+    for part in ("12 minutes", HUNTING_TIME_OVER, "spawn_subagent", "reassign_unit", "apply_reply"):
+        assert part in system.text
+
+
+def test_the_notice_names_the_limit_in_the_words_of_the_flow() -> None:
+    assert "1.5 minutes" in hunting_notice(1.5)
+    assert "10 minutes" in hunting_notice(10)
+    assert "10.0" not in hunting_notice(10)

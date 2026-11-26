@@ -136,6 +136,8 @@ class AuditNode(BaseModel):
     `bookkeeping` says who keeps coverage-ledger.json and findings.json: the main agent, which
     writes them as files, or muninn, whose tools make every change and save only what the skill's
     validators accept.
+    `hunting_minutes` is when muninn ends the hunt of the audit, counted from the start of the
+    node. It needs `bookkeeping: muninn`, because muninn can only defer the units it keeps.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -155,6 +157,18 @@ class AuditNode(BaseModel):
     bookkeeping: Literal["agent", "muninn"] = Field(
         default="agent", exclude_if=lambda value: value == "agent"
     )
+    hunting_minutes: float | None = Field(
+        default=None, strict=True, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _hunting_needs_muninn_bookkeeping(self) -> Self:
+        if self.hunting_minutes is not None and self.bookkeeping != "muninn":
+            raise ValueError(
+                "hunting_minutes needs bookkeeping: muninn on the same node; either set "
+                "bookkeeping: muninn or remove hunting_minutes"
+            )
+        return self
 
     @property
     def result_name(self) -> str:

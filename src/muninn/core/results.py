@@ -755,6 +755,18 @@ class OpenWorkRounds(BaseModel):
     stale_report: bool = False
 
 
+class HuntingLimit(BaseModel):
+    """What the hunting time of an audit node did: the limit in minutes, whether the clock reached
+    it, how many units muninn deferred, and how many hunters it refused."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    minutes: float = Field(gt=0)
+    reached: bool
+    deferred_units: int = Field(ge=0)
+    refused_hunters: int = Field(ge=0)
+
+
 class AuditOutput(NodeResult):
     """A finished audit: how it ended, how many records it holds, and what the validators said.
 
@@ -775,6 +787,7 @@ class AuditOutput(NodeResult):
         default=None, exclude_if=lambda value: value is None
     )
     open_work: OpenWorkRounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    hunting: HuntingLimit | None = Field(default=None, exclude_if=lambda value: value is None)
     model_retries: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
 

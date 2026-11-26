@@ -21,6 +21,7 @@ from muninn.cli.audit_output import (
     audit_without_findings,
     export_output_folder,
     print_coverage_critics,
+    print_hunting_limits,
     print_incomplete,
     print_model_retries,
     print_open_work,
@@ -484,6 +485,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     print_open_work(store, run)
     print_model_retries(store, run)
     print_coverage_critics(store, run)
+    print_hunting_limits(store, run)
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:
         _print_findings(found)
