@@ -20,7 +20,7 @@ from muninn.core.results import plural
 from muninn.flow.audit_check import read_units_and_records
 from muninn.flow.folders import Attached, Attachment, reply_tool
 from muninn.flow.ledger_tools import MAX_REASON_CHARACTERS, MAX_REPORTED_CHARACTERS, LedgerTools
-from muninn.flow.replies import Replies
+from muninn.flow.replies import Replies, loads_strict
 
 CANDIDATE_VERIFIER = "candidate-verifier"
 RECORD_VERIFIER = "record-verifier"
@@ -299,7 +299,7 @@ def _entry(reply: str | None, fingerprint: str) -> object | None:
     if reply is None:
         return None
     try:
-        hunter = read_hunter(json.loads(reply))
+        hunter = read_hunter(loads_strict(reply))
     except (ValueError, RecursionError):
         return None
     return next(
@@ -328,7 +328,7 @@ def _read(reply: str | None, kind: ReplyKind) -> _Read | str:
     if reply is None:
         return "no reply was kept"
     try:
-        value = json.loads(reply)
+        value = loads_strict(reply)
     except (ValueError, RecursionError):
         return "the reply is not one JSON value"
     if reply_kind(value) is not kind:
@@ -337,7 +337,7 @@ def _read(reply: str | None, kind: ReplyKind) -> _Read | str:
         verdict = read_verdict(value)
     except ValueError as error:
         return str(error)
-    reason = value.get("reason")
+    reason = value.get("reason") if isinstance(value, dict) else None
     return _Read(verdict, reason if isinstance(reason, str) else "")
 
 

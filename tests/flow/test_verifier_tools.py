@@ -951,3 +951,20 @@ def test_a_summary_that_fits_keeps_every_line_in_fingerprint_order() -> None:
 
     assert [line.split(" | ")[0] for line in shown.splitlines()[1:3]] == ["src-a", "src-b"]
     assert "left out" not in shown
+
+
+def test_a_record_verifier_whose_replies_all_hold_nan_is_unreadable_and_not_verified(
+    env: Env,
+) -> None:
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        return text(f'{{"decision": "verified", "fingerprint": "{fingerprint}", "x": NaN}}')
+
+    scripted(env, record_verifier=answer)
+
+    run = start(env, *recorded(), verify_records(fingerprints=[FIRST]))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == "verify_records: 1 verifier ran: 1 unreadable"
+    assert "not applied, unreadable: the reply is not one JSON value" in reply
+    assert "verified, nothing to change" not in reply

@@ -39,7 +39,7 @@ class Replies:
                 f"{agent_id!r} is not a canonical agent ID, so no reply is kept for it"
             )
         try:
-            parsed = json.loads(text, parse_constant=_constant)
+            parsed = loads_strict(text)
         except (ValueError, RecursionError):
             suffix, body = ".md", text
         else:
@@ -109,6 +109,12 @@ class Replies:
 
 def _constant(constant: str) -> object:
     raise ValueError(f"{constant} is not a JSON value")
+
+
+def loads_strict(text: str) -> object:
+    """The JSON value of the text. Raises ValueError for text that is not one, NaN and Infinity
+    included: the rule muninn's send-back check holds a sub-agent's reply to."""
+    return json.loads(text, parse_constant=_constant)
 
 
 def _write(target: Path, text: str) -> None:
