@@ -14,7 +14,13 @@ from typing import Any
 import httpx2
 import openai
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from audit_fixtures import (
@@ -3840,3 +3846,371 @@ def test_a_sub_agent_call_that_may_have_been_billed_stops_a_budgeted_run(env: En
     assert run.status is RunStatus.STOPPED
     assert run.stop_reason is not None
     assert "unknown" in run.stop_reason
+
+
+BROKEN_JSON = '{"verdict": "needs_validation", "evidence": {"file": "app.py", "line": 3}'
+GOOD_JSON = '{"verdict": "needs_validation", "evidence": {"file": "app.py", "line": 3}}'
+
+
+def refuse_constant(constant: str) -> object:
+    raise ValueError(f"{constant} is not a JSON value")
+
+
+def parser_message(reply: str) -> str:
+    try:
+        json.loads(reply, parse_constant=refuse_constant)
+    except ValueError as error:
+        return str(error)
+    raise AssertionError("the reply parses")
+
+
+def send_back_text(reply: str) -> str:
+    return (
+        f"muninn checked your reply: it is not valid JSON ({parser_message(reply)}). Your reply "
+        "must be exactly one JSON value and nothing else, with no code fence and no text around "
+        "it. Reply again with the corrected JSON only."
+    )
+
+
+def unparsed_line(reply: str) -> str:
+    return (
+        f"muninn: the reply below is not valid JSON: {parser_message(reply)}. muninn asked the "
+        "sub-agent to correct it and did not get valid JSON."
+    )
+
+
+def replies_by_send_back(*replies: str) -> Turn:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        sent_back = sum(isinstance(message, HumanMessage) for message in messages) - 1
+        return text(replies[min(sent_back, len(replies) - 1)])
+
+    return answer
+
+
+def spawn_once_then_finish() -> list[Turn]:
+    return [
+        lambda messages: calls(spawn("UNIT-1 check the router", agent_id=HUNTER)),
+        lambda messages: valid_output_writes(hunter=False),
+    ]
+
+
+def main_reply_to_the_spawn(env: Env) -> str:
+    [reply] = tool_outputs(env.requests("main")[1].messages)
+    return reply.text
+
+
+def sub_agent_lines(env: Env, run: Run) -> list[dict[str, Any]]:
+    return conversations(env, run)[1]
+
+
+def test_a_reply_that_lacks_its_last_brace_goes_back_and_the_main_agent_gets_the_fix(
+    env: Env,
+) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    lines = sub_agent_lines(env, run)
+    assert [line["role"] for line in lines] == [
+        "system",
+        "main",
+        "assistant",
+        "muninn",
+        "assistant",
+    ]
+    assert lines[2]["content"] == BROKEN_JSON
+    assert lines[3]["content"] == send_back_text(BROKEN_JSON)
+    assert lines[4]["content"] == GOOD_JSON
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls, record.status) == (
+        1,
+        2,
+        SubagentStatus.DONE,
+    )
+    sent = env.requests("research")[1].messages[-1]
+    assert isinstance(sent, HumanMessage)
+    assert sent.text == send_back_text(BROKEN_JSON)
+
+
+def test_a_reply_that_never_parses_reaches_the_main_agent_after_two_send_backs(env: Env) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == f"{unparsed_line(BROKEN_JSON)}\n\n{BROKEN_JSON}"
+    assert len(env.requests("research")) == 3
+    lines = sub_agent_lines(env, run)
+    assert [line["role"] for line in lines].count("muninn") == 2
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+
+
+def test_a_reply_fixed_by_the_second_send_back_goes_on_without_muninns_line(env: Env) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, BROKEN_JSON + "}}", GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I read app.py and found nothing.",
+        "",
+        "[note] nothing in app.py, see {config}",
+        "[1, 2",
+        "```python\nprint(1)\n```\nThe handler prints and returns.",
+        '```js\n{ "a": 1, }\n```\nThe handler returns an object.',
+        "```python\n{'a': 1}\n```\nThe handler returns a dict.",
+        '```jsonc\n{"a": 1, // note\n}\n```\nThe handler returns an object.',
+    ],
+)
+def test_a_reply_in_prose_goes_on_unchanged_with_no_extra_model_call(env: Env, reply: str) -> None:
+    env.script.sub = replies_by_send_back(reply)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == reply
+    assert len(env.requests("research")) == 1
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 0
+
+
+def test_prose_around_a_json_value_goes_on_unchanged(env: Env) -> None:
+    reply = f"Here is my verdict: {GOOD_JSON} Hope that helps."
+    env.script.sub = replies_by_send_back(reply)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == reply
+    assert len(env.requests("research")) == 1
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 0
+
+
+@pytest.mark.parametrize("reply", [GOOD_JSON, f"\n  {GOOD_JSON}\n", "[1, 2, 3]", "[]"])
+def test_a_reply_that_is_one_valid_json_value_goes_on_unchanged(env: Env, reply: str) -> None:
+    env.script.sub = replies_by_send_back(reply)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == reply
+    assert len(env.requests("research")) == 1
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 0
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        BROKEN_JSON,
+        f"\n\n   {BROKEN_JSON}",
+        f"{GOOD_JSON}\nand more",
+        "{}}",
+    ],
+)
+def test_a_reply_that_begins_with_a_json_value_and_does_not_parse_is_sent_back(
+    env: Env, broken: str
+) -> None:
+    env.script.sub = replies_by_send_back(broken, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    assert sub_agent_lines(env, run)[3]["content"] == send_back_text(broken)
+
+
+@pytest.mark.parametrize("fenced", [f"```json\n{GOOD_JSON}\n```", f"  ```\n{GOOD_JSON}\n```\n"])
+def test_a_reply_in_a_code_fence_is_sent_back(env: Env, fenced: str) -> None:
+    env.script.sub = replies_by_send_back(fenced, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    assert sub_agent_lines(env, run)[3]["content"] == send_back_text(fenced)
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 1
+
+
+@pytest.mark.parametrize("tag", ["JSON", "Json"])
+def test_a_code_fence_tagged_json_in_any_case_is_sent_back(env: Env, tag: str) -> None:
+    fenced = f"```{tag}\n{BROKEN_JSON}\n```"
+    env.script.sub = replies_by_send_back(fenced, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 1
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_reply_with_a_constant_that_json_does_not_have_is_sent_back(
+    env: Env, constant: str
+) -> None:
+    broken = f'{{"verdict": "needs_validation", "line": {constant}}}'
+    env.script.sub = replies_by_send_back(broken, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    assert sub_agent_lines(env, run)[3]["content"] == send_back_text(broken)
+    assert parser_message(broken) == f"{constant} is not a JSON value"
+
+
+@pytest.mark.parametrize(
+    "second",
+    ["", "I cannot help with that.", f"Here is the fix: {GOOD_JSON} Hope that helps.", "[note] x"],
+)
+def test_a_reply_after_a_send_back_must_be_one_json_value_whatever_it_begins_with(
+    env: Env, second: str
+) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, second, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+    assert sub_agent_lines(env, run)[5]["content"] == send_back_text(second)
+
+
+@pytest.mark.parametrize("second", ["", "I cannot help with that."])
+def test_a_reply_that_is_still_not_json_after_both_send_backs_gets_muninns_line(
+    env: Env, second: str
+) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, second)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == f"{unparsed_line(second)}\n\n{second}"
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+
+
+def failing_after_the_first_reply(first: str) -> Turn:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if sum(isinstance(message, HumanMessage) for message in messages) == 1:
+            return text(first)
+        raise ModelCallError("API call failed: overloaded")
+
+    return answer
+
+
+def test_a_failed_send_back_call_gives_the_main_agent_the_reply_the_sub_agent_had(
+    env: Env,
+) -> None:
+    env.script.sub = failing_after_the_first_reply(BROKEN_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == f"{unparsed_line(BROKEN_JSON)}\n\n{BROKEN_JSON}"
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.status is SubagentStatus.DONE
+    assert record.send_backs == 1
+
+
+def test_a_critic_reply_in_a_code_fence_survives_a_failed_send_back_call(env: Env) -> None:
+    fenced = f"```json\n{critic_reply()}\n```"
+    env.script.critic = [fenced, ModelCallError("API call failed: overloaded")]
+    env.script.main = [complete_writes]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 1
+    [_hunter, critic] = env.store.list_subagents(run.id, "audit")
+    assert critic.status is SubagentStatus.DONE
+
+
+def test_a_send_back_keeps_the_notes_about_the_attachments_before_muninns_line(env: Env) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON)
+    env.script.main = [
+        lambda messages: calls(
+            spawn(
+                "UNIT-1 check",
+                agent_id=HUNTER,
+                attachments=[{"path": "/target", "start_line": 1}],
+            )
+        ),
+        lambda messages: valid_output_writes(hunter=False),
+    ]
+
+    env.start()
+
+    lines = main_reply_to_the_spawn(env).split("\n")
+    assert lines[0].startswith("muninn: ")
+    assert lines[1] == unparsed_line(BROKEN_JSON)
+    assert lines[-1] == BROKEN_JSON
+
+
+def test_the_budget_is_checked_before_each_send_back(env: Env) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start(budget=0.20)
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason is not None
+    assert run.stop_reason.startswith("budget of $0.20 reached")
+    assert len(env.requests("research")) == 1
+    assert len(env.requests("main")) == 1
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.status is SubagentStatus.FAILED
+
+
+def test_a_send_back_runs_inside_a_budget_that_still_has_room(env: Env) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start(budget=5.0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(env.requests("research")) == 2
+    assert env.node(run).cost_usd == pytest.approx(priced(env.model.requests, "scripted"))
+
+
+def test_a_sub_agent_that_needed_no_send_back_is_counted_as_zero(env: Env) -> None:
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 0
+    assert "muninn" not in [line["role"] for line in sub_agent_lines(env, run)]
+
+
+def test_a_critic_reply_that_does_not_parse_goes_back_to_the_critic(env: Env) -> None:
+    clean = critic_reply()
+    env.script.critic = [clean[:-1], clean]
+    env.script.main = [complete_writes]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    [hunter, critic] = env.store.list_subagents(run.id, "audit")
+    assert (hunter.send_backs, critic.send_backs) == (0, 1)

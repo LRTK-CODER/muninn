@@ -629,3 +629,25 @@ def test_a_sub_agent_record_stored_without_model_retries_still_loads(
     [record] = started.list_subagents(RUN_ID, "audit")
 
     assert record.model_retries == 0
+
+
+def test_a_sub_agent_record_keeps_its_send_backs(started: LocalRunStore) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1, send_backs=2))
+
+    [record] = started.list_subagents(RUN_ID, "audit")
+
+    assert record.send_backs == 2
+
+
+def test_a_sub_agent_record_stored_without_send_backs_still_loads(
+    started: LocalRunStore, muninn_home: Path
+) -> None:
+    started.save_subagent(RUN_ID, "audit", subagent(1))
+    [path] = muninn_home.rglob("agent.json")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored.pop("send_backs", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [record] = started.list_subagents(RUN_ID, "audit")
+
+    assert record.send_backs == 0

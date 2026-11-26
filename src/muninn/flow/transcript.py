@@ -20,7 +20,8 @@ class Transcript:
     at its own price and adds each of them to the node's totals as well.
 
     `model_retries` counts the retries of this conversation's own model calls, not those of a
-    sub-agent. `cost_usd` is None once any model reply carried no usage data. `usage` returns the
+    sub-agent. `send_backs` counts the replies muninn sent back to this conversation's agent.
+    `cost_usd` is None once any model reply carried no usage data. `usage` returns the
     subscription usage the model reported most recently.
     """
 
@@ -48,6 +49,7 @@ class Transcript:
         self.tool_calls = 0
         self.model_calls = 0
         self.model_retries = 0
+        self.send_backs = 0
         self.cost_usd: float | None = 0.0
 
     def subagent(
@@ -116,6 +118,9 @@ class Transcript:
         if cost_unknown:
             self.forget_cost()
         self._write({"role": "retry", "content": note, "at": datetime.now(UTC).isoformat()})
+
+    def sent_back(self) -> None:
+        self.send_backs += 1
 
     def count(self, message: AIMessage) -> JsonObject:
         """Add a reply's usage and cost to the totals and the allowance, and return them.
