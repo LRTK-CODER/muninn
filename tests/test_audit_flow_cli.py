@@ -308,7 +308,8 @@ def test_run_show_does_not_read_the_rest_of_a_huge_report_into_memory(audited: A
 def test_run_show_says_when_a_finished_audit_wrote_no_report(
     server: FakeCodex, muninn_home: Path, tmp_path: Path
 ) -> None:
-    files = without(output_files({"run_status": "complete"}, REPORT), REPORT_NAME)
+    metadata = {"run_status": "incomplete", "incomplete_reason": "the budget of the run ran out"}
+    files = without(output_files(metadata, REPORT), REPORT_NAME)
     audited = run_audit_flow(server, muninn_home, tmp_path, files)
 
     shown = audited.show()
