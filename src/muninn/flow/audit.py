@@ -1138,7 +1138,8 @@ class _StopGate:
       audit that closed its work in reply to that message is not ended: the critic comes next.
 
     After the hunting time, muninn runs no critic: with nothing open the gate ends, and the audit
-    keeps the status the agent wrote.
+    keeps the status the agent wrote. A critic whose reply comes after the time is over sends
+    nothing back, and one that gave no readable reply is not asked again.
 
     Every message goes through the output check again, and a critic that gives no readable reply
     twice fails the node.
@@ -1187,10 +1188,11 @@ class _StopGate:
                 continue
             listed = None
             idle = 0
-            if self._subagents.hunting_over():
+            asked = None if self._subagents.hunting_over() else self._ask()
+            if asked is None:
                 return self._ended(check, work_rounds, corrections, reply)
-            reply = self._ask()
-            if reply.clean:
+            reply = asked
+            if reply.clean or self._subagents.hunting_over():
                 return self._ended(check, work_rounds, corrections, reply)
             if corrections == self._rounds:
                 check = self._end_with_critic_not_clean(check, reply, corrections)
@@ -1254,7 +1256,8 @@ class _StopGate:
             f"{INCOMPLETE_REASON}."
         )
 
-    def _ask(self) -> _CriticReply:
+    def _ask(self) -> _CriticReply | None:
+        """The critic's reply, or None when the hunting time ended before it gave a readable one."""
         replies: list[str] = []
         for _ in range(2):
             prompt, attachments = self._request()
@@ -1262,6 +1265,8 @@ class _StopGate:
             read = None if spawned.failed else _critic_reply(spawned.text)
             if read is not None:
                 return read
+            if self._subagents.hunting_over():
+                return None
             replies.append(spawned.text)
         last = " ".join(replies[-1].split())[:MAX_UNREADABLE_CHARACTERS]
         raise AuditOutputRefusedError(

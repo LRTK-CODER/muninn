@@ -14,6 +14,7 @@ from test_running_audit_nodes import (
     Turn,
     audit_result,
     calls,
+    critic_reply,
     failing_first,
     hunter_sub,
     hunting,
@@ -33,7 +34,7 @@ from audit_fixtures import ALL_REFS, needs_node, new_unit_arguments
 from muninn.cli.app import app
 from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus, SubagentStatus
-from muninn.core.results import AuditOutput
+from muninn.core.results import AuditOutput, CoverageCritic
 from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, run_audit
 from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
 
@@ -362,6 +363,50 @@ def test_before_the_limit_the_gate_runs_the_critic_as_before(env: Env, clock: Cl
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert env.script.critic_calls == 1
+
+
+class LateCritic(list[str | Exception]):
+    """Critic replies that pass the limit while each of them is being given."""
+
+    def __init__(self, clock: Clock, *replies: str) -> None:
+        super().__init__(replies)
+        self.clock = clock
+
+    def __getitem__(self, index: Any) -> Any:
+        self.clock.pass_minutes(11)
+        return super().__getitem__(index)
+
+
+@needs_node
+def test_a_critic_that_returns_after_the_limit_sends_nothing_back(env: Env, clock: Clock) -> None:
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md")]
+    env.script.critic = LateCritic(clock, critic_reply(missing=1))
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 1
+    assert env.script.critic_calls == 1
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic == CoverageCritic(corrections=0, missing_units=1, reassign_ids=0)
+
+
+@needs_node
+def test_a_critic_that_gives_an_unreadable_reply_after_the_limit_is_not_asked_again(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md")]
+    env.script.critic = LateCritic(clock, "no json at all", "no json at all")
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.script.critic_calls == 1
+    assert len(muninn_messages(env, run)) == 1
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic is None
 
 
 @needs_node
