@@ -7,7 +7,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -70,7 +76,7 @@ MAX_SEND_BACKS = 2
 CRITIC_SECTION = "## Coverage-critic waves"
 CRITIC_SOURCE = "HUNTING.md"
 INCOMPLETE_REASON = "coverage_critic_not_clean"
-_CLAIMS_TO_BE_JSON = re.compile(r"\s*(```[A-Za-z]*\s*)?\{")
+_CLAIMS_TO_BE_JSON = re.compile(r"\s*(```(?i:json)?\s*)?\{")
 MAX_UNREADABLE_CHARACTERS = 200
 
 CRITIC_PROMPT = """\
@@ -451,7 +457,8 @@ class _Meter:
             self._recorded.add(key)
             role = (
                 "muninn"
-                if (conversation, message.text) in self._from_muninn
+                if isinstance(message, HumanMessage)
+                and (conversation, message.text) in self._from_muninn
                 else _role(message, conversation)
             )
             self._conversations[conversation].add(role, message)
@@ -581,7 +588,7 @@ class _Subagents:
                 self._save(_ended(record, transcript, status, error))
 
             try:
-                reply, problem = self._converse(spec, message)
+                reply, problem, unfixed = self._converse(spec, message)
             except ModelCallError as error:
                 end(SubagentStatus.FAILED, str(error))
                 first_line = (str(error).splitlines() or [""])[0]
@@ -592,23 +599,29 @@ class _Subagents:
                 end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
                 raise
-            end(SubagentStatus.DONE)
+            end(SubagentStatus.DONE, unfixed)
             return _Spawned(_noted(attached.notes, problem, reply), failed=False)
 
-    def _converse(self, spec: AgentSpec, message: str) -> tuple[str, str | None]:
-        """The sub-agent's final reply, and why it is not JSON when it begins like JSON and the
-        agent did not fix it in MAX_SEND_BACKS send-backs."""
+    def _converse(self, spec: AgentSpec, message: str) -> tuple[str, str | None, str | None]:
+        """The sub-agent's final reply, why it is not JSON when it begins like JSON and the agent
+        did not fix it in MAX_SEND_BACKS send-backs, and the error of a send-back call that
+        failed. Then the reply is the last one the sub-agent gave. Once muninn has sent a reply
+        back, every reply must be one JSON value, whatever it begins with."""
         conversation = self._engine.open(spec, self._meter)
         reply = conversation.send(message)
-        problem = _not_json(reply)
+        problem = _not_json(reply, strict=False)
         for _ in range(MAX_SEND_BACKS):
             if problem is None:
                 break
             request = _send_back(problem)
             self._meter.sent_back(spec.name, request)
-            reply = conversation.send(request)
-            problem = _not_json(reply)
-        return reply, problem
+            try:
+                reply_again = conversation.send(request)
+            except ModelCallError as error:
+                return reply, problem, str(error)
+            reply = reply_again
+            problem = _not_json(reply, strict=True)
+        return reply, problem, None
 
     def tool(self) -> BaseTool:
         return StructuredTool.from_function(
@@ -626,22 +639,27 @@ def _noted(notes: Sequence[str], problem: str | None, reply: str) -> str:
     lines = list(notes)
     if problem is not None:
         lines.append(
-            f"the reply below is not valid JSON: {problem}. muninn sent it back to the "
-            "sub-agent twice and it did not fix it."
+            f"the reply below is not valid JSON: {problem}. muninn asked the sub-agent to "
+            "correct it and did not get valid JSON."
         )
     if not lines:
         return reply
     return "".join(f"muninn: {line}\n" for line in lines) + f"\n{reply}"
 
 
-def _not_json(reply: str) -> str | None:
-    """Why a reply that begins with a brace, bare or inside a code fence, is not one JSON value,
-    or None for any other reply and for a reply that is. Prose can begin with a bracket or with
-    a quoted code block, so neither makes a reply a claim to be JSON."""
-    if not _CLAIMS_TO_BE_JSON.match(reply):
+def _constant(constant: str) -> object:
+    raise ValueError(f"{constant} is not a JSON value")
+
+
+def _not_json(reply: str, *, strict: bool) -> str | None:
+    """Why a reply is not one JSON value, or None when it is. Unless `strict`, only a reply that
+    begins with a brace, bare or inside an untagged or json code fence, is checked: prose can
+    begin with a bracket or with a quoted code block, so neither makes a reply a claim to be
+    JSON."""
+    if not strict and not _CLAIMS_TO_BE_JSON.match(reply):
         return None
     try:
-        json.loads(reply)
+        json.loads(reply, parse_constant=_constant)
     except (ValueError, RecursionError) as error:
         return str(error)
     return None
