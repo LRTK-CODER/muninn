@@ -4248,6 +4248,7 @@ KEPT_TOOLS = (
     "coverage_id",
     *LEDGER_TOOL_NAMES,
     "spawn_subagent",
+    "verify_candidates",
 )
 
 

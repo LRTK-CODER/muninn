@@ -1,0 +1,492 @@
+import json
+import threading
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from enum import StrEnum
+from itertools import count
+from pathlib import Path
+from typing import Any, Protocol
+
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel, Field
+
+from muninn.core.audit import fingerprint_problems
+from muninn.core.ledger import SHOWN_ID_CHARACTERS, Record, Unit, shown
+from muninn.core.models import SubagentRole
+from muninn.core.replies import ReplyKind, Verdict, read_hunter, read_verdict, reply_kind
+from muninn.core.results import plural
+from muninn.flow.audit_check import read_open_work, read_units_and_records
+from muninn.flow.folders import Attached, Attachment, reply_tool
+from muninn.flow.ledger_tools import MAX_REASON_CHARACTERS, MAX_REPORTED_CHARACTERS, LedgerTools
+from muninn.flow.replies import Replies
+
+CANDIDATE_VERIFIER = "candidate-verifier"
+MAX_SHOWN_FINGERPRINTS = 10
+LEFT_OUT_CHARACTERS = 40
+MAX_REFUSED_FINGERPRINTS = 5
+
+
+class Kind(StrEnum):
+    """How the reply of one verifier ended, in the order the summary counts them."""
+
+    APPLIED = "applied"
+    OTHER_FINGERPRINT = "other fingerprint"
+    REFUSED = "refused"
+    UNREADABLE = "unreadable"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """A fingerprint to verify, and the text muninn adds to the shared prompt for it."""
+
+    fingerprint: str
+    material: str
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """What one verifier did: what it decided when its reply could be read, whether muninn applied
+    it, why not when it did not, and where the reply is kept."""
+
+    fingerprint: str
+    agent_id: str
+    kind: Kind
+    decision: str | None = None
+    reason: str | None = None
+    path: str | None = None
+
+
+_STATUS: Mapping[Kind, str] = {
+    Kind.APPLIED: "applied",
+    Kind.OTHER_FINGERPRINT: "not applied, {reason}",
+    Kind.REFUSED: "not applied, refused: {reason}",
+    Kind.UNREADABLE: "not applied, unreadable: {reason}",
+    Kind.FAILED: "failed: {reason}",
+}
+_NOTES: Mapping[Kind, str] = {
+    Kind.OTHER_FINGERPRINT: (
+        "A reply about another fingerprint is applied to nothing. Read it at the path of its "
+        "line, as the skill says."
+    ),
+}
+_RETRY = (Kind.REFUSED, Kind.UNREADABLE, Kind.FAILED)
+_EXPECTED: Mapping[ReplyKind, str] = {
+    ReplyKind.CANDIDATE_VERIFIER: (
+        "it needs a decision of confirmed, needs_validation or rejected, and a record"
+    ),
+}
+
+
+def summary(tool: str, outcomes: Sequence[Outcome], notes: Sequence[str] = ()) -> str:
+    """One line with the counts, one line for each outcome in the order given, and a note for each
+    kind of outcome that needs the main agent to act. The lines are cut to what the other tools of
+    the ledger report, and the notes stay."""
+    counts = Counter(outcome.kind for outcome in outcomes)
+    head = f"{tool}: {plural(len(outcomes), 'verifier')} ran: " + ", ".join(
+        f"{counts[kind]} {kind.value}" for kind in Kind if counts[kind]
+    )
+    tail = [_NOTES[kind] for kind in Kind if kind in _NOTES and counts[kind]]
+    retry = [outcome.fingerprint for outcome in outcomes if outcome.kind in _RETRY]
+    if retry:
+        extra = len(retry) - MAX_SHOWN_FINGERPRINTS
+        listed = ", ".join(retry[:MAX_SHOWN_FINGERPRINTS]) + (f" +{extra}" if extra > 0 else "")
+        tail.append(f"To run a fresh verifier for these, call {tool} again with only: {listed}")
+    tail += [f"muninn: {note}" for note in notes]
+    room = MAX_REPORTED_CHARACTERS - len("\n".join([head, *tail])) - LEFT_OUT_CHARACTERS
+    lines: list[str] = []
+    for outcome in outcomes:
+        line = _line(outcome)
+        room -= len(line) + 1
+        if room < 0:
+            lines.append(f"and {len(outcomes) - len(lines)} more lines left out")
+            break
+        lines.append(line)
+    return "\n".join([head, *lines, *tail])
+
+
+def _line(outcome: Outcome) -> str:
+    status = _STATUS[outcome.kind].format(reason=outcome.reason or "")
+    return (
+        f"{outcome.fingerprint} | {outcome.agent_id} | {outcome.decision or 'no decision'} | "
+        f"{status} | {outcome.path or 'no reply kept'}"
+    )
+
+
+def candidate_targets(
+    units: Sequence[Unit],
+    records: Sequence[Record],
+    open_fingerprints: Sequence[str],
+    wanted: Sequence[str],
+    replies: Replies,
+) -> list[Target]:
+    """The candidates to verify, in fingerprint order. With no `wanted`, these are the
+    `open_fingerprints`: what the stop gate calls open. Otherwise they are `wanted`, also when a
+    record exists, and a fingerprint that no unit lists, live or archived, refuses all of them."""
+    if not wanted:
+        names = sorted(open_fingerprints)
+    else:
+        names = sorted(set(wanted))
+        unknown = [name for name in names if _unlisted(name, units)]
+        if unknown:
+            extra = len(unknown) - MAX_REFUSED_FINGERPRINTS
+            listed = ", ".join(
+                repr(shown(name, SHOWN_ID_CHARACTERS))
+                for name in unknown[:MAX_REFUSED_FINGERPRINTS]
+            ) + (f" and {extra} more" if extra > 0 else "")
+            raise ValueError(
+                f"no unit of the coverage ledger lists {listed}, in its state now or in an "
+                "archived attempt, so no verifier started; give fingerprints that a unit lists"
+            )
+    return [Target(name, _candidate_material(name, units, replies)) for name in names]
+
+
+def _unlisted(fingerprint: str, units: Sequence[Unit]) -> bool:
+    return bool(fingerprint_problems([{"fingerprint": fingerprint}], list(units), complete=False))
+
+
+@dataclass(frozen=True, slots=True)
+class _Listing:
+    """What a unit, or an archived attempt of it, holds for a fingerprint: the unit, its state, its
+    owner and what its owner checked."""
+
+    coverage_id: str
+    state: str
+    agent_id: str | None
+    reviewed_paths: Sequence[Any]
+    checks: Sequence[Any]
+
+
+def _candidate_material(fingerprint: str, units: Sequence[Unit], replies: Replies) -> str:
+    listings = _listings(fingerprint, units)
+    lines = [f"muninn adds the material of the candidate {fingerprint}."]
+    if listings:
+        lines.append("\nUnits of the coverage ledger that list it:")
+    for listing in listings:
+        owner = listing.agent_id or "no one"
+        lines.append(f"- unit {listing.coverage_id}, {listing.state}, owner {owner}")
+        lines.append(f"  reviewed_paths: {json.dumps(listing.reviewed_paths, ensure_ascii=False)}")
+        lines.append(f"  checks: {json.dumps(listing.checks, ensure_ascii=False)}")
+    owners = list(dict.fromkeys(listing.agent_id for listing in listings if listing.agent_id))
+    lines.append("")
+    for owner in owners:
+        entry = _entry(replies.read(owner), fingerprint)
+        if entry is not None:
+            lines.append(f"The candidate entry in the reply of {owner} ({replies.path_of(owner)}):")
+            lines.append(_json(entry))
+            return "\n".join(lines)
+    lines.append(
+        "muninn found no entry for this candidate in the kept reply of "
+        + (", ".join(owners) if owners else "an owner of these units")
+        + "."
+    )
+    return "\n".join(lines)
+
+
+def _listings(fingerprint: str, units: Sequence[Unit]) -> list[_Listing]:
+    """The units that list the fingerprint now. When none does, the archived attempts that list
+    it. The checks a unit holds that its owner did not make, such as a verifier's source check, are
+    left out: a verifier gets no other verifier's conclusion."""
+    live = [
+        _Listing(
+            unit["coverage_id"],
+            str(unit.get("status")),
+            _owner(unit),
+            unit.get("reviewed_paths") or [],
+            _own_checks(unit),
+        )
+        for unit in units
+        if fingerprint in (unit.get("result_fingerprints") or [])
+    ]
+    if live:
+        return live
+    return [
+        _Listing(
+            unit["coverage_id"],
+            f"{attempt.get('status')}, archived attempt",
+            _owner(attempt),
+            attempt.get("reviewed_paths") or [],
+            _own_checks(attempt),
+        )
+        for unit in units
+        for attempt in unit.get("attempts") or []
+        if isinstance(attempt, dict) and fingerprint in (attempt.get("result_fingerprints") or [])
+    ]
+
+
+def _owner(entry: Mapping[str, Any]) -> str | None:
+    owner = entry.get("agent_id")
+    return owner if isinstance(owner, str) else None
+
+
+def _own_checks(entry: Mapping[str, Any]) -> list[Any]:
+    owner = _owner(entry)
+    return [
+        check
+        for check in entry.get("local_checks") or []
+        if owner is None or not isinstance(check, dict) or check.get("agent_id") == owner
+    ]
+
+
+def _entry(reply: str | None, fingerprint: str) -> object | None:
+    """The candidate of a hunter's reply with this fingerprint, or None."""
+    if reply is None:
+        return None
+    try:
+        hunter = read_hunter(json.loads(reply))
+    except ValueError:
+        return None
+    return next(
+        (
+            candidate
+            for candidate in hunter.candidates
+            if isinstance(candidate, dict) and candidate.get("fingerprint") == fingerprint
+        ),
+        None,
+    )
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, indent=2, ensure_ascii=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    verdict: Verdict
+    reason: str
+
+
+def _read(reply: str | None, kind: ReplyKind) -> _Read | str:
+    """The verdict of a verifier's reply of this kind and the reason it gave, or why the reply
+    cannot be read as one."""
+    if reply is None:
+        return "no reply was kept"
+    try:
+        value = json.loads(reply)
+    except (ValueError, RecursionError):
+        return "the reply is not one JSON value"
+    if reply_kind(value) is not kind:
+        return f"the reply does not read as a {kind.value}'s: {_EXPECTED[kind]}"
+    try:
+        verdict = read_verdict(value)
+    except ValueError as error:
+        return str(error)
+    reason = value.get("reason")
+    return _Read(verdict, reason if isinstance(reason, str) else "")
+
+
+class Started(Protocol):
+    """What a sub-agent that muninn started returned: the text for the main agent, and whether it
+    reports a sub-agent that did not start or did not finish."""
+
+    @property
+    def text(self) -> str: ...
+
+    @property
+    def failed(self) -> bool: ...
+
+
+class Subagents(Protocol):
+    def agent_ids(self) -> frozenset[str]: ...
+
+    def attach(self, attachments: Sequence[Attachment]) -> Attached:
+        """The text of the attachments. Raises ValueError for one muninn cannot attach."""
+        ...
+
+    def start_verifier(self, role: SubagentRole, message: str, agent_id: str) -> Started:
+        """Run a sub-agent whose reply must be one JSON value from the first reply."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Tool:
+    name: str
+    role: SubagentRole
+    prefix: str
+    nothing: str
+
+
+_CANDIDATES = _Tool(
+    "verify_candidates",
+    "general",
+    CANDIDATE_VERIFIER,
+    "no fingerprint that a unit lists is without a record, so no verifier started",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Ran:
+    target: Target
+    agent_id: str
+    started: Started
+
+
+class VerifyArguments(BaseModel):
+    prompt: str = Field(
+        description="The task every verifier gets, as the skill's verifier prompt says. muninn "
+        "adds the material of each target after it."
+    )
+    attachments: list[Attachment] = Field(
+        default_factory=list,
+        description="Files, or line ranges of files, whose text muninn appends once to the "
+        "prompt of every verifier, as spawn_subagent does.",
+    )
+    fingerprints: list[str] | None = Field(
+        default=None,
+        description="The fingerprints to verify. Leave it out to verify every target, or give "
+        "only the fingerprints to run again with a fresh verifier.",
+    )
+
+
+class Verifiers:
+    """The tools that start the verifiers of an audit whose ledger muninn keeps, all with one call,
+    and run them together: no more than `limit` at once, the limit of the sub-agents of the node.
+
+    Each verifier goes down the same path as a sub-agent that spawn_subagent starts, so its
+    conversation, its cost and its kept reply are as for any other. muninn decides no verdict: it
+    applies what `apply_reply` applies, and reports the rest.
+    """
+
+    def __init__(
+        self,
+        output: Path,
+        replies: Replies,
+        ledger: LedgerTools,
+        subagents: Subagents,
+        limit: int,
+    ) -> None:
+        self._output = output
+        self._replies = replies
+        self._ledger = ledger
+        self._subagents = subagents
+        self._limit = limit
+
+    def verify_candidates(
+        self,
+        prompt: str,
+        attachments: list[Attachment] | None = None,
+        fingerprints: list[str] | None = None,
+    ) -> str:
+        units, records = read_units_and_records(self._output)
+        open_fingerprints = [
+            found.fingerprint for found in read_open_work(self._output).fingerprints
+        ]
+        targets = candidate_targets(
+            units, records, open_fingerprints, fingerprints or [], self._replies
+        )
+        return self._verify(_CANDIDATES, targets, prompt, attachments, self._candidate_outcome)
+
+    def tools(self) -> list[BaseTool]:
+        shared = (
+            "Takes one prompt, attachments and optionally fingerprints, starts one verifier for "
+            "each target, runs them together, and returns one summary with a line for each: the "
+            "fingerprint, the verifier's agent_id, its decision, whether muninn applied its reply "
+            "or why not, and the path of its reply. muninn adds each target's own material to the "
+            "prompt, decides no verdict, and refuses a reply that is not one JSON value after two "
+            "send-backs."
+        )
+        return [
+            reply_tool(
+                self.verify_candidates,
+                "Start a general verifier for each fingerprint that a unit lists with no record, "
+                "or for the fingerprints you give, also when a record exists. A target's material "
+                "is the checks of the units that list it and its entry in its hunter's reply. A "
+                "reply that gives the target's fingerprint is applied by the rules of "
+                f"apply_reply; one with another fingerprint is not. {shared}",
+                VerifyArguments,
+            ),
+        ]
+
+    def _verify(
+        self,
+        tool: _Tool,
+        targets: Sequence[Target],
+        prompt: str,
+        attachments: Sequence[Attachment] | None,
+        judge: Callable[[_Ran], Outcome],
+    ) -> str:
+        if not targets:
+            return tool.nothing
+        attached = self._subagents.attach(attachments or [])
+        ids = self._ids(tool.prefix, len(targets))
+        ran = self._start_all(
+            tool.role,
+            [(target, agent_id) for target, agent_id in zip(targets, ids, strict=True)],
+            prompt + attached.text,
+        )
+        outcomes = [
+            _failed(item, self._replies) if item.started.failed else judge(item) for item in ran
+        ]
+        return summary(tool.name, outcomes, attached.notes)
+
+    def _ids(self, prefix: str, number: int) -> list[str]:
+        """The agent IDs of the next verifiers: `<prefix>-1` and on, leaving out an ID the run
+        used already."""
+        used = self._subagents.agent_ids()
+        free = (name for n in count(1) if (name := f"{prefix}-{n}") not in used)
+        return [next(free) for _ in range(number)]
+
+    def _start_all(
+        self, role: SubagentRole, jobs: Sequence[tuple[Target, str]], shared: str
+    ) -> list[_Ran]:
+        """Run the verifiers of `jobs` together, and return them in the order given. An error
+        that is not a failed model call, such as the budget or a usage limit, lets the others
+        finish and is raised afterwards, the first one that happened."""
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def work(job: tuple[Target, str]) -> _Ran | None:
+            target, agent_id = job
+            try:
+                started = self._subagents.start_verifier(
+                    role, f"{shared}\n\n{target.material}", agent_id
+                )
+            except BaseException as error:  # noqa: BLE001
+                with lock:
+                    errors.append(error)
+                return None
+            return _Ran(target, agent_id, started)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(self._limit, len(jobs)))) as pool:
+            finished = list(pool.map(work, jobs))
+        if errors:
+            raise errors[0]
+        return [item for item in finished if item is not None]
+
+    def _candidate_outcome(self, ran: _Ran) -> Outcome:
+        fingerprint, agent_id = ran.target.fingerprint, ran.agent_id
+        path = self._replies.path_of(agent_id)
+        read = _read(self._replies.read(agent_id), ReplyKind.CANDIDATE_VERIFIER)
+        if isinstance(read, str):
+            return Outcome(fingerprint, agent_id, Kind.UNREADABLE, reason=_cut(read), path=path)
+        decision = read.verdict.decision
+        if read.verdict.fingerprint != fingerprint:
+            return Outcome(
+                fingerprint,
+                agent_id,
+                Kind.OTHER_FINGERPRINT,
+                decision,
+                f"the reply is about {_cut(read.verdict.fingerprint)}",
+                path,
+            )
+        try:
+            self._ledger.apply_reply(agent_id)
+        except ValueError as error:
+            return Outcome(fingerprint, agent_id, Kind.REFUSED, decision, _cut(str(error)), path)
+        return Outcome(fingerprint, agent_id, Kind.APPLIED, decision, path=path)
+
+
+def _failed(ran: _Ran, replies: Replies) -> Outcome:
+    return Outcome(
+        ran.target.fingerprint,
+        ran.agent_id,
+        Kind.FAILED,
+        reason=_cut(ran.started.text.removeprefix("error: ")),
+        path=replies.path_of(ran.agent_id),
+    )
+
+
+def _cut(text: str) -> str:
+    return shown(text, MAX_REASON_CHARACTERS)

@@ -307,8 +307,13 @@ def write_tools(folders: Folders) -> list[BaseTool]:
     ]
 
 
-def reply_tool(function: Callable[..., str], description: str) -> BaseTool:
-    """A tool for `function`. A refusal or a failed file operation comes back as `error: ...`."""
+def reply_tool(
+    function: Callable[..., str],
+    description: str,
+    args_schema: type[BaseModel] | None = None,
+) -> BaseTool:
+    """A tool for `function`. A refusal or a failed file operation comes back as `error: ...`.
+    Without `args_schema` the arguments are the parameters of `function`."""
 
     @functools.wraps(function)
     def replying(**kwargs: object) -> str:
@@ -322,5 +327,8 @@ def reply_tool(function: Callable[..., str], description: str) -> BaseTool:
             )
 
     return StructuredTool.from_function(
-        func=replying, name=function.__name__, description=description
+        func=replying,
+        name=function.__name__,
+        description=description,
+        args_schema=args_schema,
     )

@@ -51,6 +51,7 @@ from muninn.flow.audit_work import (
     work_message,
 )
 from muninn.flow.folders import (
+    Attached,
     Attachment,
     Folders,
     Root,
@@ -72,6 +73,7 @@ from muninn.flow.ports import (
 from muninn.flow.replies import Replies
 from muninn.flow.tools import SandboxError
 from muninn.flow.transcript import Transcript
+from muninn.flow.verifiers import Verifiers
 
 MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
@@ -388,6 +390,8 @@ def run_audit(  # noqa: PLR0913
     if watch is not None:
         instructions += STOP_NOTICE
     tools = main_tools(folders, task.output, scripts, subagents.tool(), ledger)
+    if ledger is not None and replies is not None:
+        tools += Verifiers(task.output, replies, ledger, subagents, task.node.max_subagents).tools()
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
     check = _settled(
@@ -638,6 +642,7 @@ class _Start:
     number: int
     agent_id: str | None
     given: _Given | None
+    strict: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -713,20 +718,23 @@ class _Subagents:
     ) -> str:
         return self.run(role, prompt, attachments, agent_id, units).text
 
-    def run(
+    def run(  # noqa: PLR0913
         self,
         role: SubagentRole,
         prompt: str,
         attachments: Sequence[Attachment] = (),
         agent_id: str | None = None,
         units: Sequence[str] | None = None,
+        *,
+        strict: bool = False,
     ) -> _Spawned:
         """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
         says that this text reports a sub-agent that did not start or did not finish.
 
         A sub-agent started with an `agent_id` holds that ID for the rest of the run. With `units`,
         they become in_progress for that agent before it starts, and `text` is the summary of what
-        its reply did to them."""
+        its reply did to them. With `strict`, its reply must be one JSON value from the first
+        reply, as for a sub-agent that was given units."""
         if units and (self._ledger is None or agent_id is None):
             return _Spawned(
                 "error: no sub-agent started: units need an agent_id, and an audit whose ledger "
@@ -769,7 +777,7 @@ class _Subagents:
             if agent_id is not None:
                 self._numbers[agent_id] = number
         return self._work(
-            _Start(role, prompt + attached.text, attached.notes, number, agent_id, given)
+            _Start(role, prompt + attached.text, attached.notes, number, agent_id, given, strict)
         )
 
     def _work(self, start: _Start) -> _Spawned:
@@ -801,7 +809,9 @@ class _Subagents:
                 self._save(_ended(record, transcript, status, error))
 
             try:
-                reply, problem, unfixed = self._converse(spec, start.message, given)
+                reply, problem, unfixed = self._converse(
+                    spec, start.message, given, strict=start.strict
+                )
             except ModelCallError as error:
                 end(SubagentStatus.FAILED, str(error))
                 first_line = (str(error).splitlines() or [""])[0]
@@ -869,7 +879,7 @@ class _Subagents:
         return f"; {', '.join(handles)} planned again with no owner" if handles else ""
 
     def _converse(
-        self, spec: AgentSpec, message: str, given: _Given | None = None
+        self, spec: AgentSpec, message: str, given: _Given | None = None, *, strict: bool = False
     ) -> tuple[str, str | None, str | None]:
         """The sub-agent's final reply, why it is not JSON when it begins like JSON and the agent
         did not fix it in MAX_SEND_BACKS send-backs, and the error of a send-back call that
@@ -878,10 +888,11 @@ class _Subagents:
 
         For a sub-agent that was given units, the reply must be one JSON value from the start,
         and it must also fit the units: the same send-backs and the same count ask for a
-        correction of what does not."""
+        correction of what does not. A `strict` sub-agent must give one JSON value from the start
+        too."""
         conversation = self._engine.open(spec, self._meter)
         reply = conversation.send(message)
-        problem = self._problem(reply, given, first=True)
+        problem = self._problem(reply, given, first=True, strict=strict)
         for _ in range(MAX_SEND_BACKS):
             if problem is None:
                 break
@@ -891,17 +902,35 @@ class _Subagents:
             except ModelCallError as error:
                 return reply, problem.reason, str(error)
             reply = reply_again
-            problem = self._problem(reply, given, first=False)
+            problem = self._problem(reply, given, first=False, strict=strict)
         return reply, None if problem is None else problem.reason, None
 
-    def _problem(self, reply: str, given: _Given | None, *, first: bool) -> _Problem | None:
-        reason = _not_json(reply, strict=given is not None or not first)
+    def _problem(
+        self, reply: str, given: _Given | None, *, first: bool, strict: bool
+    ) -> _Problem | None:
+        reason = _not_json(reply, strict=strict or given is not None or not first)
         if reason is not None:
             return _Problem(reason, _send_back(reason))
         if given is None or self._ledger is None:
             return None
         problems = self._ledger.hunter_problems(reply, given.agent_id, given.coverage_ids)
         return _Problem("; ".join(problems), _units_send_back(problems)) if problems else None
+
+    def attach(self, attachments: Sequence[Attachment]) -> Attached:
+        """The text of the attachments, for a call that starts several sub-agents with one prompt.
+        Raises ValueError, which the tool reports, for an attachment muninn cannot attach."""
+        try:
+            return attached_text(self._attachable, attachments)
+        except (SandboxError, ValueError) as error:
+            raise ValueError(f"no sub-agent started: {error}") from error
+        except OSError as error:
+            raise ValueError(
+                f"no sub-agent started: an attachment cannot be read: {error.strerror}"
+            ) from error
+
+    def start_verifier(self, role: SubagentRole, message: str, agent_id: str) -> _Spawned:
+        """Start a verifier: a sub-agent with an agent ID whose reply is one JSON value."""
+        return self.run(role, message, (), agent_id, strict=True)
 
     def tool(self) -> BaseTool:
         description = (

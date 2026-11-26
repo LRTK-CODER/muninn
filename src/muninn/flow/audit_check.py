@@ -4,6 +4,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from muninn.core.audit import (
     ARCHITECTURE_FILE,
@@ -19,6 +20,7 @@ from muninn.core.audit import (
     record_digest,
     unfinished_unit_problems,
 )
+from muninn.core.ledger import Record, Unit
 from muninn.flow.ports import SkillScripts
 
 LEDGER_FILE = "coverage-ledger.json"
@@ -132,6 +134,21 @@ def read_open_work(output_dir: Path, *, stale_report: bool = False) -> OpenWork:
         report=_kind(output_dir / REPORT_FILE) is _Kind.REGULAR,
         stale_report=stale_report,
     )
+
+
+def read_units_and_records(output_dir: Path) -> tuple[list[Unit], list[Record]]:
+    """The units of the coverage ledger and the records of findings.json, each as a list of
+    objects. A file that is absent, not a regular file or not readable as a JSON list counts as
+    empty, and an entry that is not an object is left out."""
+    return _objects(_read_json(output_dir / LEDGER_FILE)), _objects(
+        _read_json(output_dir / FINDINGS_FILE)
+    )
+
+
+def _objects(parsed: object) -> list[dict[str, Any]]:
+    if not isinstance(parsed, list):
+        return []
+    return [entry for entry in parsed if isinstance(entry, dict)]
 
 
 def _stamp(path: Path) -> tuple[int, int, int] | None:
