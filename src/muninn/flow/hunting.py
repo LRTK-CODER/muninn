@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from muninn.core.ledger import Unit
 from muninn.core.replies import planned_again
-from muninn.core.results import HuntingLimit
+from muninn.core.results import HuntingLimit, plural
 
 HUNTING_TIME_OVER = "hunting_time_over"
 SECONDS_PER_MINUTE = 60
@@ -52,7 +52,18 @@ class HuntingTime:
         """The line that tells the main agent the hunting time is over and what muninn did."""
         return (
             f"the hunting time of {_minutes_text(self.minutes)} minutes is over: muninn deferred "
-            f"{self.deferred_units} units with the reason {HUNTING_TIME_OVER} and starts no hunter"
+            f"{plural(self.deferred_units, 'unit')} with the reason {HUNTING_TIME_OVER} and "
+            "starts no hunter"
+        )
+
+    def refusal(self) -> str:
+        """The reply to a spawn_subagent call that gives units after the limit."""
+        return (
+            f"error: no sub-agent started: the hunting time of {_minutes_text(self.minutes)} "
+            f"minutes is over, so muninn starts no hunter. muninn deferred "
+            f"{plural(self.deferred_units, 'unit')} with the reason {HUNTING_TIME_OVER}. Start no "
+            "other hunter and no other coverage critic. Go on to the skill's Phase 3, and state "
+            "in REPORT.md that a time limit ended the pass and which units are deferred."
         )
 
     @property
@@ -104,3 +115,24 @@ def deferred_by_the_limit(unit: Unit) -> Unit:
     deferred["status"] = "deferred"
     deferred["unresolved"] = [HUNTING_TIME_OVER]
     return deferred
+
+
+HUNTING_NOTICE = """
+
+This audit has a hunting time of {minutes} minutes, counted from the start of the audit. \
+ledger_overview and the summary of a hunter say how much of it is left. When it is over, muninn \
+does this itself:
+- spawn_subagent refuses a call that gives units. A hunter that is running ends as before.
+- muninn defers every planned unit with the reason {reason} each time it handles a ledger tool \
+call, and a unit that add_units adds later is deferred at once. After you stop, it defers a unit \
+that is in_progress too.
+- reassign_unit is refused. apply_reply refuses a hunter's reply from a sub-agent that started \
+after the time was over, and still applies the reply of a sub-agent that started before it and the \
+replies of verifiers.
+- muninn does not run its final coverage critic. It still sends back the other open work.
+The result of the audit says that the limit was reached and how many units muninn deferred."""
+
+
+def hunting_notice(minutes: float) -> str:
+    """The part of the main agent's instructions that says what muninn does at the limit."""
+    return HUNTING_NOTICE.format(minutes=_minutes_text(minutes), reason=HUNTING_TIME_OVER)

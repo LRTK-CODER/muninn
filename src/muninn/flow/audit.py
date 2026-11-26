@@ -2,6 +2,7 @@ import contextlib
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -57,6 +58,7 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
+from muninn.flow.hunting import HuntingTime, hunting_notice
 from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
@@ -342,12 +344,13 @@ class _ReportWatch:
         self._held = self._held or self.stale
 
 
-def run_audit(
+def run_audit(  # noqa: PLR0913
     task: AuditTask,
     engine: AgentEngine,
     scripts: SkillScripts,
     transcript: Transcript,
     save_subagent: Callable[[SubagentRun], None],
+    clock: Callable[[], float] = time.monotonic,
 ) -> AuditOutput:
     """Run the main agent until it stops, then check the output folder it wrote.
 
@@ -363,24 +366,33 @@ def run_audit(
 
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
+
+    With `hunting_minutes` on the node, a `HuntingTime` on `clock` (seconds, from the start of this
+    call) ends the hunt: see `HuntingTime`, `LedgerTools` and `_StopGate`.
     """
     meter = _Meter(transcript)
     replies = _replies(task)
     folders = task.folders(
         output_writable=True, replies=None if replies is None else replies.folder
     )
-    ledger = _ledger_tools(task, folders, scripts, replies)
-    subagents = _Subagents(task, engine, meter, save_subagent, ledger, replies)
+    minutes = task.node.hunting_minutes
+    hunting = None if minutes is None else HuntingTime(minutes, clock)
+    ledger = _ledger_tools(task, folders, scripts, replies, hunting)
+    subagents = _Subagents(task, engine, meter, save_subagent, ledger, replies, hunting)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
     if ledger is not None:
         instructions += BOOKKEEPING_NOTICE
+    if hunting is not None:
+        instructions += hunting_notice(hunting.minutes)
     watch = _ReportWatch(task.output) if task.node.critic_rounds > 0 else None
     if watch is not None:
         instructions += STOP_NOTICE
     tools = main_tools(folders, task.output, scripts, subagents.tool(), ledger)
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
-    check = _settled(conversation, task.output, scripts, subagents.agent_ids, watch)
+    check = _settled(
+        conversation, task.output, scripts, subagents.agent_ids, watch, subagents.main_stopped
+    )
     coverage = None
     open_work = None
     if watch is not None and not check.problems and check.run_status is not None:
@@ -398,6 +410,7 @@ def run_audit(
         files=_files(task.output),
         coverage_critic=coverage,
         open_work=open_work,
+        hunting=None if hunting is None else hunting.result(),
         model_retries=transcript.model_retries,
     )
 
@@ -434,30 +447,35 @@ def _replies(task: AuditTask) -> Replies | None:
 
 
 def _ledger_tools(
-    task: AuditTask, folders: Folders, scripts: SkillScripts, replies: Replies | None
+    task: AuditTask,
+    folders: Folders,
+    scripts: SkillScripts,
+    replies: Replies | None,
+    hunting: HuntingTime | None,
 ) -> LedgerTools | None:
     if replies is None:
         return None
     if task.handles is None:
         raise ValueError("an audit whose ledger muninn keeps needs a file for its handles")
-    tools = LedgerTools(folders, task.output, scripts, task.handles, replies)
+    tools = LedgerTools(folders, task.output, scripts, task.handles, replies, hunting)
     tools.start()
     return tools
 
 
-def _settled(
+def _settled(  # noqa: PLR0913
     conversation: AgentConversation,
     output: Path,
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
     watch: _ReportWatch | None,
+    at_stop: Callable[[], None],
 ) -> AuditCheck:
-    check = _checked(output, scripts, started, watch)
+    check = _checked(output, scripts, started, watch, at_stop)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
         if not check.problems:
             break
         conversation.send(_correction(check.problems, round_number))
-        check = _checked(output, scripts, started, watch)
+        check = _checked(output, scripts, started, watch, at_stop)
     return check
 
 
@@ -466,10 +484,13 @@ def _checked(
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
     watch: _ReportWatch | None,
+    at_stop: Callable[[], None],
 ) -> AuditCheck:
     """The output check. The ledger may only name agents that `started` holds when the check runs.
     With a `watch`, the audit is gated: the watch looks at the folder first, at every stop, and
-    the open work of the output is not a problem here, because the stop gate reads it."""
+    the open work of the output is not a problem here, because the stop gate reads it. `at_stop`
+    runs first of all, before the watch looks, because nothing runs while the agent is stopped."""
+    at_stop()
     if watch is not None:
         watch.look()
     check = check_audit_output(
@@ -640,6 +661,7 @@ class _Subagents:
         save: Callable[[SubagentRun], None],
         ledger: LedgerTools | None = None,
         replies: Replies | None = None,
+        hunting: HuntingTime | None = None,
     ) -> None:
         self._task = task
         self._engine = engine
@@ -647,6 +669,7 @@ class _Subagents:
         self._save = save
         self._ledger = ledger
         self._replies = replies
+        self._hunting = hunting
         self._folders = task.folders(output_writable=False)
         self._attachable = task.folders(
             output_writable=False, replies=None if replies is None else replies.folder
@@ -660,6 +683,15 @@ class _Subagents:
         """The agent IDs of the sub-agents started so far, those that failed included."""
         with self._lock:
             return frozenset(self._numbers)
+
+    def hunting_over(self) -> bool:
+        return self._hunting is not None and self._hunting.over()
+
+    def main_stopped(self) -> None:
+        """The main agent has stopped and nothing runs: after the hunting time, defer every unit
+        that is not finished, a unit in progress included."""
+        if self._ledger is not None:
+            self._ledger.defer_after_limit(running=True)
 
     def spawn(
         self,
@@ -700,6 +732,8 @@ class _Subagents:
                 "muninn keeps",
                 failed=True,
             )
+        if units and (late := self._refused_for_time()) is not None:
+            return late
         if agent_id is not None and not is_agent_id(agent_id):
             return _Spawned(
                 f"error: no sub-agent started: agent_id {_shown(agent_id)} is not a canonical "
@@ -733,6 +767,7 @@ class _Subagents:
             number = self.started
             if agent_id is not None:
                 self._numbers[agent_id] = number
+                self._note_start(agent_id)
         return self._work(
             _Start(role, prompt + attached.text, attached.notes, number, agent_id, given)
         )
@@ -767,7 +802,8 @@ class _Subagents:
                 end(SubagentStatus.FAILED, str(error))
                 first_line = (str(error).splitlines() or [""])[0]
                 failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
-                return _Spawned(failure + self._released(given), failed=True)
+                failure += self._released(given)
+                return _Spawned(failure + self._hunting_note(given), failed=True)
             except BaseException as error:
                 end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
@@ -779,8 +815,28 @@ class _Subagents:
                 self._replies.keep(agent_id, reply)
             if given is not None and self._ledger is not None:
                 summary = self._ledger.settle(reply, given.agent_id, given.coverage_ids)
+                summary += self._hunting_note(given)
                 return _Spawned(_noted(start.notes, None, summary), failed=False)
             return _Spawned(_noted(start.notes, problem, reply), failed=False)
+
+    def _refused_for_time(self) -> _Spawned | None:
+        """The refusal of a hunter after the hunting time, which also defers the planned units, or
+        None while the time is open."""
+        if self._hunting is None or not self._hunting.over():
+            return None
+        if self._ledger is not None:
+            self._ledger.defer_after_limit()
+        self._hunting.refuse_hunter()
+        return _Spawned(self._hunting.refusal(), failed=True)
+
+    def _note_start(self, agent_id: str) -> None:
+        if self._hunting is not None:
+            self._hunting.note_start(agent_id)
+
+    def _hunting_note(self, given: _Given | None) -> str:
+        if given is None or self._hunting is None:
+            return ""
+        return f"\n{self._hunting.line()}"
 
     def _released(self, given: _Given | None) -> str:
         if given is None or self._ledger is None:
@@ -1029,6 +1085,13 @@ class _Gated:
     open_work: OpenWorkRounds
 
 
+def _idle_after(listed: frozenset[tuple[str, ...]] | None, work: OpenWork, idle: int) -> int:
+    """The rounds in a row that closed none of the work they were sent, after one more look."""
+    if listed is None:
+        return idle
+    return 0 if listed - work.keys else idle + 1
+
+
 class _StopGate:
     """muninn's own decision whether an audit is over, whatever run_status the agent wrote. It
     starts on an audit that passed the output check.
@@ -1040,16 +1103,19 @@ class _StopGate:
       check runs again after the agent stops. This goes on while a round closes at least one item
       of the list it was sent, stops after MAX_IDLE_WORK_ROUNDS rounds in a row that close none,
       and sends at most MAX_WORK_ROUNDS lists in all.
-    - With nothing open, muninn runs the skill's final coverage critic. It is a research
-      sub-agent started like the main agent's own, so it is recorded, counted against the budget
-      and held to the limit of sub-agents. A clean reply ends the gate, and the audit keeps the
-      status the agent wrote. A reply that names missing units or units to reassign goes back to
-      the main conversation, at most `critic_rounds` times. After each, the work is read again
-      before the critic is asked again.
+    - With nothing open and the hunting time not over, muninn runs the skill's final coverage
+      critic. It is a research sub-agent started like the main agent's own, so it is recorded,
+      counted against the budget and held to the limit of sub-agents. A clean reply ends the
+      gate, and the audit keeps the status the agent wrote. A reply that names missing units or
+      units to reassign goes back to the main conversation, at most `critic_rounds` times. After
+      each, the work is read again before the critic is asked again.
     - Work that is not closed, or a critic that is not clean after the last round, ends the audit
       as unfinished. An audit that says incomplete is accepted as it is. One that says complete
       is told to end as incomplete, and the node fails if it still says complete after that. An
       audit that closed its work in reply to that message is not ended: the critic comes next.
+
+    After the hunting time, muninn runs no critic: with nothing open the gate ends, and the audit
+    keeps the status the agent wrote.
 
     Every message goes through the output check again, and a critic that gives no readable reply
     twice fails the node.
@@ -1080,8 +1146,7 @@ class _StopGate:
         while True:
             work = self._read_work()
             if work:
-                if listed is not None:
-                    idle = 0 if listed - work.keys else idle + 1
+                idle = _idle_after(listed, work, idle)
                 if idle == MAX_IDLE_WORK_ROUNDS or work_rounds == MAX_WORK_ROUNDS:
                     self._watch.hold()
                     if check.run_status != "complete":
@@ -1099,6 +1164,8 @@ class _StopGate:
                 continue
             listed = None
             idle = 0
+            if self._subagents.hunting_over():
+                return self._ended(check, work_rounds, corrections, reply)
             reply = self._ask()
             if reply.clean:
                 return self._ended(check, work_rounds, corrections, reply)
@@ -1141,6 +1208,7 @@ class _StopGate:
             self._scripts,
             self._subagents.agent_ids,
             self._watch,
+            self._subagents.main_stopped,
         )
         if check.problems or check.run_status is None:
             raise AuditOutputRefusedError(check.problems)
