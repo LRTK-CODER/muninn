@@ -2052,7 +2052,7 @@ def test_an_incomplete_audit_without_a_ledger_and_findings_gets_the_open_work_an
     assert "Seed /output/coverage-ledger.json with the coverage units" in first
     assert "This is work round 1." in first
     assert "This is work round 2." in second
-    assert len(env.requests("main")) == 3
+    assert len(env.requests("main")) == 4
     result = audit_result(env, run)
     assert (result.run_status, result.incomplete_reason) == ("incomplete", OWN_REASON)
     assert result.coverage_critic is None
@@ -2741,8 +2741,7 @@ def test_a_complete_audit_whose_work_stays_open_is_told_to_end_as_incomplete(env
     ) in last
     assert critic_requests(env) == []
     result = audit_result(env, run)
-    assert (result.run_status, result.incomplete_reason) == ("incomplete", INCOMPLETE_REASON)
-    assert open_work_of(env, run)["rounds"] == 1
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "open_work_not_closed")
     assert open_work_of(env, run)["rounds"] == 2
     assert open_work_of(env, run)["unfinished_units"] == 1
 

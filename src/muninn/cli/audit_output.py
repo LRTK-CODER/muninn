@@ -9,11 +9,13 @@ import typer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import fail, visible
 from muninn.cli.flow_changes import stored_flow
+from muninn.core.audit import MISSING_UNITS
 from muninn.core.flow import AuditNode
 from muninn.core.models import NodeRun, NodeStatus, Run
 from muninn.core.results import AuditOutput, Findings, parse_result, plural
 
 REPORT_FILE = "REPORT.md"
+MISSING_NAMES = {MISSING_UNITS: "coverage unit"}
 MAX_REPORT_CHARACTERS = 100_000
 
 
@@ -28,6 +30,24 @@ def print_incomplete(store: LocalRunStore, run: Run) -> None:
         if isinstance(output, AuditOutput) and output.run_status == "incomplete":
             reason = " ".join((output.incomplete_reason or "no reason given").split())
             typer.echo(visible(f"Audit node {node.node_id} ended incomplete: {reason}"))
+
+
+def print_open_work(store: LocalRunStore, run: Run) -> None:
+    for node in _audit_nodes(store, run):
+        saved = store.read_node_result(run.id, node.node_id)
+        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        if not isinstance(output, AuditOutput) or output.open_work is None:
+            continue
+        work = output.open_work
+        left = []
+        if work.unfinished_units:
+            left.append(f"{plural(work.unfinished_units, 'unit')} with no result")
+        if work.unrecorded_fingerprints:
+            left.append(f"{plural(work.unrecorded_fingerprints, 'fingerprint')} with no record")
+        left += [f"no {MISSING_NAMES.get(name, name)}" for name in work.missing]
+        end = f"at the end {', '.join(left)}" if left else "nothing open at the end"
+        sent = plural(work.rounds, "work round")
+        typer.echo(visible(f"Open work of audit node {node.node_id}: {sent} sent, {end}"))
 
 
 def print_coverage_critics(store: LocalRunStore, run: Run) -> None:

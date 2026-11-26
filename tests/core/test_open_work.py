@@ -95,7 +95,8 @@ def test_a_fingerprint_that_a_unit_lists_and_no_record_holds_is_open_with_its_un
 def test_an_absent_findings_file_counts_as_no_records() -> None:
     units = [unit("u1", "candidate", "a"), unit("u2", "candidate", "b")]
 
-    for records in (None, [], "not a list", {"fingerprint": "a"}):
+    absent: list[object] = [None, [], "not a list", {"fingerprint": "a"}]
+    for records in absent:
         work = open_work(units, records, architecture=True)
 
         assert [found.fingerprint for found in work.fingerprints] == ["a", "b"]

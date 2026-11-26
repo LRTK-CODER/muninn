@@ -1,11 +1,10 @@
+from muninn.core.audit import OpenFingerprint, OpenUnit, OpenWork
 from muninn.flow.audit_work import (
     last_work_message,
     not_closed_problem,
     open_work_text,
     work_message,
 )
-
-from muninn.core.audit import OpenFingerprint, OpenUnit, OpenWork
 
 FULL = OpenWork(
     missing=("architecture.md", "coverage units"),

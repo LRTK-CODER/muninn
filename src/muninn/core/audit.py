@@ -1,5 +1,6 @@
 import re
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,8 @@ AGENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RESERVED_AGENT_ID = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$")
 MAX_SHOWN_ID_CHARACTERS = 80
 MAX_SHOWN_AGENT_IDS = 5
+ARCHITECTURE_FILE = "architecture.md"
+MISSING_UNITS = "coverage units"
 
 
 class ScriptRun(BaseModel):
@@ -135,6 +138,91 @@ def unfinished_unit_problems(ledger_units: object) -> list[str]:
             "incomplete_reason."
         )
     return _capped(problems)
+
+
+@dataclass(frozen=True, slots=True)
+class OpenUnit:
+    """A ledger unit with no result yet: it is planned or in progress."""
+
+    name: str
+    status: str
+    agent_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class OpenFingerprint:
+    """A fingerprint that a ledger unit lists and findings.json holds no record for."""
+
+    fingerprint: str
+    unit: str
+
+
+@dataclass(frozen=True, slots=True)
+class OpenWork:
+    """What an audit output still shows as unfinished, read from its files.
+
+    `missing` names what the output lacks: ARCHITECTURE_FILE and MISSING_UNITS.
+    """
+
+    missing: tuple[str, ...]
+    units: tuple[OpenUnit, ...]
+    fingerprints: tuple[OpenFingerprint, ...]
+
+    def __bool__(self) -> bool:
+        return bool(self.missing or self.units or self.fingerprints)
+
+    @property
+    def keys(self) -> frozenset[tuple[str, ...]]:
+        """One key for each open item, to tell which items a round closed. The key of a unit holds
+        its status, so a unit that moved from planned to in progress is a closed item and an open
+        one."""
+        return frozenset(
+            [("missing", name) for name in self.missing]
+            + [("unit", unit.name, unit.status) for unit in self.units]
+            + [("fingerprint", found.fingerprint) for found in self.fingerprints]
+        )
+
+
+def open_work(ledger_units: object, records: object, *, architecture: bool) -> OpenWork:
+    """The unfinished work of an audit: a missing architecture file (`architecture` says whether
+    it is there), a ledger with no unit, each unit that is planned or in progress, and each
+    fingerprint that a live unit lists with no record. Archived attempts are not live. Ledger
+    units or records that are not a list count as none. Malformed shapes are skipped: the
+    validators report them.
+    """
+    missing = [] if architecture else [ARCHITECTURE_FILE]
+    if not isinstance(ledger_units, list) or not ledger_units:
+        missing.append(MISSING_UNITS)
+    recorded = set(_recorded_fingerprints(records))
+    return OpenWork(
+        missing=tuple(missing),
+        units=tuple(_open_units(ledger_units)),
+        fingerprints=tuple(
+            OpenFingerprint(fingerprint=fingerprint, unit=unit)
+            for fingerprint, unit in _listed_fingerprints(ledger_units).items()
+            if fingerprint not in recorded
+        ),
+    )
+
+
+def _open_units(ledger_units: object) -> list[OpenUnit]:
+    found: list[OpenUnit] = []
+    if not isinstance(ledger_units, list):
+        return found
+    for index, unit in enumerate(ledger_units):
+        status = unit.get("status") if isinstance(unit, dict) else None
+        if not isinstance(unit, dict) or status not in UNFINISHED_STATUSES:
+            continue
+        coverage_id = unit.get("coverage_id")
+        agent_id = unit.get("agent_id")
+        found.append(
+            OpenUnit(
+                name=coverage_id if isinstance(coverage_id, str) else f"at position {index}",
+                status=status,
+                agent_id=agent_id if isinstance(agent_id, str) else None,
+            )
+        )
+    return found
 
 
 def is_agent_id(value: object) -> bool:

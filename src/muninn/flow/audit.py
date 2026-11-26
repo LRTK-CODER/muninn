@@ -10,7 +10,13 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from muninn.core.audit import MAX_SHOWN_ID_CHARACTERS, AuditCheck, is_agent_id
+from muninn.core.audit import (
+    ARCHITECTURE_FILE,
+    MAX_SHOWN_ID_CHARACTERS,
+    AuditCheck,
+    OpenWork,
+    is_agent_id,
+)
 from muninn.core.errors import (
     BudgetReachedError,
     ModelCallError,
@@ -20,9 +26,16 @@ from muninn.core.errors import (
 from muninn.core.flow import AuditNode
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
-from muninn.core.results import AuditOutput, CoverageCritic, plural
-from muninn.flow.audit_check import check_audit_output, file_problem
+from muninn.core.results import AuditOutput, CoverageCritic, OpenWorkRounds, plural
+from muninn.flow.audit_check import check_audit_output, read_open_work
 from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
+from muninn.flow.audit_work import (
+    MAX_IDLE_WORK_ROUNDS,
+    MAX_WORK_ROUNDS,
+    last_work_message,
+    not_closed_problem,
+    work_message,
+)
 from muninn.flow.folders import (
     Attachment,
     Folders,
@@ -57,7 +70,6 @@ attachment is the section "Coverage-critic waves" of the audit skill."""
 CRITIC_PROMPT_END = """\
 Read the source under /target to judge the coverage as the section says. You write nothing and \
 run nothing. Reply with exactly the JSON that the section requires, and nothing else."""
-ARCHITECTURE_FILE = "architecture.md"
 CRITIC_FILES = (ARCHITECTURE_FILE, "coverage-ledger.json")
 
 ROLE_WORK: Mapping[SubagentRole, str] = {
@@ -96,11 +108,14 @@ output. coverage_id returns the coverage ID of a unit's canonical_refs by the sk
 sort_coverage_ledger puts the units of /output/coverage-ledger.json in the order the validator \
 requires. No other code runs."""
 
-CRITIC_NOTICE = """
+STOP_NOTICE = f"""
 
-After you stop with architecture.md and coverage-ledger.json in /output, muninn runs the skill's \
-final coverage critic itself, whatever run_status you wrote, and sends you its reply when it names \
-missing work. A final critic that has not run yet is therefore no reason to end as incomplete."""
+After you stop, muninn reads {OUTPUT}, whatever run_status you wrote. It sends back the work the \
+output still shows as open: a missing architecture.md, a coverage ledger with no unit, a unit \
+that is planned or in_progress, and a fingerprint that a unit lists with no record in \
+findings.json. When nothing is open, it runs the skill's final coverage critic itself and sends \
+you its reply when it names missing work. A final critic that has not run yet is therefore no \
+reason to end as incomplete."""
 
 SUBAGENT_INSTRUCTIONS = """\
 You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
@@ -227,10 +242,11 @@ def run_audit(
     MAX_CHECK_ROUNDS times. The node fails when the last check still has problems, and at once,
     with no message, when a validator could not run.
 
-    With rounds on the node, an audit that passes the check meets muninn's final coverage critic
-    whatever run_status it wrote, when architecture.md and coverage-ledger.json, the two files the
-    critic reads, are regular files in the output folder: see `_CoverageGate`. An audit that lacks
-    either file is accepted without the critic.
+    With rounds on the node, an audit that passes the check meets muninn's stop gate whatever
+    run_status it wrote: see `_StopGate`. The gate sends the work the output folder still shows
+    as open back to the main agent, and runs muninn's final coverage critic once nothing is open.
+    In that mode the check leaves the open work to the gate, so a unit that is not finished, a
+    fingerprint with no record and a missing architecture.md are not problems of the check.
 
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
@@ -239,20 +255,19 @@ def run_audit(
     subagents = _Subagents(task, engine, meter, save_subagent)
     folders = task.folders(output_writable=True)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
-    if task.node.critic_rounds:
-        instructions += CRITIC_NOTICE
+    gated = task.node.critic_rounds > 0
+    if gated:
+        instructions += STOP_NOTICE
     script_tools = AuditScriptTools(folders, task.output, scripts).tools()
     tools = [*read_tools(folders), *write_tools(folders), *script_tools, subagents.tool()]
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
-    architecture = task.node.critic_rounds > 0
-    check = _settled(
-        conversation, task.output, scripts, subagents.agent_ids, architecture=architecture
-    )
+    check = _settled(conversation, task.output, scripts, subagents.agent_ids, gated=gated)
     coverage = None
-    if task.node.critic_rounds and not check.problems and _critic_can_read(task.output, check):
-        gate = _CoverageGate(task, subagents, conversation, scripts)
-        check, coverage = gate.run(check)
+    open_work = None
+    if gated and not check.problems and check.run_status is not None:
+        gate = _StopGate(task, subagents, conversation, scripts).run(check)
+        check, coverage, open_work = gate.check, gate.coverage, gate.open_work
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
     return AuditOutput(
@@ -264,12 +279,7 @@ def run_audit(
         findings=check.findings,
         files=_files(task.output),
         coverage_critic=coverage,
-    )
-
-
-def _critic_can_read(output: Path, check: AuditCheck) -> bool:
-    return check.run_status is not None and all(
-        file_problem(output / name) is None for name in CRITIC_FILES
+        open_work=open_work,
     )
 
 
@@ -279,14 +289,14 @@ def _settled(
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
     *,
-    architecture: bool,
+    gated: bool,
 ) -> AuditCheck:
-    check = _checked(output, scripts, started, architecture=architecture)
+    check = _checked(output, scripts, started, gated=gated)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
         if not check.problems:
             break
         conversation.send(_correction(check.problems, round_number))
-        check = _checked(output, scripts, started, architecture=architecture)
+        check = _checked(output, scripts, started, gated=gated)
     return check
 
 
@@ -295,18 +305,14 @@ def _checked(
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
     *,
-    architecture: bool,
+    gated: bool,
 ) -> AuditCheck:
     """The output check. The ledger may only name agents that `started` holds when the check runs.
-    With `architecture`, a complete audit must also have the regular file architecture.md, which
-    muninn's final coverage critic reads."""
-    check = check_audit_output(output, scripts, started())
+    With `gated`, the open work of the output is not a problem here: the stop gate reads it."""
+    check = check_audit_output(output, scripts, started(), open_work_is_not_a_problem=gated)
     for run in (check.ledger, check.findings):
         if run is not None and run.did_not_run:
             raise ToolUnavailableError(run.output.strip())
-    problem = file_problem(output / ARCHITECTURE_FILE) if architecture else None
-    if problem is not None and check.run_status == "complete":
-        return check.model_copy(update={"problems": [*check.problems, problem]})
     return check
 
 
@@ -645,19 +651,37 @@ def _coverage(corrections: int, reply: _CriticReply) -> CoverageCritic:
     return CoverageCritic(corrections=corrections, missing_units=missing, reassign_ids=reassign)
 
 
-class _CoverageGate:
-    """muninn's own run of the skill's final coverage critic on an audit that passed the output
-    check, whatever run_status the agent wrote.
+@dataclass(frozen=True, slots=True)
+class _Gated:
+    """How the stop gate ended: the last check, what the critic said last and the work rounds."""
 
-    The critic is a research sub-agent started like the main agent's own, so it is recorded,
-    counted against the budget and held to the limit of sub-agents. A clean reply ends the gate and
-    the audit keeps the status the agent wrote. A reply that names missing units or units to
-    reassign goes back to the main conversation, at most `critic_rounds` times, and every message
-    it sends goes through the output check again; after each one the critic is asked again, even
-    when the agent now says incomplete. After the last round an audit that says incomplete is
-    accepted as it is, and one that says complete is told to end as incomplete. A critic that gives
-    no readable reply twice fails the node, and so does an audit that stays complete after the last
-    message.
+    check: AuditCheck
+    coverage: CoverageCritic | None
+    open_work: OpenWorkRounds
+
+
+class _StopGate:
+    """muninn's own decision whether an audit is over, whatever run_status the agent wrote. It
+    starts on an audit that passed the output check.
+
+    muninn reads the open work of the output folder with no model call: see `read_open_work`.
+
+    - With work open, the list goes back to the main conversation as the next task, and the output
+      check runs again after the agent stops. This goes on while a round closes at least one item
+      of the list it was sent, stops after MAX_IDLE_WORK_ROUNDS rounds in a row that close none,
+      and sends at most MAX_WORK_ROUNDS lists in all.
+    - With nothing open, muninn runs the skill's final coverage critic. It is a research
+      sub-agent started like the main agent's own, so it is recorded, counted against the budget
+      and held to the limit of sub-agents. A clean reply ends the gate, and the audit keeps the
+      status the agent wrote. A reply that names missing units or units to reassign goes back to
+      the main conversation, at most `critic_rounds` times. After each, the work is read again
+      before the critic is asked again.
+    - Work that is not closed, or a critic that is not clean after the last round, ends the audit
+      as unfinished. An audit that says incomplete is accepted as it is. One that says complete
+      is told to end as incomplete, and the node fails if it still says complete after that.
+
+    Every message goes through the output check again, and a critic that gives no readable reply
+    twice fails the node.
     """
 
     def __init__(
@@ -674,35 +698,91 @@ class _CoverageGate:
         self._rounds = task.node.critic_rounds
         self._folders = task.folders(output_writable=False)
 
-    def run(self, check: AuditCheck) -> tuple[AuditCheck, CoverageCritic]:
+    def run(self, check: AuditCheck) -> _Gated:
+        work_rounds = 0
+        idle = 0
+        listed: frozenset[tuple[str, ...]] | None = None
         corrections = 0
+        reply: _CriticReply | None = None
         while True:
+            work = self._read_work()
+            if work:
+                if listed is not None:
+                    idle = 0 if listed - work.keys else idle + 1
+                if idle == MAX_IDLE_WORK_ROUNDS or work_rounds == MAX_WORK_ROUNDS:
+                    check = self._end_with_work_open(check, work, work_rounds)
+                    return self._ended(check, work_rounds, corrections, reply)
+                work_rounds += 1
+                listed = work.keys
+                check = self._send(work_message(work, work_rounds))
+                continue
+            listed = None
+            idle = 0
             reply = self._ask()
             if reply.clean:
-                return check, _coverage(corrections, reply)
-            last = corrections == self._rounds
-            if last and check.run_status != "complete":
-                return check, _coverage(corrections, reply)
-            if last:
-                self._conversation.send(_critic_last_message(reply, self._rounds))
-            else:
-                corrections += 1
-                self._conversation.send(_critic_correction(reply, corrections, self._rounds))
-            check = _settled(
-                self._conversation,
-                self._task.output,
-                self._scripts,
-                self._subagents.agent_ids,
-                architecture=True,
-            )
-            if check.problems or check.run_status is None:
-                raise AuditOutputRefusedError(check.problems)
-            if last:
-                if check.run_status == "complete":
-                    raise AuditOutputRefusedError(
-                        [self._not_incomplete(_coverage(corrections, reply))]
-                    )
-                return check, _coverage(corrections, reply)
+                return self._ended(check, work_rounds, corrections, reply)
+            if corrections == self._rounds:
+                check = self._end_with_critic_not_clean(check, reply, corrections)
+                return self._ended(check, work_rounds, corrections, reply)
+            corrections += 1
+            check = self._send(_critic_correction(reply, corrections, self._rounds))
+
+    def _read_work(self) -> OpenWork:
+        return read_open_work(self._task.output)
+
+    def _ended(
+        self,
+        check: AuditCheck,
+        work_rounds: int,
+        corrections: int,
+        reply: _CriticReply | None,
+    ) -> _Gated:
+        left = self._read_work()
+        return _Gated(
+            check,
+            None if reply is None else _coverage(corrections, reply),
+            OpenWorkRounds(
+                rounds=work_rounds,
+                unfinished_units=len(left.units),
+                unrecorded_fingerprints=len(left.fingerprints),
+                missing=list(left.missing),
+            ),
+        )
+
+    def _send(self, message: str) -> AuditCheck:
+        """Send the message, let the agent work, and check the output again. A check that still
+        has problems after its corrections fails the node."""
+        self._conversation.send(message)
+        check = _settled(
+            self._conversation,
+            self._task.output,
+            self._scripts,
+            self._subagents.agent_ids,
+            gated=True,
+        )
+        if check.problems or check.run_status is None:
+            raise AuditOutputRefusedError(check.problems)
+        return check
+
+    def _end_with_work_open(
+        self, check: AuditCheck, work: OpenWork, work_rounds: int
+    ) -> AuditCheck:
+        if check.run_status != "complete":
+            return check
+        check = self._send(last_work_message(work, work_rounds))
+        if check.run_status == "complete":
+            raise AuditOutputRefusedError([not_closed_problem(self._read_work(), work_rounds)])
+        return check
+
+    def _end_with_critic_not_clean(
+        self, check: AuditCheck, reply: _CriticReply, corrections: int
+    ) -> AuditCheck:
+        if check.run_status != "complete":
+            return check
+        check = self._send(_critic_last_message(reply, self._rounds))
+        if check.run_status == "complete":
+            raise AuditOutputRefusedError([self._not_incomplete(_coverage(corrections, reply))])
+        return check
 
     def _not_incomplete(self, coverage: CoverageCritic) -> str:
         return (
