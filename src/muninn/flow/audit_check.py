@@ -52,8 +52,11 @@ def check_audit_output(
 
     A complete run must have a ledger with a unit, no unit that is planned or in progress, and a
     record for every fingerprint a unit lists. With `open_work_is_not_a_problem` the check leaves
-    those three rules to the caller, which reads the work with `read_open_work`: they are not
-    problems. A record that no unit lists still is.
+    those rules to the caller, which reads the work with `read_open_work`: whatever the run
+    status, an absent coverage-ledger.json is no problem, and a unit that is not finished or a
+    fingerprint with no record is none either. A ledger that is there must still pass its
+    validator and be readable, and a record that no unit lists is still a problem. The rules for
+    findings.json and run-metadata.json do not change.
     """
     problems: list[str] = []
     run_status, incomplete_reason = _run_state(output_dir / METADATA_FILE, problems)
@@ -62,7 +65,7 @@ def check_audit_output(
         output_dir / LEDGER_FILE,
         scripts.validate_coverage_ledger,
         problems,
-        may_be_absent=may_be_absent,
+        may_be_absent=may_be_absent or open_work_is_not_a_problem,
     )
     findings = _validated(
         output_dir / FINDINGS_FILE, scripts.validate_findings, problems, may_be_absent=may_be_absent

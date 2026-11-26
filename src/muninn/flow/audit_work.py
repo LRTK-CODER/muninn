@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from muninn.core.audit import ARCHITECTURE_FILE, MISSING_UNITS, OpenWork
+from muninn.core.audit import ARCHITECTURE_FILE, MISSING_UNITS, OpenUnit, OpenWork
 from muninn.core.results import plural
 from muninn.flow.audit_check import FINDINGS_FILE, LEDGER_FILE
 from muninn.flow.audit_tools import OUTPUT
@@ -25,9 +25,18 @@ RECORDING = (
     "with a new agent_id."
 )
 VALIDATING = (
-    "Validate each listed fingerprint as the skill's Phase 3 says: give the candidate to a fresh "
+    "Validate each fingerprint with no record as the skill's Phase 3 says: give the candidate to "
+    "a fresh "
     f"verifier sub-agent, then write its final record to {OUTPUT}/{FINDINGS_FILE} as "
     "needs_validation or rejected. No target code runs here, so no record is confirmed."
+)
+REPORTS = (
+    f"Then bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in {OUTPUT} in line with "
+    "the final records and ledger, as the skill's Phase 6 says."
+)
+UNITS_REST = f"every unit in {OUTPUT}/{LEDGER_FILE} whose status is planned or in_progress"
+FINGERPRINTS_REST = (
+    f"every fingerprint in a unit's result_fingerprints with no record in {OUTPUT}/{FINDINGS_FILE}"
 )
 FINISHING = "Finish again. muninn reads the output folder again after you stop."
 
@@ -46,6 +55,8 @@ def work_message(work: OpenWork, round_number: int) -> str:
         steps.append(RECORDING)
     if work.fingerprints:
         steps.append(VALIDATING)
+    if work.units or work.fingerprints:
+        steps.append(REPORTS)
     steps.append(FINISHING)
     return (
         "muninn read the output folder after you stopped, and the audit is not finished. This "
@@ -100,27 +111,33 @@ def _listing(work: OpenWork) -> str:
     if lacking:
         blocks.append(_bullets(lacking))
     if work.units:
-        lines = [
-            f"{_shown(unit.name)}: {unit.status}"
-            + ("" if unit.agent_id is None else f", agent {_shown(unit.agent_id)}")
-            for unit in work.units
-        ]
-        blocks.append(_list(f"Units with no result ({len(lines)})", lines))
+        lines = [_unit_line(unit) for unit in work.units[:MAX_LISTED]]
+        title = f"Units with no result ({len(work.units)})"
+        blocks.append(_list(title, lines, len(work.units), UNITS_REST))
     if work.fingerprints:
         lines = [
             f"{_shown(found.fingerprint)} (unit {_shown(found.unit)})"
-            for found in work.fingerprints
+            for found in work.fingerprints[:MAX_LISTED]
         ]
-        title = f"Fingerprints with no record in {OUTPUT}/{FINDINGS_FILE} ({len(lines)})"
-        blocks.append(_list(title, lines))
+        title = (
+            f"Fingerprints with no record in {OUTPUT}/{FINDINGS_FILE} ({len(work.fingerprints)})"
+        )
+        blocks.append(_list(title, lines, len(work.fingerprints), FINGERPRINTS_REST))
     return "\n\n".join(blocks)
 
 
-def _list(title: str, lines: Sequence[str]) -> str:
-    shown = list(lines[:MAX_LISTED])
-    if len(lines) > MAX_LISTED:
-        shown.append(f"and {len(lines) - MAX_LISTED} more")
-    return f"{title}:\n{_bullets(shown)}"
+def _unit_line(unit: OpenUnit) -> str:
+    agent = "" if unit.agent_id is None else f", agent {_shown(unit.agent_id)}"
+    return f"{_shown(unit.name)}: {unit.status}{agent}"
+
+
+def _list(title: str, shown: Sequence[str], total: int, rest: str) -> str:
+    """A titled list of the entries already cut to MAX_LISTED. When `total` is more, the last line
+    says that the rest of the work is still the agent's."""
+    lines = list(shown)
+    if total > len(lines):
+        lines.append(f"and {total - len(lines)} more: {rest}")
+    return f"{title}:\n{_bullets(lines)}"
 
 
 def _bullets(lines: Sequence[str]) -> str:
