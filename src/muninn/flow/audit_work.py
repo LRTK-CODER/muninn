@@ -77,7 +77,7 @@ def last_work_message(work: OpenWork, rounds: int) -> str:
         "muninn read the output folder after you stopped, and after "
         f"{plural(rounds, 'work round')} this work is still open:\n\n{_listing(work)}\n\n"
         f"Set run_status in {OUTPUT}/run-metadata.json to incomplete with the incomplete_reason "
-        f"{OPEN_WORK_REASON}, name the open units and fingerprints at the top of the report, then "
+        f"{OPEN_WORK_REASON}, name the work that is still open at the top of the report, then "
         "finish. muninn checks the output folder again after you stop."
     )
 

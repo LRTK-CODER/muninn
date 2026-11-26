@@ -99,11 +99,13 @@ def check_audit_output(
 @dataclass(frozen=True, slots=True)
 class OutputState:
     """What the stop gate compares between two stops: the digest of the records and the units
-    (`record_digest`) and the stamp of the report, its modification time in nanoseconds and its
-    size, or None when REPORT.md is not a regular file."""
+    (`record_digest`) and the stamp of the report, or None when REPORT.md is not a regular file.
+    The stamp is the file's inode number, its modification time in nanoseconds and its size. A
+    write replaces the file, so the inode tells two writes apart that fall in one tick of a coarse
+    clock."""
 
     records: str
-    report: tuple[int, int] | None
+    report: tuple[int, int, int] | None
 
 
 def read_output_state(output_dir: Path) -> OutputState:
@@ -132,12 +134,14 @@ def read_open_work(output_dir: Path, *, stale_report: bool = False) -> OpenWork:
     )
 
 
-def _stamp(path: Path) -> tuple[int, int] | None:
+def _stamp(path: Path) -> tuple[int, int, int] | None:
     try:
         info = path.lstat()
     except OSError:
         return None
-    return (info.st_mtime_ns, info.st_size) if stat.S_ISREG(info.st_mode) else None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
 
 
 def _unreadable_problems(name: str, validated: ScriptRun | None, parsed: object) -> list[str]:
