@@ -971,9 +971,8 @@ def http_date_in(seconds: float) -> str:
         (api_error(503, headers={"retry-after-ms": "30000"}), 30.0),
         (api_error(503, headers={"retry-after": "2"}), 5.0),
         (api_error(429, headers={"retry-after-ms": "20000", "retry-after": "50"}), 20.0),
-        (api_error(429, headers={"retry-after": http_date_in(30)}), pytest.approx(30, abs=3)),
     ],
-    ids=["seconds", "milliseconds", "shorter-than-the-backoff", "ms-first", "http-date"],
+    ids=["seconds", "milliseconds", "shorter-than-the-backoff", "ms-first"],
 )
 def test_the_wait_before_a_retry_is_at_least_the_delay_the_provider_asked_for(
     failure: ModelCallError, waited: object
@@ -984,6 +983,16 @@ def test_the_wait_before_a_retry_is_at_least_the_delay_the_provider_asked_for(
 
     assert reply == "done"
     assert sleeps == [waited]
+
+
+def test_the_wait_before_a_retry_is_at_least_the_http_date_the_provider_asked_for() -> None:
+    sleeps: list[float] = []
+    failure = api_error(429, headers={"retry-after": http_date_in(30)})
+
+    reply = open_main(failing_then_answering(failure), Recorder(), sleeps).send("Start.")
+
+    assert reply == "done"
+    assert sleeps == [pytest.approx(30, abs=2)]
 
 
 @pytest.mark.parametrize(
