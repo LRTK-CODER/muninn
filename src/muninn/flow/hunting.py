@@ -2,6 +2,8 @@ import threading
 import time
 from collections.abc import Callable
 
+from muninn.core.ledger import Unit
+from muninn.core.replies import planned_again
 from muninn.core.results import HuntingLimit
 
 HUNTING_TIME_OVER = "hunting_time_over"
@@ -35,6 +37,10 @@ class HuntingTime:
             if self._is_over():
                 return 0.0
             return self.minutes - (self._clock() - self._start) / SECONDS_PER_MINUTE
+
+    def line(self) -> str:
+        """The one line about the hunting time that muninn adds to its replies."""
+        return self.over_line() if self.over() else self.left_line()
 
     def left_line(self) -> str:
         """The line that tells the main agent how much of the hunting time is left."""
@@ -90,3 +96,11 @@ class HuntingTime:
 
 def _minutes_text(minutes: float) -> str:
     return f"{minutes:g}"
+
+
+def deferred_by_the_limit(unit: Unit) -> Unit:
+    """The unit deferred because the hunting time is over: no owner, no evidence, and the reason."""
+    deferred = planned_again(unit)
+    deferred["status"] = "deferred"
+    deferred["unresolved"] = [HUNTING_TIME_OVER]
+    return deferred
