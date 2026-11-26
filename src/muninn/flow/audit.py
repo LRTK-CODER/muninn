@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -69,6 +70,7 @@ MAX_SEND_BACKS = 2
 CRITIC_SECTION = "## Coverage-critic waves"
 CRITIC_SOURCE = "HUNTING.md"
 INCOMPLETE_REASON = "coverage_critic_not_clean"
+_CLAIMS_TO_BE_JSON = re.compile(r"\s*(```[A-Za-z]*\s*)?\{")
 MAX_UNREADABLE_CHARACTERS = 200
 
 CRITIC_PROMPT = """\
@@ -633,9 +635,10 @@ def _noted(notes: Sequence[str], problem: str | None, reply: str) -> str:
 
 
 def _not_json(reply: str) -> str | None:
-    """Why a reply that begins with a brace, a bracket or a code fence is not one JSON value, or
-    None for any other reply and for a reply that is."""
-    if not reply.lstrip().startswith(("{", "[", "```")):
+    """Why a reply that begins with a brace, bare or inside a code fence, is not one JSON value,
+    or None for any other reply and for a reply that is. Prose can begin with a bracket or with
+    a quoted code block, so neither makes a reply a claim to be JSON."""
+    if not _CLAIMS_TO_BE_JSON.match(reply):
         return None
     try:
         json.loads(reply)
