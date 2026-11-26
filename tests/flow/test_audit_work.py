@@ -48,8 +48,12 @@ VALIDATING = (
     "needs_validation or rejected. No target code runs here, so no record is confirmed."
 )
 REPORTS = (
-    "- Then bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in /output in line with "
+    "- Bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in /output in line with "
     "the final records and ledger, as the skill's Phase 6 says."
+)
+MISSING_REPORT_LINE = "- /output/REPORT.md is missing."
+STALE_REPORT_LINE = (
+    "- /output/REPORT.md was written before the records or the state of a unit last changed."
 )
 UNITS_REST = "every unit in /output/coverage-ledger.json whose status is planned or in_progress"
 FINGERPRINTS_REST = (
@@ -122,6 +126,61 @@ def test_the_reports_step_comes_with_a_unit_or_a_fingerprint_just_before_the_las
 
         assert f"{REPORTS}\n{FINISHING}\n\n" in message
         assert message.count(REPORTS) == 1
+
+
+def test_the_listing_names_a_missing_report_after_the_other_missing_things() -> None:
+    work = OpenWork(
+        missing=("architecture.md", "coverage units", "REPORT.md"), units=(), fingerprints=()
+    )
+
+    message = work_message(work, 1)
+
+    assert (
+        "- /output/architecture.md is missing.\n"
+        "- /output/coverage-ledger.json holds no coverage unit.\n"
+        f"{MISSING_REPORT_LINE}\n\nDo this:\n"
+    ) in message
+    assert STALE_REPORT_LINE not in message
+
+
+def test_the_listing_names_a_stale_report_in_the_block_of_missing_things() -> None:
+    work = OpenWork(missing=("architecture.md",), units=(), fingerprints=(), stale_report=True)
+
+    message = work_message(work, 1)
+
+    assert (f"- /output/architecture.md is missing.\n{STALE_REPORT_LINE}\n\nDo this:\n") in message
+    assert MISSING_REPORT_LINE not in message
+
+
+def test_the_stale_report_line_comes_before_the_lists_of_units_and_fingerprints() -> None:
+    work = OpenWork(
+        missing=(),
+        units=units(1).units,
+        fingerprints=fingerprints(1).fingerprints,
+        stale_report=True,
+    )
+
+    message = work_message(work, 1)
+
+    assert f"{STALE_REPORT_LINE}\n\nUnits with no result (1):" in message
+
+
+def test_the_reports_step_comes_with_a_missing_report_alone() -> None:
+    message = work_message(OpenWork(("REPORT.md",), (), ()), 1)
+
+    assert f"{REPORTS}\n{FINISHING}\n\n" in message
+    assert message.count(REPORTS) == 1
+    for step in (RECONNAISSANCE, SEEDING, HUNTING, RECORDING, VALIDATING):
+        assert step not in message
+
+
+def test_the_reports_step_comes_with_a_stale_report_alone() -> None:
+    message = work_message(OpenWork((), (), (), stale_report=True), 1)
+
+    assert f"{REPORTS}\n{FINISHING}\n\n" in message
+    assert message.count(REPORTS) == 1
+    for step in (RECONNAISSANCE, SEEDING, HUNTING, RECORDING, VALIDATING):
+        assert step not in message
 
 
 def test_the_reports_step_is_left_out_when_only_missing_things_are_listed() -> None:
@@ -227,6 +286,32 @@ def test_the_open_work_reads_as_counts_and_missing_things() -> None:
         "1 fingerprint with no record"
     )
     assert open_work_text(OpenWork(("architecture.md",), (), ())) == "no architecture.md"
+    assert open_work_text(OpenWork(("REPORT.md",), (), ())) == "no REPORT.md"
+    assert open_work_text(OpenWork((), (), (), stale_report=True)) == (
+        "a REPORT.md older than the records"
+    )
+    assert open_work_text(OpenWork((), units(2).units, (), stale_report=True)) == (
+        "2 units with no result and a REPORT.md older than the records"
+    )
+    assert (
+        open_work_text(OpenWork(("architecture.md", "coverage units", "REPORT.md"), (), ()))
+        == "no architecture.md, no coverage unit and no REPORT.md"
+    )
+
+
+def test_the_last_message_lists_a_stale_report() -> None:
+    message = last_work_message(OpenWork((), (), (), stale_report=True), 2)
+
+    assert f"still open:\n\n{STALE_REPORT_LINE}\n\nSet run_status" in message
+
+
+def test_the_node_error_names_a_stale_report_that_stayed_open() -> None:
+    work = OpenWork((), (), (), stale_report=True)
+
+    assert not_closed_problem(work, 3) == (
+        "after 3 work rounds the output folder still showed a REPORT.md older than the records, "
+        "and the run did not end as incomplete with the reason open_work_not_closed."
+    )
 
 
 def test_the_node_error_for_work_that_stayed_open() -> None:
