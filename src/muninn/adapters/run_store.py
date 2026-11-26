@@ -73,6 +73,7 @@ LOCK_FILE = "run.lock"
 OUTPUT_DIR = "output"
 SUBAGENTS_DIR = "subagents"
 HANDLES_FILE = "handles.json"
+BOOKKEEPING_DIR = "bookkeeping"
 SUBAGENT_FILE = "agent.json"
 CONVERSATION_FILE = "conversation.jsonl"
 
@@ -425,6 +426,7 @@ class LocalRunStore:
             (directory / name).unlink(missing_ok=True)
         _remove_if_present(directory / OUTPUT_DIR)
         _remove_if_present(directory / SUBAGENTS_DIR)
+        _remove_if_present(directory / BOOKKEEPING_DIR)
 
     def fresh_node_output(self, run_id: str, node_id: str) -> Path:
         folder = self._node_path(run_id, node_id) / OUTPUT_DIR
@@ -437,6 +439,14 @@ class LocalRunStore:
 
     def copy_node_handles(self, source: Path, run_id: str, node_id: str) -> None:
         shutil.copyfile(source, self.node_handles(run_id, node_id))
+
+    def node_bookkeeping(self, run_id: str, node_id: str) -> Path:
+        return self._node_path(run_id, node_id) / BOOKKEEPING_DIR
+
+    def copy_node_bookkeeping(self, source: Path, run_id: str, node_id: str) -> None:
+        shutil.copytree(
+            source, self.node_bookkeeping(run_id, node_id), symlinks=True, dirs_exist_ok=True
+        )
 
     def node_output(self, run_id: str, node_id: str) -> Path | None:
         folder = self._node_path(run_id, node_id) / OUTPUT_DIR

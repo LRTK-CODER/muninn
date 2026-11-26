@@ -95,6 +95,16 @@ class RunStore(Protocol):
         """Copy the handle file `source` to the node's own."""
         ...
 
+    def node_bookkeeping(self, run_id: str, node_id: str) -> Path:
+        """The folder where muninn keeps what it remembers of the sub-agents of the node's audit:
+        their replies and the candidates of the hunters. It lies in the node's folder, outside the
+        output folder, and is not there until an audit that keeps its ledger first needs it."""
+        ...
+
+    def copy_node_bookkeeping(self, source: Path, run_id: str, node_id: str) -> None:
+        """Copy the bookkeeping folder `source` to the node's own."""
+        ...
+
     def node_output(self, run_id: str, node_id: str) -> Path | None:
         """The node's output folder, or None when the node has none."""
         ...
