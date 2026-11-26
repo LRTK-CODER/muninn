@@ -26,7 +26,7 @@ CANDIDATE_VERIFIER = "candidate-verifier"
 RECORD_VERIFIER = "record-verifier"
 RECORD_VERDICTS = ("needs_validation", "confirmed")
 MAX_SHOWN_FINGERPRINTS = 10
-LEFT_OUT_CHARACTERS = 40
+LEFT_OUT_CHARACTERS = 80
 MAX_REFUSED_FINGERPRINTS = 5
 
 
@@ -84,6 +84,7 @@ _NOTES: Mapping[Kind, str] = {
     ),
 }
 _RETRY = (Kind.REFUSED, Kind.UNREADABLE, Kind.FAILED)
+_QUIET = (Kind.APPLIED, Kind.VERIFIED)
 _EXPECTED: Mapping[ReplyKind, str] = {
     ReplyKind.CANDIDATE_VERIFIER: (
         "it needs a decision of confirmed, needs_validation or rejected, and a record"
@@ -95,7 +96,8 @@ _EXPECTED: Mapping[ReplyKind, str] = {
 def summary(tool: str, outcomes: Sequence[Outcome], notes: Sequence[str] = ()) -> str:
     """One line with the counts, one line for each outcome in the order given, and a note for each
     kind of outcome that needs the main agent to act. The lines are cut to what the other tools of
-    the ledger report, and the notes stay."""
+    the ledger report, and the notes stay. A cut leaves out the lines of applied and verified
+    outcomes first."""
     counts = Counter(outcome.kind for outcome in outcomes)
     head = f"{tool}: {plural(len(outcomes), 'verifier')} ran: " + ", ".join(
         f"{counts[kind]} {kind.value}" for kind in Kind if counts[kind]
@@ -108,15 +110,33 @@ def summary(tool: str, outcomes: Sequence[Outcome], notes: Sequence[str] = ()) -
         tail.append(f"To run a fresh verifier for these, call {tool} again with only: {listed}")
     tail += [f"muninn: {note}" for note in notes]
     room = MAX_REPORTED_CHARACTERS - len("\n".join([head, *tail])) - LEFT_OUT_CHARACTERS
-    lines: list[str] = []
-    for outcome in outcomes:
-        line = _line(outcome)
+    lines = _fit(outcomes, room)
+    return "\n".join([head, *lines, *tail])
+
+
+def _fit(outcomes: Sequence[Outcome], room: int) -> list[str]:
+    """The lines of the outcomes in the order given when they fit in `room` characters. When they
+    do not, the lines that need no action go first, with one line that counts them by kind. The
+    lines of the other kinds stay, and are cut from the end only when they do not fit either."""
+    lines = [_line(outcome) for outcome in outcomes]
+    if sum(len(line) + 1 for line in lines) <= room:
+        return lines
+    left = Counter(outcome.kind for outcome in outcomes if outcome.kind in _QUIET)
+    marker = "left out, no action needed: " + ", ".join(
+        f"{left[kind]} {kind.value}" for kind in Kind if left[kind]
+    )
+    room -= len(marker) + 1
+    needed = [
+        line for outcome, line in zip(outcomes, lines, strict=True) if outcome.kind not in _QUIET
+    ]
+    kept: list[str] = []
+    for line in needed:
         room -= len(line) + 1
         if room < 0:
-            lines.append(f"and {len(outcomes) - len(lines)} more lines left out")
+            kept.append(f"and {len(needed) - len(kept)} more lines left out")
             break
-        lines.append(line)
-    return "\n".join([head, *lines, *tail])
+        kept.append(line)
+    return [*kept, marker] if left else kept
 
 
 def _line(outcome: Outcome) -> str:

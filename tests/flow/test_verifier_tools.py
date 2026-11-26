@@ -599,9 +599,9 @@ def test_the_summary_is_cut_to_the_limit_of_the_other_ledger_tools_and_keeps_its
     assert len(shown) <= MAX_REPORTED_CHARACTERS
     lines = shown.splitlines()
     assert lines[0].startswith("verify_candidates: 399 verifiers ran: 200 applied, 199 refused")
-    assert any(re.fullmatch(r"and \d+ more lines left out", line) for line in lines)
+    assert any(re.fullmatch(r"left out, no action needed: \d+ applied", line) for line in lines)
     assert lines[-1] == "muninn: a note"
-    assert lines[1].startswith("src-finding-0001 | ")
+    assert lines[1].startswith("src-finding-0002 | ")
 
 
 def test_a_line_of_the_summary_holds_the_fingerprint_the_agent_the_decision_and_the_path() -> None:
@@ -904,3 +904,50 @@ def test_the_targets_and_their_material_come_from_one_read_of_the_ledger(
     assert sorted(messages) == sorted(FINGERPRINTS)
     for message in messages.values():
         assert "Units of the coverage ledger that list it" in message
+
+
+def test_a_cut_summary_leaves_out_the_lines_that_need_no_action_and_counts_them() -> None:
+    replaced = {7, 150, 299}
+    outcomes = [
+        Outcome(
+            f"src-finding-{number:04}",
+            f"record-verifier-{number}",
+            Kind.REPLACEMENT if number in replaced else Kind.VERIFIED,
+            "replace" if number in replaced else "verified",
+            "The title is wrong." if number in replaced else None,
+            f"/replies/record-verifier-{number}.json",
+        )
+        for number in range(1, 301)
+    ]
+
+    shown = summary("verify_records", outcomes)
+
+    assert len(shown) <= MAX_REPORTED_CHARACTERS
+    lines = shown.splitlines()
+    assert lines[0] == "verify_records: 300 verifiers ran: 297 verified, 3 replacement"
+    kept = [line.split(" | ")[0] for line in lines if line.startswith("src-finding-")]
+    assert [name for name in kept if name.endswith(("0007", "0150", "0299"))] == [
+        "src-finding-0007",
+        "src-finding-0150",
+        "src-finding-0299",
+    ]
+    assert kept == sorted(kept)
+    [marker] = [line for line in lines if "left out" in line]
+    left = re.fullmatch(r"left out, no action needed: (\d+) verified", marker)
+    assert left is not None, marker
+    shown_verified = len(kept) - len(replaced)
+    assert shown_verified + int(left.group(1)) == 297
+    assert int(left.group(1)) > 0
+    assert lines.index(marker) > max(lines.index(line) for line in lines if " | " in line)
+
+
+def test_a_summary_that_fits_keeps_every_line_in_fingerprint_order() -> None:
+    outcomes = [
+        Outcome("src-a", "record-verifier-1", Kind.VERIFIED, "verified"),
+        Outcome("src-b", "record-verifier-2", Kind.REPLACEMENT, "replace", "no"),
+    ]
+
+    shown = summary("verify_records", outcomes)
+
+    assert [line.split(" | ")[0] for line in shown.splitlines()[1:3]] == ["src-a", "src-b"]
+    assert "left out" not in shown
