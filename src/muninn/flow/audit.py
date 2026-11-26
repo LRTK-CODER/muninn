@@ -98,8 +98,9 @@ requires. No other code runs."""
 
 CRITIC_NOTICE = """
 
-After you stop, muninn runs the skill's final coverage critic itself, and sends you its reply when \
-it names missing work."""
+After you stop with architecture.md and coverage-ledger.json in /output, muninn runs the skill's \
+final coverage critic itself, whatever run_status you wrote, and sends you its reply when it names \
+missing work. A final critic that has not run yet is therefore no reason to end as incomplete."""
 
 SUBAGENT_INSTRUCTIONS = """\
 You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
@@ -226,8 +227,10 @@ def run_audit(
     MAX_CHECK_ROUNDS times. The node fails when the last check still has problems, and at once,
     with no message, when a validator could not run.
 
-    An audit that passes the check as complete then meets muninn's final coverage critic, if the
-    node asks for rounds: see `_CoverageGate`.
+    With rounds on the node, an audit that passes the check meets muninn's final coverage critic
+    whatever run_status it wrote, when architecture.md and coverage-ledger.json, the two files the
+    critic reads, are regular files in the output folder: see `_CoverageGate`. An audit that lacks
+    either file is accepted without the critic.
 
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
@@ -247,7 +250,7 @@ def run_audit(
         conversation, task.output, scripts, subagents.agent_ids, architecture=architecture
     )
     coverage = None
-    if task.node.critic_rounds and check.run_status == "complete" and not check.problems:
+    if task.node.critic_rounds and not check.problems and _critic_can_read(task.output, check):
         gate = _CoverageGate(task, subagents, conversation, scripts)
         check, coverage = gate.run(check)
     if check.problems or check.run_status is None:
@@ -261,6 +264,12 @@ def run_audit(
         findings=check.findings,
         files=_files(task.output),
         coverage_critic=coverage,
+    )
+
+
+def _critic_can_read(output: Path, check: AuditCheck) -> bool:
+    return check.run_status is not None and all(
+        file_problem(output / name) is None for name in CRITIC_FILES
     )
 
 
@@ -637,14 +646,18 @@ def _coverage(corrections: int, reply: _CriticReply) -> CoverageCritic:
 
 
 class _CoverageGate:
-    """muninn's own run of the skill's final coverage critic on an audit that ended as complete.
+    """muninn's own run of the skill's final coverage critic on an audit that passed the output
+    check, whatever run_status the agent wrote.
 
     The critic is a research sub-agent started like the main agent's own, so it is recorded,
-    counted against the budget and held to the limit of sub-agents. A reply that names missing
-    units or units to reassign goes back to the main conversation, at most `critic_rounds` times,
-    and every message it sends goes through the output check again. After the last round the agent
-    is told to end the audit as incomplete. A critic that gives no readable reply twice fails the
-    node, and so does an audit that stays complete after the last message.
+    counted against the budget and held to the limit of sub-agents. A clean reply ends the gate and
+    the audit keeps the status the agent wrote. A reply that names missing units or units to
+    reassign goes back to the main conversation, at most `critic_rounds` times, and every message
+    it sends goes through the output check again; after each one the critic is asked again, even
+    when the agent now says incomplete. After the last round an audit that says incomplete is
+    accepted as it is, and one that says complete is told to end as incomplete. A critic that gives
+    no readable reply twice fails the node, and so does an audit that stays complete after the last
+    message.
     """
 
     def __init__(
@@ -668,6 +681,8 @@ class _CoverageGate:
             if reply.clean:
                 return check, _coverage(corrections, reply)
             last = corrections == self._rounds
+            if last and check.run_status != "complete":
+                return check, _coverage(corrections, reply)
             if last:
                 self._conversation.send(_critic_last_message(reply, self._rounds))
             else:
@@ -682,10 +697,12 @@ class _CoverageGate:
             )
             if check.problems or check.run_status is None:
                 raise AuditOutputRefusedError(check.problems)
-            if check.run_status != "complete":
-                return check, _coverage(corrections, reply)
             if last:
-                raise AuditOutputRefusedError([self._not_incomplete(_coverage(corrections, reply))])
+                if check.run_status == "complete":
+                    raise AuditOutputRefusedError(
+                        [self._not_incomplete(_coverage(corrections, reply))]
+                    )
+                return check, _coverage(corrections, reply)
 
     def _not_incomplete(self, coverage: CoverageCritic) -> str:
         return (
