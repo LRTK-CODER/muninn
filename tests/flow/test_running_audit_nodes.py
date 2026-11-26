@@ -4331,8 +4331,9 @@ def test_a_run_with_muninn_bookkeeping_ends_with_the_files_its_tools_made(env: E
     result = AuditOutput.from_json(saved)
     assert result.records == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
     assert result.files == ["coverage-ledger.json", "findings.json", "run-metadata.json"]
-    [add, refused, _] = [output.text for output in tool_outputs(env.requests("main")[1].messages)]
-    assert refused.startswith("error:")
+    outputs = [output.text for output in tool_outputs(env.requests("main")[1].messages)]
+    [add] = [text for text in outputs if text.startswith("added")]
+    [refused] = [text for text in outputs if text.startswith("error:")]
     assert "add_units" in refused
     assert "u1" in add
     handles = env.store.node_handles(run.id, "audit")

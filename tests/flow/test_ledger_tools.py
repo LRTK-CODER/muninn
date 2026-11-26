@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from langchain_core.tools import BaseTool, StructuredTool
-from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 
 from audit_fixtures import (
     ADMIN_REFS,
@@ -22,10 +21,10 @@ from audit_fixtures import (
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import ToolUnavailableError
-from muninn.core.flow import AuditNode
-from muninn.core.skills import skill_digest, skill_path
+from muninn.core.skills import skill_path
 from muninn.flow.audit import SPAWN_TOOL, main_tools
 from muninn.flow.folders import Folders, Root
+from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 
 OUTPUT = "/output"
 LEDGER = "coverage-ledger.json"
@@ -84,10 +83,14 @@ class Setup:
         return reply
 
     def ledger(self) -> list[dict[str, Any]]:
-        return json.loads((self.output / LEDGER).read_text(encoding="utf-8"))
+        units: list[dict[str, Any]] = json.loads((self.output / LEDGER).read_text(encoding="utf-8"))
+        return units
 
     def records(self) -> list[dict[str, Any]]:
-        return json.loads((self.output / FINDINGS).read_text(encoding="utf-8"))
+        records: list[dict[str, Any]] = json.loads(
+            (self.output / FINDINGS).read_text(encoding="utf-8")
+        )
+        return records
 
     def raw(self, name: str) -> str | None:
         path = self.output / name
@@ -95,19 +98,6 @@ class Setup:
 
     def table(self) -> str | None:
         return self.handles.read_text(encoding="utf-8") if self.handles.exists() else None
-
-
-def audit_node(bookkeeping: str | None = None) -> AuditNode:
-    values: dict[str, Any] = {
-        "id": "audit",
-        "kind": "audit",
-        "model": "codex:gpt-6-luna",
-        "skill": {"name": "security-audit", "digest": skill_digest(skill_path("security-audit"))},
-        "task": "task",
-    }
-    if bookkeeping is not None:
-        values["bookkeeping"] = bookkeeping
-    return AuditNode.model_validate(values)
 
 
 def spawn_stand_in() -> BaseTool:
@@ -119,14 +109,12 @@ def spawn_stand_in() -> BaseTool:
 def main_tools_for(
     folders: Folders, output: Path, scripts: NodeSkillScripts, bookkeeping: str | None = "muninn"
 ) -> list[BaseTool]:
-    return main_tools(
-        audit_node(bookkeeping),
-        folders,
-        output,
-        scripts,
-        output.parent / "handles.json",
-        spawn_stand_in(),
+    ledger = (
+        LedgerTools(folders, output, scripts, output.parent / "handles.json")
+        if bookkeeping == "muninn"
+        else None
     )
+    return main_tools(folders, output, scripts, spawn_stand_in(), ledger)
 
 
 @pytest.fixture
@@ -168,6 +156,7 @@ def test_add_units_makes_the_ledger_when_there_is_none_and_fills_the_empty_field
         "subsystem": f"Subsystem {ROUTER_REFS['subsystem']}",
         "ordinary_attack_class_block": None,
         "prior_status": "none",
+        "attack_class": "Access control",
     }
     assert not reply.startswith("error")
     assert "u1" in reply
@@ -301,7 +290,7 @@ def test_add_units_with_a_missing_field_is_refused_by_its_schema(setup: Setup) -
 def test_update_unit_changes_the_given_fields_by_handle_or_by_coverage_id(setup: Setup) -> None:
     setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS), new_unit_arguments(ADMIN_REFS)])
     router, admin = id_of(setup, ROUTER_REFS), id_of(setup, ADMIN_REFS)
-    handle = {unit["coverage_id"]: f"u{n}" for n, unit in enumerate(setup.ledger(), 1)}
+    handle = {router: "u1", admin: "u2"}
 
     first = setup.call("update_unit", unit=handle[router], fields=covered_fields())
     second = setup.call("update_unit", unit=admin, fields=covered_fields("hunter-2"))
@@ -557,7 +546,7 @@ def test_a_change_of_a_unit_that_would_leave_a_record_without_a_unit_is_refused(
     with_candidates(setup, ("src-handler-missing-check",))
     setup.call("put_record", record=needs_validation_record("src-handler-missing-check"))
     ledger = setup.raw(LEDGER)
-    planned = {
+    planned: dict[str, Any] = {
         "status": "planned",
         "agent_id": None,
         "reviewed_paths": [],

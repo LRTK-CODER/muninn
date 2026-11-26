@@ -411,6 +411,7 @@ def test_the_overview_has_a_line_for_each_unit_and_each_record() -> None:
         ledger_unit("b", UNUSUAL_REFS, ("fp-a", "fp-b")),
         ledger_unit("c", ADMIN_REFS),
     ]
+    units[0]["surface"] = "Update a user"
     units[1]["unresolved"] = ["one", "two"]
     table = HandleTable().with_units(units)
     records = [needs_validation_record("fp-a"), rejected_record("fp-b")]
@@ -450,7 +451,7 @@ def test_long_names_are_cut_in_the_overview() -> None:
     unit["surface"] = "S" * 500
     unit["boundary"] = "B" * 500
 
-    [header, line, *_] = one_line_each(overview([unit], [], HandleTable().with_units([unit])))
+    [_header, line, *_] = one_line_each(overview([unit], [], HandleTable().with_units([unit])))
 
     assert len(line) < 250
     assert "S" * 100 not in line

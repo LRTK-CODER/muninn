@@ -917,6 +917,7 @@ class Engine:
                 source=step.source,
                 skill=skill,
                 output=self.store.fresh_node_output(run_id, node.id),
+                handles=self.store.node_handles(run_id, node.id),
             )
             result = run_audit(
                 task,
