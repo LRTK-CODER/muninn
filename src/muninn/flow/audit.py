@@ -1,3 +1,4 @@
+import contextlib
 import json
 import re
 import threading
@@ -66,6 +67,7 @@ from muninn.flow.ports import (
     RetryNotice,
     SkillScripts,
 )
+from muninn.flow.replies import Replies
 from muninn.flow.tools import SandboxError
 from muninn.flow.transcript import Transcript
 
@@ -125,6 +127,8 @@ output. coverage_id returns the coverage ID of a unit's canonical_refs by the sk
 sort_coverage_ledger puts the units of /output/coverage-ledger.json in the order the validator \
 requires. No other code runs."""
 
+REPLIES = "/replies"
+
 BOOKKEEPING_NOTICE = f"""
 
 In this audit muninn keeps {OUTPUT}/coverage-ledger.json and {OUTPUT}/findings.json. \
@@ -137,7 +141,28 @@ starting_paths. muninn makes the coverage_id and fills the evidence fields empty
 - update_unit replaces fields of one unit. reassign_unit archives the evidence of a unit and \
 plans it again in the next wave.
 - put_record adds or replaces one record of findings.json. remove_record deletes one.
-A unit is named by its handle or its coverage_id."""
+- apply_reply(agent_id) copies the last reply of a sub-agent into the two files by the skill's \
+rules. A hunter's reply gives each unit it names its disposition, paths, checks, fingerprints and \
+unresolved facts. A candidate verifier's reply is written as a record, and each unit that lists \
+its fingerprint gets a source check owned by that verifier. A record verifier's replace puts its \
+record in place of the one it checked. It returns a short summary, with the uncovered and \
+hardening entries of a hunter in full, and refuses a reply it cannot apply with the reason.
+A unit is named by its handle or its coverage_id.
+
+muninn keeps the last reply of each sub-agent that you started with an agent_id, in {REPLIES}, a \
+fourth folder that only you can see, read-only. A reply that is one JSON value is \
+{REPLIES}/<agent_id>.json, pretty-printed, and any other reply is {REPLIES}/<agent_id>.md. Read \
+it with read_file, or attach it, or a range of its lines, to another sub-agent.
+
+spawn_subagent also takes units: handles or coverage_ids of planned units, with an agent_id. \
+muninn marks them in_progress for that agent before it starts. When the sub-agent returns, \
+muninn reads its reply as the hunter's reply for those units: it must name each of them once and \
+no other. A \
+reply that cannot be applied goes back to the sub-agent, twice at most, and then a unit that is \
+still wrong goes back to planned. muninn applies the reply and gives you the summary and the \
+path of the whole reply, not the reply itself. A sub-agent that fails puts its units back to \
+planned. A sub-agent started without units gives you its whole reply, and you apply it with \
+apply_reply."""
 
 STOP_NOTICE = f"""
 
@@ -194,6 +219,7 @@ class AuditTask:
     skill: Path
     output: Path
     handles: Path | None = None
+    bookkeeping_dir: Path | None = None
 
     @property
     def skill_root(self) -> str:
@@ -204,16 +230,18 @@ class AuditTask:
         facts = RUN_FACTS.format(repo=self.repo, source_ref=self.source_ref)
         return f"{self.node.task.rstrip()}\n\n{facts}"
 
-    def folders(self, *, output_writable: bool) -> Folders:
+    def folders(self, *, output_writable: bool, replies: Path | None = None) -> Folders:
+        """The three folders of the audit, and with `replies` the read-only folder of the replies
+        that muninn keeps."""
         kept = output_writable and self.node.bookkeeping == "muninn"
-        return Folders(
-            [
-                Root("/target", self.source, writable=False),
-                Root(self.skill_root, self.skill, writable=False),
-                Root(OUTPUT, self.output, writable=output_writable),
-            ],
-            KEPT_FILES if kept else None,
-        )
+        roots = [
+            Root("/target", self.source, writable=False),
+            Root(self.skill_root, self.skill, writable=False),
+            Root(OUTPUT, self.output, writable=output_writable),
+        ]
+        if replies is not None:
+            roots.append(Root(REPLIES, replies, writable=False))
+        return Folders(roots, KEPT_FILES if kept else None)
 
 
 class AuditOutputRefusedError(Exception):
@@ -261,6 +289,16 @@ class SpawnArguments(BaseModel):
         "hunter-1: 1 to 64 characters of a-z, 0-9, _ and -, starting with a letter or digit. "
         "Each agent_id can be used once in a run. The coverage ledger may only name an agent "
         "that was started with that agent_id.",
+    )
+
+
+class SpawnWithUnits(SpawnArguments):
+    units: list[str] | None = Field(
+        default=None,
+        description="Handles (u1) or coverage_ids of planned units to give this sub-agent as its "
+        "hunter. Needs agent_id. muninn marks them in_progress for that agent before it starts, "
+        "applies the reply to them when it returns, and gives you a summary and the path of the "
+        "whole reply. The reply must name each unit once and no other.",
     )
 
 
@@ -327,10 +365,13 @@ def run_audit(
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
     """
     meter = _Meter(transcript)
-    subagents = _Subagents(task, engine, meter, save_subagent)
-    folders = task.folders(output_writable=True)
+    replies = _replies(task)
+    folders = task.folders(
+        output_writable=True, replies=None if replies is None else replies.folder
+    )
+    ledger = _ledger_tools(task, folders, scripts, replies)
+    subagents = _Subagents(task, engine, meter, save_subagent, ledger, replies)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
-    ledger = _ledger_tools(task, folders, scripts)
     if ledger is not None:
         instructions += BOOKKEEPING_NOTICE
     watch = _ReportWatch(task.output) if task.node.critic_rounds > 0 else None
@@ -382,12 +423,24 @@ def main_tools(
     ]
 
 
-def _ledger_tools(task: AuditTask, folders: Folders, scripts: SkillScripts) -> LedgerTools | None:
+def _replies(task: AuditTask) -> Replies | None:
     if task.node.bookkeeping == "agent":
+        return None
+    if task.bookkeeping_dir is None:
+        raise ValueError("an audit whose ledger muninn keeps needs a folder for its replies")
+    replies = Replies(task.bookkeeping_dir)
+    replies.start()
+    return replies
+
+
+def _ledger_tools(
+    task: AuditTask, folders: Folders, scripts: SkillScripts, replies: Replies | None
+) -> LedgerTools | None:
+    if replies is None:
         return None
     if task.handles is None:
         raise ValueError("an audit whose ledger muninn keeps needs a file for its handles")
-    tools = LedgerTools(folders, task.output, scripts, task.handles)
+    tools = LedgerTools(folders, task.output, scripts, task.handles, replies)
     tools.start()
     return tools
 
@@ -544,21 +597,60 @@ class _Spawned:
     failed: bool
 
 
-class _Subagents:
-    """Starts sub-agents for the main agent, no more than the node's limit at once."""
+@dataclass(frozen=True, slots=True)
+class _Given:
+    """The units a hunter was given: the agent that owns them and their coverage IDs."""
 
-    def __init__(
+    agent_id: str
+    coverage_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Start:
+    """A sub-agent that has its number and is ready to run."""
+
+    role: SubagentRole
+    message: str
+    notes: tuple[str, ...]
+    number: int
+    agent_id: str | None
+    given: _Given | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Problem:
+    """Why a reply cannot be taken as it is, and the message that asks the sub-agent for another."""
+
+    reason: str
+    request: str
+
+
+class _Subagents:
+    """Starts sub-agents for the main agent, no more than the node's limit at once.
+
+    With a `ledger`, a sub-agent can be given units: they are claimed before it starts, its reply
+    is checked against them, and the reply is applied when it ends. With `replies`, the last reply
+    of each sub-agent that has an agent ID is kept."""
+
+    def __init__(  # noqa: PLR0913
         self,
         task: AuditTask,
         engine: AgentEngine,
         meter: _Meter,
         save: Callable[[SubagentRun], None],
+        ledger: LedgerTools | None = None,
+        replies: Replies | None = None,
     ) -> None:
         self._task = task
         self._engine = engine
         self._meter = meter
         self._save = save
+        self._ledger = ledger
+        self._replies = replies
         self._folders = task.folders(output_writable=False)
+        self._attachable = task.folders(
+            output_writable=False, replies=None if replies is None else replies.folder
+        )
         self._gate = threading.BoundedSemaphore(task.node.max_subagents)
         self._lock = threading.Lock()
         self._numbers: dict[str, int] = {}
@@ -578,17 +670,36 @@ class _Subagents:
     ) -> str:
         return self.run(role, prompt, attachments, agent_id).text
 
+    def spawn_for_units(
+        self,
+        role: SubagentRole,
+        prompt: str,
+        attachments: Sequence[Attachment] = (),
+        agent_id: str | None = None,
+        units: Sequence[str] | None = None,
+    ) -> str:
+        return self.run(role, prompt, attachments, agent_id, units).text
+
     def run(
         self,
         role: SubagentRole,
         prompt: str,
         attachments: Sequence[Attachment] = (),
         agent_id: str | None = None,
+        units: Sequence[str] | None = None,
     ) -> _Spawned:
         """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
         says that this text reports a sub-agent that did not start or did not finish.
 
-        A sub-agent started with an `agent_id` holds that ID for the rest of the run."""
+        A sub-agent started with an `agent_id` holds that ID for the rest of the run. With `units`,
+        they become in_progress for that agent before it starts, and `text` is the summary of what
+        its reply did to them."""
+        if units and (self._ledger is None or agent_id is None):
+            return _Spawned(
+                "error: no sub-agent started: units need an agent_id, and an audit whose ledger "
+                "muninn keeps",
+                failed=True,
+            )
         if agent_id is not None and not is_agent_id(agent_id):
             return _Spawned(
                 f"error: no sub-agent started: agent_id {_shown(agent_id)} is not a canonical "
@@ -597,7 +708,7 @@ class _Subagents:
                 failed=True,
             )
         try:
-            attached = attached_text(self._folders, attachments)
+            attached = attached_text(self._attachable, attachments)
         except (SandboxError, ValueError) as error:
             return _Spawned(f"error: no sub-agent started: {error}", failed=True)
         except OSError as error:
@@ -605,7 +716,6 @@ class _Subagents:
                 f"error: no sub-agent started: an attachment cannot be read: {error.strerror}",
                 failed=True,
             )
-        message = prompt + attached.text
         with self._lock:
             if agent_id is not None and agent_id in self._numbers:
                 return _Spawned(
@@ -613,10 +723,22 @@ class _Subagents:
                     f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
                     failed=True,
                 )
+            given = None
+            if units and self._ledger is not None and agent_id is not None:
+                try:
+                    given = _Given(agent_id, tuple(self._ledger.claim(units, agent_id)))
+                except ValueError as error:
+                    return _Spawned(f"error: no sub-agent started: {error}", failed=True)
             self.started += 1
             number = self.started
             if agent_id is not None:
                 self._numbers[agent_id] = number
+        return self._work(
+            _Start(role, prompt + attached.text, attached.notes, number, agent_id, given)
+        )
+
+    def _work(self, start: _Start) -> _Spawned:
+        role, number, agent_id, given = start.role, start.number, start.agent_id, start.given
         name = f"sub-{number}"
         model = self._task.subagent_model
         instructions = SUBAGENT_INSTRUCTIONS.format(
@@ -640,48 +762,85 @@ class _Subagents:
                 self._save(_ended(record, transcript, status, error))
 
             try:
-                reply, problem, unfixed = self._converse(spec, message)
+                reply, problem, unfixed = self._converse(spec, start.message, given)
             except ModelCallError as error:
                 end(SubagentStatus.FAILED, str(error))
                 first_line = (str(error).splitlines() or [""])[0]
-                return _Spawned(
-                    f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}", failed=True
-                )
+                failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
+                return _Spawned(failure + self._released(given), failed=True)
             except BaseException as error:
                 end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
+                with contextlib.suppress(Exception):
+                    self._released(given)
                 raise
             end(SubagentStatus.DONE, unfixed)
-            return _Spawned(_noted(attached.notes, problem, reply), failed=False)
+            if self._replies is not None and agent_id is not None:
+                self._replies.keep(agent_id, reply)
+            if given is not None and self._ledger is not None:
+                summary = self._ledger.settle(reply, given.agent_id, given.coverage_ids)
+                return _Spawned(_noted(start.notes, None, summary), failed=False)
+            return _Spawned(_noted(start.notes, problem, reply), failed=False)
 
-    def _converse(self, spec: AgentSpec, message: str) -> tuple[str, str | None, str | None]:
+    def _released(self, given: _Given | None) -> str:
+        if given is None or self._ledger is None:
+            return ""
+        handles = self._ledger.release(given.coverage_ids, given.agent_id)
+        return f"; {', '.join(handles)} planned again with no owner" if handles else ""
+
+    def _converse(
+        self, spec: AgentSpec, message: str, given: _Given | None = None
+    ) -> tuple[str, str | None, str | None]:
         """The sub-agent's final reply, why it is not JSON when it begins like JSON and the agent
         did not fix it in MAX_SEND_BACKS send-backs, and the error of a send-back call that
         failed. Then the reply is the last one the sub-agent gave. Once muninn has sent a reply
-        back, every reply must be one JSON value, whatever it begins with."""
+        back, every reply must be one JSON value, whatever it begins with.
+
+        For a sub-agent that was given units, the reply must be one JSON value from the start,
+        and it must also fit the units: the same send-backs and the same count ask for a
+        correction of what does not."""
         conversation = self._engine.open(spec, self._meter)
         reply = conversation.send(message)
-        problem = _not_json(reply, strict=False)
+        problem = self._problem(reply, given, first=True)
         for _ in range(MAX_SEND_BACKS):
             if problem is None:
                 break
-            request = _send_back(problem)
-            self._meter.sent_back(spec.name, request)
+            self._meter.sent_back(spec.name, problem.request)
             try:
-                reply_again = conversation.send(request)
+                reply_again = conversation.send(problem.request)
             except ModelCallError as error:
-                return reply, problem, str(error)
+                return reply, problem.reason, str(error)
             reply = reply_again
-            problem = _not_json(reply, strict=True)
-        return reply, problem, None
+            problem = self._problem(reply, given, first=False)
+        return reply, None if problem is None else problem.reason, None
+
+    def _problem(self, reply: str, given: _Given | None, *, first: bool) -> _Problem | None:
+        reason = _not_json(reply, strict=given is not None or not first)
+        if reason is not None:
+            return _Problem(reason, _send_back(reason))
+        if given is None or self._ledger is None:
+            return None
+        problems = self._ledger.hunter_problems(reply, given.agent_id, given.coverage_ids)
+        return _Problem("; ".join(problems), _units_send_back(problems)) if problems else None
 
     def tool(self) -> BaseTool:
+        description = (
+            "Start a sub-agent and wait for its reply. It starts with no other "
+            "context than its prompt and attachments, and can only read the three folders."
+        )
+        if self._ledger is None:
+            return StructuredTool.from_function(
+                func=self.spawn,
+                name=SPAWN_TOOL,
+                description=description,
+                args_schema=SpawnArguments,
+            )
         return StructuredTool.from_function(
-            func=self.spawn,
+            func=self.spawn_for_units,
             name=SPAWN_TOOL,
-            description="Start a sub-agent and wait for its reply. It starts with no other "
-            "context than its prompt and attachments, and can only read the three folders.",
-            args_schema=SpawnArguments,
+            description=f"{description} With units, it is the hunter of those planned units, and "
+            "muninn applies its reply to them.",
+            args_schema=SpawnWithUnits,
         )
 
 
@@ -722,6 +881,16 @@ def _send_back(problem: str) -> str:
         f"muninn checked your reply: it is not valid JSON ({problem}). Your reply must be exactly "
         "one JSON value and nothing else, with no code fence and no text around it. Reply again "
         "with the corrected JSON only."
+    )
+
+
+def _units_send_back(problems: Sequence[str]) -> str:
+    listed = "\n".join(f"- {problem}" for problem in problems)
+    return (
+        "muninn checked your reply against the units you were given, and it cannot be applied:\n"
+        f"{listed}\n"
+        "Reply again with exactly one JSON object and nothing else, with one entry in units for "
+        "each unit you were given and no entry for any other."
     )
 
 

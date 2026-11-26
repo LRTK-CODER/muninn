@@ -1,17 +1,19 @@
 import json
+import re
 import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool
 
-from muninn.core.audit import ScriptRun, fingerprint_problems
+from muninn.core.audit import ScriptRun, fingerprint_problems, is_agent_id
 from muninn.core.errors import ToolUnavailableError
 from muninn.core.ledger import (
     SHOWN_ID_CHARACTERS,
+    Candidate,
     HandleTable,
     NewUnit,
     Record,
@@ -27,23 +29,43 @@ from muninn.core.ledger import (
     with_units,
     without_record,
 )
+from muninn.core.replies import (
+    HunterReply,
+    ReplyKind,
+    Verdict,
+    assignment_problems,
+    hunter_refusal,
+    planned_again,
+    read_hunter,
+    read_verdict,
+    remembered,
+    reply_kind,
+    verdict_record,
+    with_result,
+    with_source_check,
+)
 from muninn.core.results import plural
 from muninn.flow.audit_check import FINDINGS_FILE, LEDGER_FILE
 from muninn.flow.audit_tools import OUTPUT
 from muninn.flow.folders import Folders, reply_tool
 from muninn.flow.ports import SkillScripts
+from muninn.flow.replies import Replies
 
 LEDGER_PATH = f"{OUTPUT}/{LEDGER_FILE}"
 FINDINGS_PATH = f"{OUTPUT}/{FINDINGS_FILE}"
 MAX_VALIDATOR_CHARACTERS = 6000
 MAX_ADDED_LINES = 40
 ADDED_LABEL_CHARACTERS = 60
+MAX_REASON_CHARACTERS = 300
+MAX_REPORTED_CHARACTERS = 20_000
+MAX_SHOWN_FINGERPRINTS = 5
+_VALIDATOR_ERROR = re.compile(r"^ERROR: (?:\$\[\d+\]\.)?(.*)$", re.MULTILINE)
 
 _KEPT = (
     f"muninn keeps {LEDGER_FILE} and {FINDINGS_FILE} in this audit, so write_file and edit_file "
     "do not change them. Read them with read_file or ledger_overview. Change the ledger with "
-    "add_units, update_unit and reassign_unit, and the records with put_record and "
-    "remove_record. Each of them saves only what the skill's validator accepts."
+    "add_units, apply_reply, update_unit and reassign_unit, and the records with apply_reply, "
+    "put_record and remove_record. Each of them saves only what the skill's validator accepts."
 )
 KEPT_FILES = {LEDGER_PATH: _KEPT, FINDINGS_PATH: _KEPT}
 
@@ -53,6 +75,31 @@ class _Change:
     units: list[Unit]
     table: HandleTable
     reply: str
+    record: Record | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Settled:
+    """The ledger after a hunter's reply: the units that took their result, and the units that
+    went back to planned, each with the reason."""
+
+    units: list[Unit]
+    kept: dict[str, Unit]
+    back: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Applied:
+    """What a hunter's reply did, for the summary: the ledger after it, the reply when it could be
+    read, the candidates that were remembered, how many entries named units that were not given,
+    and why the reply could not be read when it could not."""
+
+    settled: _Settled
+    reading: HunterReply | None
+    found: Mapping[str, Candidate]
+    ignored: int = 0
+    skipped: Mapping[str, str] = field(default_factory=dict)
+    unreadable: str | None = None
 
 
 class LedgerTools:
@@ -67,23 +114,31 @@ class LedgerTools:
     """
 
     def __init__(
-        self, folders: Folders, output: Path, scripts: SkillScripts, handles: Path
+        self,
+        folders: Folders,
+        output: Path,
+        scripts: SkillScripts,
+        handles: Path,
+        replies: Replies,
     ) -> None:
         self._folders = folders
         self._output = output
         self._scripts = scripts
         self._handles = handles
+        self._replies = replies
+        self._given: set[str] = set()
 
     def start(self) -> None:
         """Make findings.json hold no records when it is not there, so that an audit with no
-        candidate has the file the output check needs."""
+        candidate has the file the output check needs, and the folder of the replies."""
+        self._replies.start()
         if not (self._output / FINDINGS_FILE).exists():
             self._folders.rewrite_file(FINDINGS_PATH, lambda _: _dump([]), create=True)
 
     def ledger_overview(self) -> str:
         units = self._units(self._read(LEDGER_FILE))
         records = self._records(self._read(FINDINGS_FILE))
-        return overview(units, records, self._table().with_units(units))
+        return overview(units, records, self._table().with_units(units), self._replies.candidates())
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:
@@ -149,11 +204,7 @@ class LedgerTools:
             if problems:
                 raise ValueError("\n".join(problems))
             now = with_record(old, record)
-            reply = (
-                f"saved the {record.get('verdict')} record {record['fingerprint']}; "
-                f"{FINDINGS_FILE} has {plural(len(now), 'record')}"
-            )
-            return now, reply
+            return now, _saved(record, len(now))
 
         return self._change_records(make)
 
@@ -164,6 +215,298 @@ class LedgerTools:
             return now, f"removed the record {fingerprint}; {FINDINGS_FILE} has {left}"
 
         return self._change_records(make)
+
+    def apply_reply(self, agent_id: str) -> str:
+        if not is_agent_id(agent_id):
+            raise ValueError(
+                f"{shown(str(agent_id), SHOWN_ID_CHARACTERS)!r} is not a canonical lowercase "
+                "agent ID; give the agent_id the sub-agent was started with"
+            )
+        if agent_id in self._given:
+            raise ValueError(
+                f"{agent_id} was started with units, so muninn applied its reply to those units "
+                "when it ended; a second application would not know which units it was given. "
+                "Change a unit with update_unit"
+            )
+        text = self._replies.read(agent_id)
+        if text is None:
+            kept = ", ".join(self._replies.agents()) or "no sub-agent yet"
+            raise ValueError(
+                f"muninn keeps no reply of {shown(agent_id, SHOWN_ID_CHARACTERS)!r}; it keeps the "
+                f"replies of: {kept}. Only a sub-agent started with an agent_id has one"
+            )
+        where = self._replies.path_of(agent_id)
+        try:
+            value = json.loads(text, parse_constant=_constant)
+        except (ValueError, RecursionError):
+            raise ValueError(
+                f"the reply of {agent_id} is not one JSON value, so muninn cannot apply it; "
+                f"it is in {where}"
+            ) from None
+        match reply_kind(value):
+            case ReplyKind.HUNTER:
+                return self._apply_hunter(read_hunter(value), agent_id)
+            case ReplyKind.CANDIDATE_VERIFIER:
+                return self._apply_candidate(read_verdict(value), agent_id)
+            case ReplyKind.RECORD_VERIFIER:
+                return self._apply_record(read_verdict(value))
+            case _:
+                raise ValueError(
+                    f"the reply of {agent_id} is of no kind muninn applies: a hunter's reply has "
+                    "units, a candidate verifier's has a decision and a record, and a record "
+                    "verifier's has the decision verified or replace"
+                )
+
+    def claim(self, names: Sequence[str], agent_id: str) -> list[str]:
+        """Give planned units to a hunter: they become in_progress, owned by `agent_id`. Returns
+        their coverage IDs, in the order given. Nothing changes unless every name is a different
+        unit that is planned."""
+        claimed: list[str] = []
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            ids = [self._named(name, old, table)[0] for name in names]
+            seen: set[str] = set()
+            for coverage_id in ids:
+                handle = table.handle(coverage_id) or "?"
+                if coverage_id in seen:
+                    raise ValueError(f"unit {handle} is named twice in units")
+                seen.add(coverage_id)
+                status = _one(old, coverage_id).get("status")
+                if status != "planned":
+                    raise ValueError(
+                        f"unit {handle} is {status}, not planned; only a planned unit can be "
+                        "given to a sub-agent"
+                    )
+            given = {
+                coverage_id: {
+                    **_one(old, coverage_id),
+                    "status": "in_progress",
+                    "agent_id": agent_id,
+                }
+                for coverage_id in ids
+            }
+            claimed.extend(ids)
+            return _Change(_replaced(old, given), table, "")
+
+        self._change_ledger(make)
+        self._given.add(agent_id)
+        return claimed
+
+    def release(self, coverage_ids: Sequence[str], agent_id: str) -> list[str]:
+        """Plan units again that are still in_progress with `agent_id`, with no owner. Returns
+        their handles."""
+        released: list[str] = []
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            back = {
+                coverage_id: planned_again(unit)
+                for unit in old
+                if (coverage_id := unit["coverage_id"]) in coverage_ids
+                and unit.get("status") == "in_progress"
+                and unit.get("agent_id") == agent_id
+            }
+            released.extend(table.handle(coverage_id) or "?" for coverage_id in back)
+            return _Change(_replaced(old, back), table, "")
+
+        self._change_ledger(make)
+        return released
+
+    def hunter_problems(self, reply: str, agent_id: str, assigned: Sequence[str]) -> list[str]:
+        """What stops the reply of a hunter that was given the `assigned` units from being applied:
+        it does not read, it misses or adds a unit, or a unit breaks the validator. The ledger is
+        not changed. The coverage IDs are written out in full."""
+        reading, why = _read_units_reply(reply)
+        if reading is None:
+            return [why]
+        problems = assignment_problems(reading, assigned)
+        old = self._units(self._read(LEDGER_FILE))
+        by_id = {unit["coverage_id"]: unit for unit in old}
+        changes, wrong = _results(by_id, _single(reading, assigned), agent_id)
+        problems += [f"unit {coverage_id}: {error}" for coverage_id, error in wrong.items()]
+        try:
+            failing = self._failing(old, changes)
+        except ValueError as error:
+            return [*problems, f"the units together: {error}"]
+        return [
+            *problems,
+            *(f"unit {coverage_id}: {error}" for coverage_id, error in failing.items()),
+        ]
+
+    def settle(self, reply: str, agent_id: str, assigned: Sequence[str]) -> str:
+        """Apply the reply of a hunter that was given the `assigned` units. A unit that the reply
+        does not settle goes back to planned, with the reason. A unit that is no longer in progress
+        for the hunter is left as it is, and the summary names it. Returns the summary."""
+        reading, why = _read_units_reply(reply)
+        found: dict[str, Candidate] = {}
+        text = ""
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            nonlocal text
+            by_id = {unit["coverage_id"]: unit for unit in old}
+            skipped = {
+                coverage_id: _no_longer_owned(by_id.get(coverage_id), agent_id)
+                for coverage_id in assigned
+                if not _owned(by_id.get(coverage_id), agent_id)
+            }
+            mine = [coverage_id for coverage_id in assigned if coverage_id not in skipped]
+            forced: dict[str, str] = {}
+            wanted: list[Mapping[str, Any]] = []
+            ignored = 0
+            if reading is None:
+                forced = dict.fromkeys(mine, "the reply could not be read")
+            else:
+                counts = {coverage_id: reading.ids.count(coverage_id) for coverage_id in mine}
+                for coverage_id in mine:
+                    if counts[coverage_id] == 0:
+                        forced[coverage_id] = "the reply has no entry for it"
+                    elif counts[coverage_id] > 1:
+                        forced[coverage_id] = "the reply names it twice"
+                wanted = _single(reading, mine)
+                ignored = sum(1 for coverage_id in reading.ids if coverage_id not in assigned)
+            settled = self._settled(old, by_id, wanted, agent_id, forced)
+            if reading is not None:
+                found.update(remembered(reading, list(settled.kept.values()), agent_id))
+            text = self._summary(
+                agent_id,
+                table,
+                _Applied(settled, reading, found, ignored, skipped, None if reading else why),
+            )
+            return _Change(settled.units, table, "")
+
+        self._change_ledger(make)
+        self._replies.remember(found)
+        return text
+
+    def _apply_hunter(self, reading: HunterReply, agent_id: str) -> str:
+        found: dict[str, Candidate] = {}
+        text = ""
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            nonlocal text
+            refusal = hunter_refusal(reading, old, agent_id)
+            if refusal is not None:
+                raise ValueError(refusal)
+            by_id = {unit["coverage_id"]: unit for unit in old}
+            settled = self._settled(old, by_id, list(reading.entries), agent_id, {})
+            found.update(remembered(reading, list(settled.kept.values()), agent_id))
+            text = self._summary(agent_id, table, _Applied(settled, reading, found))
+            return _Change(settled.units, table, "")
+
+        self._change_ledger(make)
+        self._replies.remember(found)
+        return text
+
+    def _apply_candidate(self, verdict: Verdict, agent_id: str) -> str:
+        record = verdict_record(verdict)
+        fingerprint = record["fingerprint"]
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            problems = record_problems(record, old)
+            if problems:
+                raise ValueError("\n".join(problems))
+            now = list(old)
+            linked: list[str] = []
+            for unit in old:
+                if unit.get("status") == "candidate" and fingerprint in (
+                    unit.get("result_fingerprints") or []
+                ):
+                    now = _replaced(
+                        now, {unit["coverage_id"]: with_source_check(unit, agent_id, record)}
+                    )
+                    linked.append(table.handle(unit["coverage_id"]) or "?")
+            checks = f"; added a source check to {', '.join(linked)}" if linked else ""
+            return _Change(now, table, checks, record)
+
+        return self._change_ledger(make)
+
+    def _apply_record(self, verdict: Verdict) -> str:
+        if verdict.decision == "verified":
+            return f"the record verifier verified the record {verdict.fingerprint}; nothing changed"
+        record = verdict.record
+        if record is None:
+            raise ValueError("the reply has no record to put in place of one")
+        return self._change_records(lambda old: self._written(old, record))
+
+    def _written(self, old: list[Record], record: Record) -> tuple[list[Record], str]:
+        problems = record_problems(record, self._units(self._read(LEDGER_FILE)))
+        if problems:
+            raise ValueError("\n".join(problems))
+        now = with_record(old, record)
+        return now, _saved(record, len(now))
+
+    def _settled(
+        self,
+        old: list[Unit],
+        by_id: Mapping[str, Unit],
+        entries: Sequence[Mapping[str, Any]],
+        agent_id: str,
+        forced: Mapping[str, str],
+    ) -> _Settled:
+        changes, back = _results(by_id, entries, agent_id)
+        back = {**forced, **back}
+        changes = {
+            coverage_id: unit for coverage_id, unit in changes.items() if coverage_id not in back
+        }
+        for coverage_id, why in self._failing(old, changes).items():
+            back[coverage_id] = why
+            del changes[coverage_id]
+        again = {coverage_id: planned_again(by_id[coverage_id]) for coverage_id in back}
+        return _Settled(_replaced(old, {**changes, **again}), changes, back)
+
+    def _failing(self, old: list[Unit], changes: Mapping[str, Unit]) -> dict[str, str]:
+        """Why each unit of `changes` breaks the validator when it alone is changed in `old`. When
+        none does alone but they do together, the validator's text is raised."""
+        if not changes:
+            return {}
+        try:
+            together = self._problem(_replaced(old, changes))
+        except _UnencodableError as error:
+            together = str(error)
+        if together is None:
+            return {}
+        failing: dict[str, str] = {}
+        for coverage_id, unit in changes.items():
+            try:
+                why = self._problem(_replaced(old, {coverage_id: unit}))
+            except _UnencodableError as error:
+                why = str(error)
+            if why is not None:
+                failing[coverage_id] = _reason(why)
+        if not failing:
+            raise ValueError(_reason(together))
+        return failing
+
+    def _summary(self, agent_id: str, table: HandleTable, applied: _Applied) -> str:
+        settled, reading, unreadable = applied.settled, applied.reading, applied.unreadable
+        where = self._replies.path_of(agent_id)
+        if unreadable is None:
+            lines = [
+                f"applied the reply of {agent_id} to "
+                f"{plural(len(settled.kept) + len(settled.back), 'unit')}:"
+            ]
+        else:
+            lines = [f"the reply of {agent_id} could not be applied: {unreadable}"]
+        by_id = {unit["coverage_id"]: unit for unit in settled.units}
+        names = sorted([*settled.kept, *settled.back], key=table.number)
+        for coverage_id in names:
+            handle = table.handle(coverage_id) or "?"
+            if coverage_id in settled.back:
+                lines.append(f"{handle} went back to planned: {settled.back[coverage_id]}")
+                continue
+            unit = by_id[coverage_id]
+            lines.append(_unit_result(handle, unit))
+        for coverage_id, why in applied.skipped.items():
+            handle = table.handle(coverage_id) or shown(coverage_id, SHOWN_ID_CHARACTERS)
+            lines.append(f"{handle} was left as it is: {why}")
+        if applied.ignored:
+            lines.append(
+                f"{plural(applied.ignored, 'entry')} for units that were not given to it ignored"
+            )
+        if reading is not None:
+            lines += _reported(reading, applied.found)
+        if where is not None:
+            lines.append(f"the whole reply is {where}")
+        return _capped("\n".join(lines), where)
 
     def tools(self) -> list[BaseTool]:
         return [
@@ -181,6 +524,19 @@ class LedgerTools:
                 "and starting_paths. muninn makes the coverage_id, fills the evidence fields "
                 "empty, and sorts. A unit is planned unless you give another status with its "
                 "reason in unresolved. Returns the handle of each new unit.",
+            ),
+            reply_tool(
+                self.apply_reply,
+                "Apply the last reply of a sub-agent to the ledger and the records, by the skill's "
+                "rules. agent_id is the agent_id the sub-agent was started with. A hunter's reply "
+                "gives each unit it names its disposition, paths, checks, fingerprints and "
+                "unresolved facts; a unit that then breaks the validator goes back to planned, and "
+                "the others are applied. A candidate verifier's reply writes its record to "
+                f"{FINDINGS_PATH} and adds a source check to each unit that lists the "
+                "fingerprint. A record verifier's replace puts its record in place of the one it "
+                "checked, and verified changes nothing. A reply that cannot be applied is refused "
+                "with the reason and nothing changes. Returns a short summary, with the reply's "
+                "uncovered and hardening entries in full.",
             ),
             reply_tool(
                 self.update_unit,
@@ -249,9 +605,18 @@ class LedgerTools:
                         + "\nRemove the record with remove_record, or keep its fingerprint in a "
                         "unit."
                     )
+            reply = change.reply
+            saved: str | None = None
+            if change.record is not None:
+                now = with_record(self._records(self._read(FINDINGS_FILE)), change.record)
+                saved = _dump(now)
+                self._validate(FINDINGS_FILE, saved, self._scripts.validate_findings)
+                reply = _saved(change.record, len(now)) + reply
             if change.table != before:
                 self._save_table(change.table)
-            reply = change.reply
+            if saved is not None:
+                records_text: str = saved
+                self._folders.rewrite_file(FINDINGS_PATH, lambda _: records_text, create=True)
             return made
 
         self._folders.rewrite_file(LEDGER_PATH, transform, create=True)
@@ -270,17 +635,23 @@ class LedgerTools:
         self._folders.rewrite_file(FINDINGS_PATH, transform, create=True)
         return reply
 
-    def _validate(self, name: str, text: str, validate: Callable[[Path], ScriptRun]) -> None:
+    def _run(self, name: str, text: str, validate: Callable[[Path], ScriptRun]) -> ScriptRun:
         try:
             text.encode("utf-8")
         except UnicodeEncodeError:
-            raise ValueError(f"the new {name} holds text that cannot be written as UTF-8") from None
+            raise _UnencodableError(
+                f"the new {name} holds text that cannot be written as UTF-8"
+            ) from None
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / name
             path.write_text(text, encoding="utf-8", newline="")
             run = validate(path)
         if run.did_not_run:
             raise ToolUnavailableError(run.output.strip())
+        return run
+
+    def _validate(self, name: str, text: str, validate: Callable[[Path], ScriptRun]) -> None:
+        run = self._run(name, text, validate)
         if not run.passed:
             output = run.output.strip()
             if len(output) > MAX_VALIDATOR_CHARACTERS:
@@ -290,6 +661,12 @@ class LedgerTools:
                 f"nothing was saved: the new {name} does not pass the skill's validator "
                 f"(exit code {run.exit_code}):\n{output}"
             )
+
+    def _problem(self, units: list[Unit]) -> str | None:
+        """The validator's output for the ledger with these units, or None when it passes."""
+        kept = sorted(units, key=lambda unit: str(unit["coverage_id"]))
+        run = self._run(LEDGER_FILE, _dump(kept), self._scripts.validate_coverage_ledger)
+        return None if run.passed else run.output.strip()
 
     def _read(self, name: str) -> str:
         path = self._output / name
@@ -338,6 +715,10 @@ class LedgerTools:
             raise
 
 
+class _UnencodableError(ValueError):
+    pass
+
+
 def _parse(text: str, name: str) -> list[Any]:
     if not text.strip():
         return []
@@ -354,9 +735,128 @@ def _parse(text: str, name: str) -> list[Any]:
     return parsed
 
 
+def _saved(record: Record, count: int) -> str:
+    return (
+        f"saved the {record.get('verdict')} record {record['fingerprint']}; "
+        f"{FINDINGS_FILE} has {plural(count, 'record')}"
+    )
+
+
 def _dump(entries: list[Any]) -> str:
     return json.dumps(entries, indent=2, ensure_ascii=False)
 
 
 def _one(units: list[Unit], coverage_id: str) -> Unit:
     return next(unit for unit in units if unit["coverage_id"] == coverage_id)
+
+
+def _constant(constant: str) -> object:
+    raise ValueError(f"{constant} is not a JSON value")
+
+
+def _replaced(units: Sequence[Unit], changes: Mapping[str, Unit]) -> list[Unit]:
+    return [changes.get(unit["coverage_id"], unit) for unit in units]
+
+
+def _read_units_reply(reply: str) -> tuple[HunterReply | None, str]:
+    """The reply of a hunter that was given units, or why it cannot be read."""
+    try:
+        value = json.loads(reply, parse_constant=_constant)
+    except (ValueError, RecursionError) as error:
+        return None, f"the reply is not valid JSON ({error})"
+    try:
+        return read_hunter(value), ""
+    except ValueError as error:
+        return None, str(error)
+
+
+def _single(reading: HunterReply, assigned: Sequence[str]) -> list[Mapping[str, Any]]:
+    """The entries of the assigned units that the reply names exactly once."""
+    return [
+        entry
+        for entry in reading.entries
+        if entry["coverage_id"] in assigned and reading.ids.count(entry["coverage_id"]) == 1
+    ]
+
+
+def _results(
+    by_id: Mapping[str, Unit], entries: Sequence[Mapping[str, Any]], agent_id: str
+) -> tuple[dict[str, Unit], dict[str, str]]:
+    """Each unit with the result of its entry, and why an entry cannot be copied into its unit."""
+    changes: dict[str, Unit] = {}
+    wrong: dict[str, str] = {}
+    for entry in entries:
+        coverage_id = entry["coverage_id"]
+        if coverage_id not in by_id:
+            continue
+        try:
+            changes[coverage_id] = with_result(by_id[coverage_id], entry, agent_id)
+        except ValueError as error:
+            wrong[coverage_id] = str(error)
+    return changes, wrong
+
+
+def _owned(unit: Unit | None, agent_id: str) -> bool:
+    return (
+        unit is not None
+        and unit.get("status") == "in_progress"
+        and unit.get("agent_id") == agent_id
+    )
+
+
+def _no_longer_owned(unit: Unit | None, agent_id: str) -> str:
+    if unit is None:
+        return "it is no longer in the ledger"
+    owner = unit.get("agent_id") or "no one"
+    return f"it is {unit.get('status')} with {owner}, not in progress for {agent_id}"
+
+
+def _reason(output: str) -> str:
+    """The validator's complaints in a few words: its first two ERROR lines, without the position
+    of the unit in the file."""
+    errors = _VALIDATOR_ERROR.findall(output)
+    lines = errors[:2] or [line for line in output.splitlines() if line.strip()][:1]
+    return shown("; ".join(lines), MAX_REASON_CHARACTERS)
+
+
+def _unit_result(handle: str, unit: Unit) -> str:
+    line = f"{handle} {unit.get('status')}"
+    fingerprints = [str(entry) for entry in unit.get("result_fingerprints") or []]
+    if fingerprints:
+        extra = len(fingerprints) - MAX_SHOWN_FINGERPRINTS
+        listed = ", ".join(fingerprints[:MAX_SHOWN_FINGERPRINTS]) + (
+            f" +{extra}" if extra > 0 else ""
+        )
+        line += f" (fp: {listed})"
+    if unit.get("unresolved"):
+        line += f", {len(unit['unresolved'])} unresolved"
+    return line
+
+
+def _reported(reading: HunterReply, found: Mapping[str, Candidate]) -> list[str]:
+    """The candidates to validate, and the uncovered and hardening entries in full: the main agent
+    decides what to do with them."""
+    lines: list[str] = []
+    if found:
+        names = sorted(found)
+        extra = len(names) - MAX_SHOWN_FINGERPRINTS
+        listed = ", ".join(names[:MAX_SHOWN_FINGERPRINTS]) + (f" +{extra}" if extra > 0 else "")
+        lines.append(f"candidates to validate: {listed}")
+    if reading.uncovered:
+        lines.append(f"uncovered ({len(reading.uncovered)}):")
+        lines += [json.dumps(entry, ensure_ascii=False) for entry in reading.uncovered]
+    if reading.hardening:
+        lines.append(f"hardening ({len(reading.hardening)}):")
+        lines += [
+            f"- {entry if isinstance(entry, str) else json.dumps(entry, ensure_ascii=False)}"
+            for entry in reading.hardening
+        ]
+    return lines
+
+
+def _capped(text: str, where: str | None) -> str:
+    if len(text) <= MAX_REPORTED_CHARACTERS:
+        return text
+    left = len(text) - MAX_REPORTED_CHARACTERS
+    whole = f"; the whole reply is {where}" if where else ""
+    return f"{text[:MAX_REPORTED_CHARACTERS]}\n[{left} more characters left out{whole}]"

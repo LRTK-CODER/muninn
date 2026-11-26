@@ -32,6 +32,16 @@ SHOWN_ID_CHARACTERS = 100
 _HANDLE = re.compile(r"u[1-9][0-9]*")
 
 
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """What muninn remembers of a hunter's candidate: its title, the verdict the hunter proposed,
+    and the hunter. The whole candidate is in the hunter's kept reply."""
+
+    title: str
+    proposed_verdict: str
+    agent_id: str
+
+
 class CanonicalRefs(BaseModel):
     """The four references that make the coverage ID of a unit, and the lifecycle when the unit
     uses one."""
@@ -319,9 +329,14 @@ class HandleTable:
         return cls(tuple(ids))
 
 
-def overview(units: Sequence[Unit], records: Sequence[Record], table: HandleTable) -> str:
-    """One line for each unit and one for each record: enough to choose the next step without
-    reading the files."""
+def overview(
+    units: Sequence[Unit],
+    records: Sequence[Record],
+    table: HandleTable,
+    candidates: Mapping[str, Candidate] | None = None,
+) -> str:
+    """One line for each unit, one for each record and one for each candidate the hunters
+    proposed: enough to choose the next step without reading the files."""
     lines = []
     if units:
         counts = Counter(str(unit.get("status")) for unit in units)
@@ -334,6 +349,13 @@ def overview(units: Sequence[Unit], records: Sequence[Record], table: HandleTabl
     if records:
         lines.append(f"records in findings.json: {len(records)}")
         lines += [_record_line(record) for record in records]
+    if candidates:
+        recorded = {record.get("fingerprint") for record in records}
+        lines.append(f"candidates of the hunters: {len(candidates)}")
+        lines += [
+            _candidate_line(fingerprint, candidate, recorded=fingerprint in recorded)
+            for fingerprint, candidate in sorted(candidates.items())
+        ]
     return "\n".join(lines)
 
 
@@ -356,6 +378,14 @@ def _record_line(record: Record) -> str:
     return (
         f"{record.get('fingerprint')} {record.get('verdict')} | "
         f"{shown(str(record.get('title')), RECORD_TITLE_CHARACTERS)}"
+    )
+
+
+def _candidate_line(fingerprint: str, candidate: Candidate, *, recorded: bool) -> str:
+    return (
+        f"{fingerprint} {candidate.proposed_verdict} by {candidate.agent_id} | "
+        f"{'recorded' if recorded else 'no record'} | "
+        f"{shown(candidate.title, RECORD_TITLE_CHARACTERS)}"
     )
 
 

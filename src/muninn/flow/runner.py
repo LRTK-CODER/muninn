@@ -159,6 +159,7 @@ class _Kept:
     output: Path | None = None
     subagents: list[tuple[SubagentRun, list[JsonObject]]] = field(default_factory=list)
     handles: Path | None = None
+    bookkeeping: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,7 +530,7 @@ class Engine:
                 raise RunNotResumableError(
                     f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
                 ) from error
-            execution = stderr = output = handles = None
+            execution = stderr = output = handles = bookkeeping = None
             subagents: list[tuple[SubagentRun, list[JsonObject]]] = []
             match saved.nodes[position]:
                 case ToolNode():
@@ -548,6 +549,8 @@ class Engine:
                         )
                     saved_handles = self.store.node_handles(source.id, node.id)
                     handles = saved_handles if saved_handles.is_file() else None
+                    saved_bookkeeping = self.store.node_bookkeeping(source.id, node.id)
+                    bookkeeping = saved_bookkeeping if saved_bookkeeping.is_dir() else None
                     subagents = [
                         (
                             record,
@@ -568,6 +571,7 @@ class Engine:
                     output,
                     subagents,
                     handles,
+                    bookkeeping,
                 )
             )
         return kept
@@ -587,6 +591,8 @@ class Engine:
             self.store.copy_node_output(kept.output, run_id, node_id)
         if kept.handles is not None:
             self.store.copy_node_handles(kept.handles, run_id, node_id)
+        if kept.bookkeeping is not None:
+            self.store.copy_node_bookkeeping(kept.bookkeeping, run_id, node_id)
         for record, messages in kept.subagents:
             self.store.save_subagent(run_id, node_id, record)
             for message in messages:
@@ -924,6 +930,7 @@ class Engine:
                 skill=skill,
                 output=self.store.fresh_node_output(run_id, node.id),
                 handles=self.store.node_handles(run_id, node.id),
+                bookkeeping_dir=self.store.node_bookkeeping(run_id, node.id),
             )
             result = run_audit(
                 task,

@@ -260,3 +260,47 @@ def write_output(
     state = {"run_status": "complete"} if metadata is None else metadata
     (folder / "run-metadata.json").write_text(json.dumps(state), encoding="utf-8")
     return folder
+
+
+def hunter_entry(
+    coverage_id: str,
+    disposition: str = "covered",
+    fingerprints: tuple[str, ...] = (),
+    unresolved: tuple[str, ...] = (),
+    agent_id: str = "hunter-1",
+) -> dict[str, Any]:
+    """One unit of a hunter's reply, in the shape HUNTING.md gives."""
+    return {
+        "coverage_id": coverage_id,
+        "disposition": disposition,
+        "reviewed_paths": ["src/router.ts"],
+        "checks": [source_check(agent_id)],
+        "candidate_fingerprints": list(fingerprints),
+        "unresolved": list(unresolved),
+    }
+
+
+def hunter_candidate(fingerprint: str) -> dict[str, Any]:
+    """A candidate of a hunter's reply: a needs_validation record with proposed_verdict."""
+    candidate = needs_validation_record(fingerprint)
+    del candidate["verdict"]
+    return {"proposed_verdict": "needs_validation", **candidate}
+
+
+def hunter_reply(
+    entries: Sequence[dict[str, Any]],
+    candidates: Sequence[dict[str, Any]] = (),
+    hardening: Sequence[str] = (),
+    uncovered: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    return {
+        "units": list(entries),
+        "candidates": list(candidates),
+        "hardening": list(hardening),
+        "uncovered": list(uncovered),
+    }
+
+
+def candidate_verdict(decision: str, record: dict[str, Any]) -> dict[str, Any]:
+    """A candidate verifier's reply."""
+    return {"decision": decision, "record": record}
