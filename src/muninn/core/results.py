@@ -740,6 +740,19 @@ class CoverageCritic(BaseModel):
         return f"{missing} and {plural(self.reassign_ids, 'unit')} to reassign"
 
 
+class OpenWorkRounds(BaseModel):
+    """What muninn's open-work rounds did: how many times it sent the unfinished work of the
+    output folder back to the main agent, and what was still open when the audit ended. `missing`
+    names what the output lacked then: architecture.md, coverage units."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rounds: int = Field(ge=0)
+    unfinished_units: int = Field(ge=0)
+    unrecorded_fingerprints: int = Field(ge=0)
+    missing: list[str]
+
+
 class AuditOutput(NodeResult):
     """A finished audit: how it ended, how many records it holds, and what the validators said."""
 
@@ -756,6 +769,7 @@ class AuditOutput(NodeResult):
     coverage_critic: CoverageCritic | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    open_work: OpenWorkRounds | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {

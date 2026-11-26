@@ -22,6 +22,7 @@ from muninn.cli.audit_output import (
     export_output_folder,
     print_coverage_critics,
     print_incomplete,
+    print_open_work,
     print_reports,
 )
 from muninn.cli.common import (
@@ -475,6 +476,7 @@ def _print_run(store: LocalRunStore, run: Run) -> None:
     for node in nodes:
         if node.kind == "audit":
             _print_subagents(store, run.id, node.node_id)
+    print_open_work(store, run)
     print_coverage_critics(store, run)
     found = _last_result(store, run.id, nodes, Findings)
     if found is not None:

@@ -1,5 +1,6 @@
 import json
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,13 @@ ADMIN_REFS = {
     "attack_class": "ATTACK-CLASSES.md#Access control",
 }
 ALL_REFS = [UNUSUAL_REFS, ROUTER_REFS, ADMIN_REFS]
+BILLING_REFS = {
+    "surface": "src/billing.ts#POST /invoices/:id",
+    "boundary": "src/authz.ts#requireAccountant",
+    "subsystem": "packages/billing",
+    "attack_class": "ATTACK-CLASSES.md#Access control",
+}
+UNIT_REFS = [*ALL_REFS, BILLING_REFS]
 
 
 def source_check(agent_id: str = "hunter-1") -> dict[str, Any]:
@@ -74,6 +82,38 @@ def ledger_unit(
             result_fingerprints=list(fingerprints),
         )
     return unit
+
+
+def unit_with_status(
+    coverage_id: str, refs: dict[str, str], status: str, fingerprints: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """A valid unit in the given state. Only a candidate lists fingerprints."""
+    if status == "candidate":
+        return ledger_unit(coverage_id, refs, fingerprints)
+    unit = ledger_unit(coverage_id, refs)
+    if status in ("in_progress", "covered"):
+        unit.update(status=status, agent_id="hunter-1")
+    if status == "covered":
+        unit.update(reviewed_paths=["src/router.ts"], local_checks=[source_check()])
+    return unit
+
+
+def ledger_of(
+    scripts: SkillScripts, statuses: Sequence[str], fingerprints: tuple[str, ...] = ()
+) -> str:
+    """A sorted ledger with one unit for each status, in the order of UNIT_REFS. The candidates
+    list one of `fingerprints` each, in order."""
+    spare = iter(fingerprints)
+    units = [
+        unit_with_status(
+            scripts.coverage_id(refs),
+            refs,
+            status,
+            (next(spare),) if status == "candidate" else (),
+        )
+        for refs, status in zip(UNIT_REFS, statuses, strict=False)
+    ]
+    return scripts.sorted_ledger(json.dumps(units))
 
 
 def attempt_of(agent_id: str) -> dict[str, Any]:

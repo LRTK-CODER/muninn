@@ -261,3 +261,52 @@ def test_a_stored_audit_output_keeps_the_counts_of_the_critic() -> None:
     assert output.coverage_critic is not None
     assert output.coverage_critic.corrections == 1
     assert output.to_json()["coverage_critic"] == counts
+
+
+def test_a_stored_audit_output_without_the_open_work_field_still_loads() -> None:
+    output = AuditOutput.from_json(saved_output(coverage_critic=None))
+
+    assert output.open_work is None
+    assert "open_work" not in output.to_json()
+
+
+def test_a_stored_audit_output_keeps_what_the_work_rounds_left() -> None:
+    saved = {
+        "rounds": 2,
+        "unfinished_units": 6,
+        "unrecorded_fingerprints": 10,
+        "missing": ["architecture.md", "coverage units"],
+    }
+
+    output = AuditOutput.from_json(saved_output(open_work=saved))
+
+    assert output.open_work is not None
+    assert output.open_work.model_dump() == saved
+    assert output.to_json()["open_work"] == saved
+    assert AuditOutput.from_json(output.to_json()) == output
+
+
+def test_an_open_work_with_no_rounds_and_nothing_open_is_kept() -> None:
+    saved = {"rounds": 0, "unfinished_units": 0, "unrecorded_fingerprints": 0, "missing": []}
+
+    output = AuditOutput.from_json(saved_output(open_work=saved))
+
+    assert output.open_work is not None
+    assert output.to_json()["open_work"] == saved
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"rounds": -1, "unfinished_units": 0, "unrecorded_fingerprints": 0, "missing": []},
+        {"rounds": 1, "unfinished_units": -1, "unrecorded_fingerprints": 0, "missing": []},
+        {"rounds": 1, "unfinished_units": 0, "unrecorded_fingerprints": -1, "missing": []},
+        {"rounds": 1, "unfinished_units": 0, "unrecorded_fingerprints": 0},
+        {"rounds": 1, "unfinished_units": 0, "unrecorded_fingerprints": 0, "missing": [], "x": 1},
+    ],
+)
+def test_an_open_work_field_that_does_not_fit_makes_the_stored_output_unreadable(
+    broken: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="open_work"):
+        AuditOutput.from_json(saved_output(open_work=broken))

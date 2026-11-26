@@ -5,12 +5,15 @@ from enum import Enum
 from pathlib import Path
 
 from muninn.core.audit import (
+    ARCHITECTURE_FILE,
     VERDICTS,
     AuditCheck,
+    OpenWork,
     ScriptRun,
     agent_id_problems,
     confirmed_problems,
     fingerprint_problems,
+    open_work,
     unfinished_unit_problems,
 )
 from muninn.flow.ports import SkillScripts
@@ -39,11 +42,21 @@ def check_audit_output(
     output_dir: Path,
     scripts: SkillScripts,
     started_agent_ids: Collection[str] | None = None,
+    *,
+    open_work_is_not_a_problem: bool = False,
 ) -> AuditCheck:
     """Judge a finished audit output folder. Bad content becomes problems, never an exception.
 
     With `started_agent_ids`, every agent a ledger unit or one of its archived attempts names must
     be one of them. With None the folder is judged without a run behind it, and that rule is off.
+
+    A complete run must have a ledger with a unit, no unit that is planned or in progress, and a
+    record for every fingerprint a unit lists. With `open_work_is_not_a_problem` the check leaves
+    those rules to the caller, which reads the work with `read_open_work`: whatever the run
+    status, an absent coverage-ledger.json is no problem, and a unit that is not finished or a
+    fingerprint with no record is none either. A ledger that is there must still pass its
+    validator and be readable, and a record that no unit lists is still a problem. The rules for
+    findings.json and run-metadata.json do not change.
     """
     problems: list[str] = []
     run_status, incomplete_reason = _run_state(output_dir / METADATA_FILE, problems)
@@ -52,7 +65,7 @@ def check_audit_output(
         output_dir / LEDGER_FILE,
         scripts.validate_coverage_ledger,
         problems,
-        may_be_absent=may_be_absent,
+        may_be_absent=may_be_absent or open_work_is_not_a_problem,
     )
     findings = _validated(
         output_dir / FINDINGS_FILE, scripts.validate_findings, problems, may_be_absent=may_be_absent
@@ -63,11 +76,12 @@ def check_audit_output(
     problems += _unreadable_problems(FINDINGS_FILE, findings, records)
     if records is not _UNREADABLE:
         problems += confirmed_problems(records)
+    closed_work_required = run_status == "complete" and not open_work_is_not_a_problem
     if units is not _UNREADABLE and records is not _UNREADABLE:
-        problems += fingerprint_problems(records, units, complete=run_status == "complete")
+        problems += fingerprint_problems(records, units, complete=closed_work_required)
     if units is not _UNREADABLE and started_agent_ids is not None:
         problems += agent_id_problems(units, started_agent_ids)
-    if units is not _UNREADABLE and run_status == "complete":
+    if units is not _UNREADABLE and closed_work_required:
         problems += unfinished_unit_problems(units)
     return AuditCheck(
         ledger=ledger,
@@ -76,6 +90,16 @@ def check_audit_output(
         incomplete_reason=incomplete_reason,
         records=_count_verdicts(records),
         problems=[_encodable(problem) for problem in problems],
+    )
+
+
+def read_open_work(output_dir: Path) -> OpenWork:
+    """The unfinished work the output folder shows, read from its files with no model call. A file
+    that is absent, not a regular file or not readable as JSON counts as empty."""
+    return open_work(
+        _read_json(output_dir / LEDGER_FILE),
+        _read_json(output_dir / FINDINGS_FILE),
+        architecture=_kind(output_dir / ARCHITECTURE_FILE) is _Kind.REGULAR,
     )
 
 
