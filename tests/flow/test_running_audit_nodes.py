@@ -2045,6 +2045,26 @@ def test_an_incomplete_audit_without_a_ledger_and_findings_meets_no_critic(env: 
     assert (result.run_status, result.coverage_critic) == ("incomplete", None)
 
 
+def test_an_incomplete_audit_with_an_architecture_file_and_no_ledger_meets_no_critic(
+    env: Env,
+) -> None:
+    metadata = incomplete_metadata()
+    env.script.main = [
+        lambda messages: calls(
+            ("write_file", {"path": "/output/run-metadata.json", "content": metadata}),
+            ("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}),
+        )
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert critic_requests(env) == []
+    assert muninn_messages(env, run) == [first_message(run)]
+    result = audit_result(env, run)
+    assert (result.run_status, result.coverage_critic) == ("incomplete", None)
+
+
 def test_the_model_calls_of_the_critic_count_toward_the_budget(env: Env) -> None:
     env.script.main = [complete_writes, stop, complete_writes]
     env.script.critic = [critic_reply(missing=1)]
