@@ -36,6 +36,7 @@ from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus, SubagentStatus
 from muninn.core.results import AuditOutput, CoverageCritic
 from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, run_audit
+from muninn.flow.audit_check import check_audit_output
 from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
 
 runner_cli = CliRunner()
@@ -285,13 +286,12 @@ def test_the_units_of_a_hunter_that_fails_after_the_limit_are_deferred_not_plann
 
 
 @needs_node
-@pytest.mark.parametrize("critic_rounds", [0, 2])
-def test_an_audit_that_stops_after_the_limit_with_a_planned_unit_is_not_sent_back_to_hunt_it(
-    env: Env, clock: Clock, critic_rounds: int
+def test_an_audit_with_no_gate_that_stops_after_the_limit_with_a_planned_unit_is_not_sent_back(
+    env: Env, clock: Clock
 ) -> None:
     env.script.main = [seeded_three, after_the_limit(clock, writes("architecture.md", "REPORT.md"))]
 
-    run = start(env, critic_rounds=critic_rounds)
+    run = start(env, critic_rounds=0)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert len(env.requests("main")) == 3
@@ -302,6 +302,66 @@ def test_an_audit_that_stops_after_the_limit_with_a_planned_unit_is_not_sent_bac
     assert result.coverage_critic is None
     assert env.script.critic_calls == 0
     passes_the_validators(env, run)
+
+
+@needs_node
+def test_a_report_written_before_muninn_deferred_the_units_at_a_stop_is_sent_back_once(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [
+        seeded_three,
+        after_the_limit(clock, writes("architecture.md", "REPORT.md")),
+        stop,
+        writes("REPORT.md"),
+    ]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert "/output/REPORT.md was written before the records" in work
+    assert "planned" not in work
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic is None
+    assert result.open_work is not None
+    assert result.open_work.rounds == 1
+    assert result.open_work.stale_report is False
+    assert env.script.critic_calls == 0
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_a_limit_that_passes_while_the_validators_run_is_seen_before_work_is_sent_back(
+    env: Env, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = check_audit_output
+    runs: list[int] = []
+
+    def slow_check(*args: Any, **kwargs: Any) -> Any:
+        runs.append(1)
+        if len(runs) == 1:
+            clock.pass_minutes(11)
+        return checked(*args, **kwargs)
+
+    monkeypatch.setattr("muninn.flow.audit.check_audit_output", slow_check)
+    env.script.main = [
+        seeded_three,
+        writes("architecture.md", "REPORT.md"),
+        stop,
+        writes("REPORT.md"),
+    ]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert "/output/REPORT.md was written before the records" in work
+    assert "planned" not in work
+    assert "unfinished" not in work
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    assert env.script.critic_calls == 0
 
 
 @needs_node
@@ -319,12 +379,15 @@ def test_a_unit_that_is_in_progress_when_the_agent_stops_after_the_limit_is_defe
         seeded_three,
         lambda messages: hold,
         after_the_limit(clock, writes("architecture.md", "REPORT.md")),
+        stop,
+        writes("REPORT.md"),
     ]
 
     run = start(env, critic_rounds=critic_rounds)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
-    assert len(env.requests("main")) == 4
+    assert len(muninn_messages(env, run)) == 1 + (critic_rounds > 0)
+    assert env.script.critic_calls == 0
     assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
     passes_the_validators(env, run)
 

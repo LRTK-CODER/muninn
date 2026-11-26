@@ -468,7 +468,7 @@ def _settled(  # noqa: PLR0913
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
     watch: _ReportWatch | None,
-    at_stop: Callable[[], None],
+    at_stop: Callable[[], bool],
 ) -> AuditCheck:
     check = _checked(output, scripts, started, watch, at_stop)
     for round_number in range(1, MAX_CHECK_ROUNDS + 1):
@@ -484,14 +484,16 @@ def _checked(
     scripts: SkillScripts,
     started: Callable[[], frozenset[str]],
     watch: _ReportWatch | None,
-    at_stop: Callable[[], None],
+    at_stop: Callable[[], bool],
 ) -> AuditCheck:
     """The output check. The ledger may only name agents that `started` holds when the check runs.
     With a `watch`, the audit is gated: the watch looks at the folder first, at every stop, and
     the open work of the output is not a problem here, because the stop gate reads it. `at_stop`
-    runs first of all, before the watch looks, because nothing runs while the agent is stopped."""
-    at_stop()
+    runs after the first look, because nothing runs while the agent is stopped, and when it changed
+    the ledger the watch looks again: a report that was written before it is stale."""
     if watch is not None:
+        watch.look()
+    if at_stop() and watch is not None:
         watch.look()
     check = check_audit_output(
         output, scripts, started(), open_work_is_not_a_problem=watch is not None
@@ -687,11 +689,10 @@ class _Subagents:
     def hunting_over(self) -> bool:
         return self._hunting is not None and self._hunting.over()
 
-    def main_stopped(self) -> None:
+    def main_stopped(self) -> bool:
         """The main agent has stopped and nothing runs: after the hunting time, defer every unit
-        that is not finished, a unit in progress included."""
-        if self._ledger is not None:
-            self._ledger.defer_after_limit(running=True)
+        that is not finished, a unit in progress included. True when that changed the ledger."""
+        return self._ledger is not None and self._ledger.defer_after_limit(running=True) > 0
 
     def spawn(
         self,
@@ -1201,6 +1202,8 @@ class _StopGate:
             check = self._send(_critic_correction(reply, corrections, self._rounds))
 
     def _read_work(self) -> OpenWork:
+        if self._subagents.main_stopped():
+            self._watch.look()
         return read_open_work(self._task.output, stale_report=self._watch.stale)
 
     def _ended(
