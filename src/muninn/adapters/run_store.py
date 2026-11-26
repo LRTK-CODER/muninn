@@ -435,6 +435,9 @@ class LocalRunStore:
     def node_handles(self, run_id: str, node_id: str) -> Path:
         return self._node_path(run_id, node_id) / HANDLES_FILE
 
+    def copy_node_handles(self, source: Path, run_id: str, node_id: str) -> None:
+        shutil.copyfile(source, self.node_handles(run_id, node_id))
+
     def node_output(self, run_id: str, node_id: str) -> Path | None:
         folder = self._node_path(run_id, node_id) / OUTPUT_DIR
         return folder if folder.is_dir() and not folder.is_symlink() else None

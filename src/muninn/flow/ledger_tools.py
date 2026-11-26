@@ -11,6 +11,7 @@ from langchain_core.tools import BaseTool
 from muninn.core.audit import ScriptRun, fingerprint_problems
 from muninn.core.errors import ToolUnavailableError
 from muninn.core.ledger import (
+    SHOWN_ID_CHARACTERS,
     HandleTable,
     NewUnit,
     Record,
@@ -73,6 +74,12 @@ class LedgerTools:
         self._scripts = scripts
         self._handles = handles
 
+    def start(self) -> None:
+        """Make findings.json hold no records when it is not there, so that an audit with no
+        candidate has the file the output check needs."""
+        if not (self._output / FINDINGS_FILE).exists():
+            self._folders.rewrite_file(FINDINGS_PATH, lambda _: _dump([]), create=True)
+
     def ledger_overview(self) -> str:
         units = self._units(self._read(LEDGER_FILE))
         records = self._records(self._read(FINDINGS_FILE))
@@ -85,7 +92,9 @@ class LedgerTools:
         def make(old: list[Unit], table: HandleTable) -> _Change:
             wave = largest_wave(old)
             made = [
-                new_unit(spec, self._coverage_id(number, spec), spec.wave or wave)
+                new_unit(
+                    spec, self._coverage_id(number, spec), wave if spec.wave is None else spec.wave
+                )
                 for number, spec in enumerate(units, 1)
             ]
             added = with_units(old, made)
@@ -105,8 +114,16 @@ class LedgerTools:
     def update_unit(self, unit: str, fields: dict[str, Any]) -> str:
         def make(old: list[Unit], table: HandleTable) -> _Change:
             coverage_id, handle = self._named(unit, old, table)
-            changed = with_fields(_one(old, coverage_id), fields)
+            changed = with_fields(_one(old, coverage_id), fields, self._derived_coverage_id)
+            known = {entry["coverage_id"] for entry in old if entry["coverage_id"] != coverage_id}
+            if changed["coverage_id"] in known:
+                taken = shown(changed["coverage_id"], SHOWN_ID_CHARACTERS)
+                raise ValueError(
+                    f"a unit with coverage_id {taken!r} is already in the ledger; those "
+                    "canonical_refs belong to another unit"
+                )
             now = [changed if entry["coverage_id"] == coverage_id else entry for entry in old]
+            table = table.renamed(coverage_id, changed["coverage_id"])
             names = ", ".join(sorted(fields))
             reply = f"updated {handle} ({names}); it is now {changed.get('status')}"
             return _Change(now, table, reply)
@@ -170,8 +187,10 @@ class LedgerTools:
                 f"Replace the given fields of one unit of {LEDGER_PATH}. unit is its handle "
                 "(u1) or its coverage_id. fields is an object of field names and their new "
                 "values, for example status, agent_id, reviewed_paths, local_checks, "
-                "result_fingerprints and unresolved. coverage_id and canonical_refs cannot "
-                "change. The ledger is saved only when the skill's validator accepts it.",
+                "result_fingerprints and unresolved. coverage_id and attempts cannot change. "
+                "canonical_refs can change only for a unit with no evidence and no attempts; "
+                "muninn then makes the new coverage_id and the unit keeps its handle. The ledger "
+                "is saved only when the skill's validator accepts it.",
             ),
             reply_tool(
                 self.reassign_unit,
@@ -191,6 +210,12 @@ class LedgerTools:
                 f"Delete the record with this fingerprint from {FINDINGS_PATH}.",
             ),
         ]
+
+    def _derived_coverage_id(self, refs: dict[str, str]) -> str:
+        try:
+            return self._scripts.coverage_id(refs)
+        except ValueError as error:
+            raise ValueError(f"canonical_refs: {error}") from error
 
     def _coverage_id(self, number: int, spec: NewUnit) -> str:
         try:

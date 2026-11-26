@@ -158,6 +158,7 @@ class _Kept:
     stderr: str | None = None
     output: Path | None = None
     subagents: list[tuple[SubagentRun, list[JsonObject]]] = field(default_factory=list)
+    handles: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,7 +529,7 @@ class Engine:
                 raise RunNotResumableError(
                     f"the saved result of node {node.id!r} in run {source.id} is invalid: {error}"
                 ) from error
-            execution = stderr = output = None
+            execution = stderr = output = handles = None
             subagents: list[tuple[SubagentRun, list[JsonObject]]] = []
             match saved.nodes[position]:
                 case ToolNode():
@@ -545,6 +546,8 @@ class Engine:
                         raise RunNotResumableError(
                             f"run {source.id} has no output folder for audit node {node.id!r}"
                         )
+                    saved_handles = self.store.node_handles(source.id, node.id)
+                    handles = saved_handles if saved_handles.is_file() else None
                     subagents = [
                         (
                             record,
@@ -564,6 +567,7 @@ class Engine:
                     stderr,
                     output,
                     subagents,
+                    handles,
                 )
             )
         return kept
@@ -581,6 +585,8 @@ class Engine:
             self.store.write_node_stderr(run_id, node_id, kept.stderr)
         if kept.output is not None:
             self.store.copy_node_output(kept.output, run_id, node_id)
+        if kept.handles is not None:
+            self.store.copy_node_handles(kept.handles, run_id, node_id)
         for record, messages in kept.subagents:
             self.store.save_subagent(run_id, node_id, record)
             for message in messages:

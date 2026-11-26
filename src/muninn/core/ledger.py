@@ -1,7 +1,7 @@
 import copy
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
@@ -13,8 +13,8 @@ from muninn.core.results import plural
 type Unit = dict[str, Any]
 type Record = dict[str, Any]
 
-FIXED_FIELDS = ("coverage_id", "canonical_refs")
 REASSIGNABLE = ("covered", "candidate", "blocked")
+UNASSIGNED = ("planned", "deferred", "out_of_scope", "not_applicable")
 ATTEMPT_FIELDS = (
     "wave",
     "status",
@@ -126,7 +126,11 @@ def new_unit(spec: NewUnit, coverage_id: str, wave: int) -> Unit:
 
 
 def largest_wave(units: Sequence[Unit]) -> int:
-    waves = [unit["wave"] for unit in units if isinstance(unit.get("wave"), int)]
+    waves = [
+        int(wave)
+        for unit in units
+        if isinstance(wave := unit.get("wave"), int | float) and wave == int(wave)
+    ]
     return max(waves, default=1)
 
 
@@ -150,17 +154,45 @@ def with_units(units: Sequence[Unit], new: Sequence[Unit]) -> list[Unit]:
     return sorted([*units, *new], key=_coverage_id)
 
 
-def with_fields(unit: Unit, fields: Mapping[str, Any]) -> Unit:
-    """The unit with the given fields replaced. Its identity cannot change."""
+def with_fields(
+    unit: Unit,
+    fields: Mapping[str, Any],
+    coverage_id_of: Callable[[dict[str, str]], str] | None = None,
+) -> Unit:
+    """The unit with the given fields replaced. Its coverage_id cannot change, and archived attempts
+    are only added to by `reassigned`. canonical_refs can change while the unit has no evidence and
+    no attempts, when `coverage_id_of` derives the new coverage_id from them."""
     if not fields:
         raise ValueError("there are no fields to change; give at least one")
-    for name in FIXED_FIELDS:
-        if name in fields:
+    if "coverage_id" in fields:
+        raise ValueError(
+            "coverage_id names the unit and cannot be given; change canonical_refs of a unit with "
+            "no result, or add a new unit with add_units instead"
+        )
+    if "attempts" in fields:
+        raise ValueError(
+            "attempts is append-only and cannot be changed; reassign_unit archives a result there"
+        )
+    changed = {**unit, **copy.deepcopy(dict(fields))}
+    if "canonical_refs" in fields:
+        if coverage_id_of is None or not _has_no_result(unit):
             raise ValueError(
-                f"{name} names the unit and cannot be changed; add a new unit with add_units "
-                "instead"
+                "canonical_refs names the unit and can be changed only while its status is one of "
+                f"{', '.join(UNASSIGNED)} and it has no evidence and no attempts; add a new unit "
+                "with add_units instead"
             )
-    return {**unit, **copy.deepcopy(dict(fields))}
+        refs = CanonicalRefs.model_validate(fields["canonical_refs"]).model_dump(exclude_none=True)
+        changed["canonical_refs"] = refs
+        changed["coverage_id"] = coverage_id_of(refs)
+    return changed
+
+
+def _has_no_result(unit: Unit) -> bool:
+    return (
+        unit.get("status") in UNASSIGNED
+        and not unit.get("attempts")
+        and not any(unit.get(name) for name in EVIDENCE_FIELDS if name != "unresolved")
+    )
 
 
 def reassigned(unit: Unit, reason: str) -> Unit:
@@ -239,6 +271,12 @@ class HandleTable:
             coverage_id for coverage_id in dict.fromkeys(coverage_ids) if coverage_id not in known
         ]
         return self if not added else type(self)((*self.ids, *added))
+
+    def renamed(self, old: str, new: str) -> Self:
+        """The table with the handle of `old` kept for `new`."""
+        return type(self)(
+            tuple(new if coverage_id == old else coverage_id for coverage_id in self.ids)
+        )
 
     def with_units(self, units: Sequence[Unit]) -> Self:
         """The table with a handle for each unit that has none, in coverage ID order."""

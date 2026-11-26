@@ -91,6 +91,10 @@ class RunStore(Protocol):
         node's folder, outside the output folder, and is not there until the first handle."""
         ...
 
+    def copy_node_handles(self, source: Path, run_id: str, node_id: str) -> None:
+        """Copy the handle file `source` to the node's own."""
+        ...
+
     def node_output(self, run_id: str, node_id: str) -> Path | None:
         """The node's output folder, or None when the node has none."""
         ...

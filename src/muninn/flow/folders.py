@@ -158,8 +158,9 @@ class Folders:
         for kept, reason in self._refused.items():
             root, _, inside = self._split(kept)
             held = (root.host.resolve() / inside).resolve()
-            if target.parent == held.parent and target.name.casefold() == held.name.casefold():
-                raise SandboxError(reason)
+            for path in (target, *target.parents):
+                if path.parent == held.parent and path.name.casefold() == held.name.casefold():
+                    raise SandboxError(reason)
 
     def _writable(self, path: str) -> Path:
         root, _, inside = self._split(path)

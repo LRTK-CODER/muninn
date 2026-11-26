@@ -865,7 +865,7 @@ def test_update_unit_corrects_the_references_of_a_unit_with_no_evidence(
     assert corrected["surface"] == surface
     assert json.loads(setup.table() or "{}")["units"][0] == id_of(setup, ADMIN_REFS)
     assert "u1" in setup.call("ledger_overview")
-    again = setup.call("update_unit", unit="u1", fields=covered_fields())
+    again = setup.call("update_unit", unit="u1", fields={**covered_fields(), "unresolved": []})
     assert not again.startswith("error"), again
     run = setup.scripts.validate_coverage_ledger(setup.output / LEDGER)
     assert run.passed, run.output

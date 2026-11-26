@@ -387,7 +387,9 @@ def _ledger_tools(task: AuditTask, folders: Folders, scripts: SkillScripts) -> L
         return None
     if task.handles is None:
         raise ValueError("an audit whose ledger muninn keeps needs a file for its handles")
-    return LedgerTools(folders, task.output, scripts, task.handles)
+    tools = LedgerTools(folders, task.output, scripts, task.handles)
+    tools.start()
+    return tools
 
 
 def _settled(
