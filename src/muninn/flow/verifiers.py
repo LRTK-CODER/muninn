@@ -413,6 +413,8 @@ class Verifiers:
         self._ledger = ledger
         self._subagents = subagents
         self._limit = limit
+        self._handed_out: set[str] = set()
+        self._ids_lock = threading.Lock()
 
     def verify_candidates(
         self,
@@ -492,10 +494,14 @@ class Verifiers:
 
     def _ids(self, prefix: str, number: int) -> list[str]:
         """The agent IDs of the next verifiers: `<prefix>-1` and on, leaving out an ID the run
-        used already."""
-        used = self._subagents.agent_ids()
-        free = (name for n in count(1) if (name := f"{prefix}-{n}") not in used)
-        return [next(free) for _ in range(number)]
+        used already or another call of these tools holds. The IDs are held from here on, since
+        a verifier takes its ID only when it starts."""
+        with self._ids_lock:
+            used = self._subagents.agent_ids() | self._handed_out
+            free = (name for n in count(1) if (name := f"{prefix}-{n}") not in used)
+            ids = [next(free) for _ in range(number)]
+            self._handed_out.update(ids)
+        return ids
 
     def _start_all(
         self, role: SubagentRole, jobs: Sequence[tuple[Target, str]], shared: str

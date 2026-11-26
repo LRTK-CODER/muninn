@@ -34,6 +34,7 @@ from audit_fixtures import (
 from fakes import text
 from muninn.core.errors import ModelCallError
 from muninn.core.models import NodeStatus, Run, RunStatus
+from muninn.flow.audit import _Subagents
 from muninn.flow.audit_check import read_open_work
 from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS
 from muninn.flow.verifiers import Kind, Outcome, summary
@@ -838,3 +839,35 @@ def test_the_main_agent_is_told_what_the_two_tools_do(env: Env) -> None:
     ):
         assert phrase in kept.text, phrase
     assert "spawn_subagent" in kept.text
+
+
+def test_two_calls_of_a_verifier_tool_in_one_reply_get_verifiers_with_their_own_ids(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both_chosen = threading.Barrier(2, timeout=5)
+    original = _Subagents.start_verifier
+
+    def start_together(self: _Subagents, role: Any, message: str, agent_id: str) -> Any:
+        both_chosen.wait()
+        return original(self, role, message, agent_id)
+
+    monkeypatch.setattr(_Subagents, "start_verifier", start_together)
+    scripted(env)
+    both: Turn = lambda messages: calls(  # noqa: E731
+        ("verify_candidates", {"prompt": f"{VERIFY}\nCheck.", "fingerprints": [FIRST]}),
+        ("verify_candidates", {"prompt": f"{VERIFY}\nCheck.", "fingerprints": [SECOND]}),
+    )
+
+    run = start(env, *hunted(), both, max_subagents=4)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    replies = tool_outputs(env.requests("main")[3].messages)[-2:]
+    assert all("1 applied" in reply.text for reply in replies), [r.text for r in replies]
+    assert not any("failed" in reply.text for reply in replies)
+    made = sorted(
+        sub.agent_id or ""
+        for sub in env.store.list_subagents(run.id, "audit")
+        if (sub.agent_id or "").startswith("candidate-verifier")
+    )
+    assert made == ["candidate-verifier-1", "candidate-verifier-2"]
+    assert sorted(records_of(env, run)) == [FIRST, SECOND]
