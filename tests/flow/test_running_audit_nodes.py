@@ -3852,9 +3852,13 @@ BROKEN_JSON = '{"verdict": "needs_validation", "evidence": {"file": "app.py", "l
 GOOD_JSON = '{"verdict": "needs_validation", "evidence": {"file": "app.py", "line": 3}}'
 
 
+def refuse_constant(constant: str) -> object:
+    raise ValueError(f"{constant} is not a JSON value")
+
+
 def parser_message(reply: str) -> str:
     try:
-        json.loads(reply)
+        json.loads(reply, parse_constant=refuse_constant)
     except ValueError as error:
         return str(error)
     raise AssertionError("the reply parses")
@@ -3870,8 +3874,8 @@ def send_back_text(reply: str) -> str:
 
 def unparsed_line(reply: str) -> str:
     return (
-        f"muninn: the reply below is not valid JSON: {parser_message(reply)}. muninn sent it back "
-        "to the sub-agent twice and it did not fix it."
+        f"muninn: the reply below is not valid JSON: {parser_message(reply)}. muninn asked the "
+        "sub-agent to correct it and did not get valid JSON."
     )
 
 
@@ -3965,6 +3969,9 @@ def test_a_reply_fixed_by_the_second_send_back_goes_on_without_muninns_line(env:
         "[note] nothing in app.py, see {config}",
         "[1, 2",
         "```python\nprint(1)\n```\nThe handler prints and returns.",
+        '```js\n{ "a": 1, }\n```\nThe handler returns an object.',
+        "```python\n{'a': 1}\n```\nThe handler returns a dict.",
+        '```jsonc\n{"a": 1, // note\n}\n```\nThe handler returns an object.',
     ],
 )
 def test_a_reply_in_prose_goes_on_unchanged_with_no_extra_model_call(env: Env, reply: str) -> None:
@@ -4038,6 +4045,105 @@ def test_a_reply_in_a_code_fence_is_sent_back(env: Env, fenced: str) -> None:
     assert sub_agent_lines(env, run)[3]["content"] == send_back_text(fenced)
     [record] = env.store.list_subagents(run.id, "audit")
     assert record.send_backs == 1
+
+
+@pytest.mark.parametrize("tag", ["JSON", "Json"])
+def test_a_code_fence_tagged_json_in_any_case_is_sent_back(env: Env, tag: str) -> None:
+    fenced = f"```{tag}\n{BROKEN_JSON}\n```"
+    env.script.sub = replies_by_send_back(fenced, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.send_backs == 1
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_reply_with_a_constant_that_json_does_not_have_is_sent_back(
+    env: Env, constant: str
+) -> None:
+    broken = f'{{"verdict": "needs_validation", "line": {constant}}}'
+    env.script.sub = replies_by_send_back(broken, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    assert sub_agent_lines(env, run)[3]["content"] == send_back_text(broken)
+    assert parser_message(broken) == f"{constant} is not a JSON value"
+
+
+@pytest.mark.parametrize(
+    "second",
+    ["", "I cannot help with that.", f"Here is the fix: {GOOD_JSON} Hope that helps.", "[note] x"],
+)
+def test_a_reply_after_a_send_back_must_be_one_json_value_whatever_it_begins_with(
+    env: Env, second: str
+) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, second, GOOD_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == GOOD_JSON
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+    assert sub_agent_lines(env, run)[5]["content"] == send_back_text(second)
+
+
+@pytest.mark.parametrize("second", ["", "I cannot help with that."])
+def test_a_reply_that_is_still_not_json_after_both_send_backs_gets_muninns_line(
+    env: Env, second: str
+) -> None:
+    env.script.sub = replies_by_send_back(BROKEN_JSON, second)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == f"{unparsed_line(second)}\n\n{second}"
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert (record.send_backs, record.model_calls) == (2, 3)
+
+
+def failing_after_the_first_reply(first: str) -> Turn:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if sum(isinstance(message, HumanMessage) for message in messages) == 1:
+            return text(first)
+        raise ModelCallError("API call failed: overloaded")
+
+    return answer
+
+
+def test_a_failed_send_back_call_gives_the_main_agent_the_reply_the_sub_agent_had(
+    env: Env,
+) -> None:
+    env.script.sub = failing_after_the_first_reply(BROKEN_JSON)
+    env.script.main = spawn_once_then_finish()
+
+    run = env.start()
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert main_reply_to_the_spawn(env) == f"{unparsed_line(BROKEN_JSON)}\n\n{BROKEN_JSON}"
+    [record] = env.store.list_subagents(run.id, "audit")
+    assert record.status is SubagentStatus.DONE
+    assert record.send_backs == 1
+
+
+def test_a_critic_reply_in_a_code_fence_survives_a_failed_send_back_call(env: Env) -> None:
+    fenced = f"```json\n{critic_reply()}\n```"
+    env.script.critic = [fenced, ModelCallError("API call failed: overloaded")]
+    env.script.main = [complete_writes]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    [_hunter, critic] = env.store.list_subagents(run.id, "audit")
+    assert critic.status is SubagentStatus.DONE
 
 
 def test_a_send_back_keeps_the_notes_about_the_attachments_before_muninns_line(env: Env) -> None:
