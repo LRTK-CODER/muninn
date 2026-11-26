@@ -709,8 +709,9 @@ def test_a_unit_that_another_hunter_owns_by_the_time_the_reply_comes_is_left_alo
     assert (taken["status"], taken["agent_id"]) == ("in_progress", "hunter-2")
     assert bench.unit(ids[1])["status"] == "covered"
     line = next(line for line in summary.splitlines() if line.startswith("u1"))
-    assert "hunter-2" in line or "in progress" in line or "in_progress" in line
-    bench.passes_the_validators()
+    assert "hunter-2" in line
+    run = bench.scripts.validate_coverage_ledger(bench.output / LEDGER)
+    assert run.passed, run.output
 
 
 @needs_node

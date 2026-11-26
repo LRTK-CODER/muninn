@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from uuid import uuid4
 
+from muninn.core.audit import is_agent_id
 from muninn.core.ledger import Candidate
 
 REPLIES_FOLDER = "replies"
@@ -33,6 +34,10 @@ class Replies:
 
     def keep(self, agent_id: str, text: str) -> str:
         """Keep the reply of the agent and return the path the main agent reads it at."""
+        if not is_agent_id(agent_id):
+            raise ValueError(
+                f"{agent_id!r} is not a canonical agent ID, so no reply is kept for it"
+            )
         try:
             parsed = json.loads(text, parse_constant=_constant)
         except (ValueError, RecursionError):
@@ -47,6 +52,8 @@ class Replies:
         return f"/{REPLIES_FOLDER}/{agent_id}{suffix}"
 
     def read(self, agent_id: str) -> str | None:
+        if not is_agent_id(agent_id):
+            return None
         for suffix in _SUFFIXES:
             path = self.folder / f"{agent_id}{suffix}"
             if path.is_file() and not path.is_symlink():
@@ -55,6 +62,8 @@ class Replies:
 
     def path_of(self, agent_id: str) -> str | None:
         """The path the main agent reads the reply of the agent at, or None when none is kept."""
+        if not is_agent_id(agent_id):
+            return None
         for suffix in _SUFFIXES:
             if (self.folder / f"{agent_id}{suffix}").is_file():
                 return f"/{REPLIES_FOLDER}/{agent_id}{suffix}"

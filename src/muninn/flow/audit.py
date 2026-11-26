@@ -1,3 +1,4 @@
+import contextlib
 import json
 import re
 import threading
@@ -770,6 +771,8 @@ class _Subagents:
             except BaseException as error:
                 end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
+                with contextlib.suppress(Exception):
+                    self._released(given)
                 raise
             end(SubagentStatus.DONE, unfixed)
             if self._replies is not None and agent_id is not None:

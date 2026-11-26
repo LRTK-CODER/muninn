@@ -2,14 +2,14 @@ import json
 import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool
 
-from muninn.core.audit import ScriptRun, fingerprint_problems
+from muninn.core.audit import ScriptRun, fingerprint_problems, is_agent_id
 from muninn.core.errors import ToolUnavailableError
 from muninn.core.ledger import (
     SHOWN_ID_CHARACTERS,
@@ -75,6 +75,7 @@ class _Change:
     units: list[Unit]
     table: HandleTable
     reply: str
+    record: Record | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +98,7 @@ class _Applied:
     reading: HunterReply | None
     found: Mapping[str, Candidate]
     ignored: int = 0
+    skipped: Mapping[str, str] = field(default_factory=dict)
     unreadable: str | None = None
 
 
@@ -124,6 +126,7 @@ class LedgerTools:
         self._scripts = scripts
         self._handles = handles
         self._replies = replies
+        self._given: set[str] = set()
 
     def start(self) -> None:
         """Make findings.json hold no records when it is not there, so that an audit with no
@@ -201,11 +204,7 @@ class LedgerTools:
             if problems:
                 raise ValueError("\n".join(problems))
             now = with_record(old, record)
-            reply = (
-                f"saved the {record.get('verdict')} record {record['fingerprint']}; "
-                f"{FINDINGS_FILE} has {plural(len(now), 'record')}"
-            )
-            return now, reply
+            return now, _saved(record, len(now))
 
         return self._change_records(make)
 
@@ -218,6 +217,17 @@ class LedgerTools:
         return self._change_records(make)
 
     def apply_reply(self, agent_id: str) -> str:
+        if not is_agent_id(agent_id):
+            raise ValueError(
+                f"{shown(str(agent_id), SHOWN_ID_CHARACTERS)!r} is not a canonical lowercase "
+                "agent ID; give the agent_id the sub-agent was started with"
+            )
+        if agent_id in self._given:
+            raise ValueError(
+                f"{agent_id} was started with units, so muninn applied its reply to those units "
+                "when it ended; a second application would not know which units it was given. "
+                "Change a unit with update_unit"
+            )
         text = self._replies.read(agent_id)
         if text is None:
             kept = ", ".join(self._replies.agents()) or "no sub-agent yet"
@@ -279,6 +289,7 @@ class LedgerTools:
             return _Change(_replaced(old, given), table, "")
 
         self._change_ledger(make)
+        self._given.add(agent_id)
         return claimed
 
     def release(self, coverage_ids: Sequence[str], agent_id: str) -> list[str]:
@@ -323,7 +334,8 @@ class LedgerTools:
 
     def settle(self, reply: str, agent_id: str, assigned: Sequence[str]) -> str:
         """Apply the reply of a hunter that was given the `assigned` units. A unit that the reply
-        does not settle goes back to planned, with the reason. Returns the summary."""
+        does not settle goes back to planned, with the reason. A unit that is no longer in progress
+        for the hunter is left as it is, and the summary names it. Returns the summary."""
         reading, why = _read_units_reply(reply)
         found: dict[str, Candidate] = {}
         text = ""
@@ -331,19 +343,25 @@ class LedgerTools:
         def make(old: list[Unit], table: HandleTable) -> _Change:
             nonlocal text
             by_id = {unit["coverage_id"]: unit for unit in old}
+            skipped = {
+                coverage_id: _no_longer_owned(by_id.get(coverage_id), agent_id)
+                for coverage_id in assigned
+                if not _owned(by_id.get(coverage_id), agent_id)
+            }
+            mine = [coverage_id for coverage_id in assigned if coverage_id not in skipped]
             forced: dict[str, str] = {}
             wanted: list[Mapping[str, Any]] = []
             ignored = 0
             if reading is None:
-                forced = dict.fromkeys(assigned, "the reply could not be read")
+                forced = dict.fromkeys(mine, "the reply could not be read")
             else:
-                counts = {coverage_id: reading.ids.count(coverage_id) for coverage_id in assigned}
-                for coverage_id in assigned:
+                counts = {coverage_id: reading.ids.count(coverage_id) for coverage_id in mine}
+                for coverage_id in mine:
                     if counts[coverage_id] == 0:
                         forced[coverage_id] = "the reply has no entry for it"
                     elif counts[coverage_id] > 1:
                         forced[coverage_id] = "the reply names it twice"
-                wanted = _single(reading, assigned)
+                wanted = _single(reading, mine)
                 ignored = sum(1 for coverage_id in reading.ids if coverage_id not in assigned)
             settled = self._settled(old, by_id, wanted, agent_id, forced)
             if reading is not None:
@@ -351,7 +369,7 @@ class LedgerTools:
             text = self._summary(
                 agent_id,
                 table,
-                _Applied(settled, reading, found, ignored, None if reading else why),
+                _Applied(settled, reading, found, ignored, skipped, None if reading else why),
             )
             return _Change(settled.units, table, "")
 
@@ -381,14 +399,13 @@ class LedgerTools:
     def _apply_candidate(self, verdict: Verdict, agent_id: str) -> str:
         record = verdict_record(verdict)
         fingerprint = record["fingerprint"]
-        linked: list[str] = []
 
-        def make_units(old: list[Unit], table: HandleTable) -> _Change:
+        def make(old: list[Unit], table: HandleTable) -> _Change:
             problems = record_problems(record, old)
             if problems:
                 raise ValueError("\n".join(problems))
-            self._records_with(record)
             now = list(old)
+            linked: list[str] = []
             for unit in old:
                 if unit.get("status") == "candidate" and fingerprint in (
                     unit.get("result_fingerprints") or []
@@ -397,17 +414,14 @@ class LedgerTools:
                         now, {unit["coverage_id"]: with_source_check(unit, agent_id, record)}
                     )
                     linked.append(table.handle(unit["coverage_id"]) or "?")
-            return _Change(now, table, "")
+            checks = f"; added a source check to {', '.join(linked)}" if linked else ""
+            return _Change(now, table, checks, record)
 
-        self._change_ledger(make_units)
-        written = self._change_records(lambda old: self._written(old, record))
-        checks = f"; added a source check to {', '.join(linked)}" if linked else ""
-        return f"{written}{checks}"
+        return self._change_ledger(make)
 
     def _apply_record(self, verdict: Verdict) -> str:
         if verdict.decision == "verified":
-            named = f" {verdict.fingerprint}" if verdict.fingerprint else ""
-            return f"the record verifier verified the record{named}; nothing changed"
+            return f"the record verifier verified the record {verdict.fingerprint}; nothing changed"
         record = verdict.record
         if record is None:
             raise ValueError("the reply has no record to put in place of one")
@@ -418,16 +432,7 @@ class LedgerTools:
         if problems:
             raise ValueError("\n".join(problems))
         now = with_record(old, record)
-        reply = (
-            f"saved the {record.get('verdict')} record {record['fingerprint']}; "
-            f"{FINDINGS_FILE} has {plural(len(now), 'record')}"
-        )
-        return now, reply
-
-    def _records_with(self, record: Record) -> None:
-        """Check, without saving, that findings.json with `record` passes the validator."""
-        now = with_record(self._records(self._read(FINDINGS_FILE)), record)
-        self._validate(FINDINGS_FILE, _dump(now), self._scripts.validate_findings)
+        return now, _saved(record, len(now))
 
     def _settled(
         self,
@@ -453,12 +458,18 @@ class LedgerTools:
         none does alone but they do together, the validator's text is raised."""
         if not changes:
             return {}
-        together = self._problem(_replaced(old, changes))
+        try:
+            together = self._problem(_replaced(old, changes))
+        except _UnencodableError as error:
+            together = str(error)
         if together is None:
             return {}
         failing: dict[str, str] = {}
         for coverage_id, unit in changes.items():
-            why = self._problem(_replaced(old, {coverage_id: unit}))
+            try:
+                why = self._problem(_replaced(old, {coverage_id: unit}))
+            except _UnencodableError as error:
+                why = str(error)
             if why is not None:
                 failing[coverage_id] = _reason(why)
         if not failing:
@@ -484,6 +495,9 @@ class LedgerTools:
                 continue
             unit = by_id[coverage_id]
             lines.append(_unit_result(handle, unit))
+        for coverage_id, why in applied.skipped.items():
+            handle = table.handle(coverage_id) or shown(coverage_id, SHOWN_ID_CHARACTERS)
+            lines.append(f"{handle} was left as it is: {why}")
         if applied.ignored:
             lines.append(
                 f"{plural(applied.ignored, 'entry')} for units that were not given to it ignored"
@@ -591,9 +605,18 @@ class LedgerTools:
                         + "\nRemove the record with remove_record, or keep its fingerprint in a "
                         "unit."
                     )
+            reply = change.reply
+            saved: str | None = None
+            if change.record is not None:
+                now = with_record(self._records(self._read(FINDINGS_FILE)), change.record)
+                saved = _dump(now)
+                self._validate(FINDINGS_FILE, saved, self._scripts.validate_findings)
+                reply = _saved(change.record, len(now)) + reply
             if change.table != before:
                 self._save_table(change.table)
-            reply = change.reply
+            if saved is not None:
+                records_text: str = saved
+                self._folders.rewrite_file(FINDINGS_PATH, lambda _: records_text, create=True)
             return made
 
         self._folders.rewrite_file(LEDGER_PATH, transform, create=True)
@@ -616,7 +639,9 @@ class LedgerTools:
         try:
             text.encode("utf-8")
         except UnicodeEncodeError:
-            raise ValueError(f"the new {name} holds text that cannot be written as UTF-8") from None
+            raise _UnencodableError(
+                f"the new {name} holds text that cannot be written as UTF-8"
+            ) from None
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / name
             path.write_text(text, encoding="utf-8", newline="")
@@ -690,6 +715,10 @@ class LedgerTools:
             raise
 
 
+class _UnencodableError(ValueError):
+    pass
+
+
 def _parse(text: str, name: str) -> list[Any]:
     if not text.strip():
         return []
@@ -704,6 +733,13 @@ def _parse(text: str, name: str) -> list[Any]:
             f"{name} is not a JSON array, so muninn cannot change it"
         )
     return parsed
+
+
+def _saved(record: Record, count: int) -> str:
+    return (
+        f"saved the {record.get('verdict')} record {record['fingerprint']}; "
+        f"{FINDINGS_FILE} has {plural(count, 'record')}"
+    )
 
 
 def _dump(entries: list[Any]) -> str:
@@ -758,6 +794,21 @@ def _results(
         except ValueError as error:
             wrong[coverage_id] = str(error)
     return changes, wrong
+
+
+def _owned(unit: Unit | None, agent_id: str) -> bool:
+    return (
+        unit is not None
+        and unit.get("status") == "in_progress"
+        and unit.get("agent_id") == agent_id
+    )
+
+
+def _no_longer_owned(unit: Unit | None, agent_id: str) -> str:
+    if unit is None:
+        return "it is no longer in the ledger"
+    owner = unit.get("agent_id") or "no one"
+    return f"it is {unit.get('status')} with {owner}, not in progress for {agent_id}"
 
 
 def _reason(output: str) -> str:

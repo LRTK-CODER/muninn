@@ -136,6 +136,12 @@ def with_result(unit: Unit, entry: Mapping[str, Any], agent_id: str) -> Unit:
         raise ValueError(
             f"the disposition {_shown(str(disposition))} is not one of {', '.join(REASSIGNABLE)}"
         )
+    for check in entry.get("checks") or []:
+        if isinstance(check, dict) and check.get("method") == "local":
+            raise ValueError(
+                "a check with method local needs an artifact that muninn does not keep in this "
+                "audit; give the check as method source with artifact null"
+            )
     changed = copy.deepcopy(unit)
     changed["status"] = disposition
     changed["agent_id"] = agent_id
@@ -181,7 +187,7 @@ class Verdict:
 
     decision: str
     record: Record | None
-    fingerprint: str | None
+    fingerprint: str
 
 
 def read_verdict(value: object) -> Verdict:
@@ -194,7 +200,9 @@ def read_verdict(value: object) -> Verdict:
     decision = str(value["decision"])
     if kind is ReplyKind.RECORD_VERIFIER and decision == "verified":
         fingerprint = value.get("fingerprint")
-        return Verdict(decision, None, fingerprint if isinstance(fingerprint, str) else None)
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise ValueError("the reply verifies a record but has no fingerprint of it")
+        return Verdict(decision, None, fingerprint)
     record = value.get("record")
     fingerprint = record.get("fingerprint") if isinstance(record, dict) else None
     if not isinstance(fingerprint, str) or not fingerprint:
@@ -262,7 +270,16 @@ def _files_of(record: Record) -> list[str]:
 
 
 def _cut(text: str) -> str:
-    return text[:CHECK_TEXT_CHARACTERS].strip()
+    """The text cut to CHECK_TEXT_CHARACTERS UTF-16 code units, the unit the validator counts in,
+    without splitting a character."""
+    kept: list[str] = []
+    used = 0
+    for character in text:
+        used += 2 if ord(character) > 0xFFFF else 1
+        if used > CHECK_TEXT_CHARACTERS:
+            break
+        kept.append(character)
+    return "".join(kept).strip()
 
 
 def _shown(text: str) -> str:

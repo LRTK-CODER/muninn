@@ -75,7 +75,7 @@ class Folders:
         self, roots: Sequence[Root], refused_writes: Mapping[str, str] | None = None
     ) -> None:
         self._roots = {root.prefix: (root, SourceSandbox(root.host, root.prefix)) for root in roots}
-        self._writing = threading.Lock()
+        self._writing = threading.RLock()
         self._refused = dict(refused_writes or {})
 
     @property
@@ -134,7 +134,8 @@ class Folders:
 
         With `create`, a file that is not there yet counts as empty text and is made. The file is
         read and written under the same lock as every other write, so no write lands between the
-        two. When `transform` raises, the file is unchanged, or still not there.
+        two. The lock can be taken again inside `transform`, to change a second file in the same
+        step. When `transform` raises, the file is unchanged, or still not there.
         """
         target = self._writable(path)
         with self._writing:
