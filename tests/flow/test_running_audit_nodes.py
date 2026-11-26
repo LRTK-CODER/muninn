@@ -2764,6 +2764,36 @@ def test_a_complete_audit_whose_work_stays_open_and_stays_complete_fails_the_nod
     assert env.store.read_node_result(run.id, "audit") is None
 
 
+def test_a_complete_audit_that_closes_its_work_after_the_last_message_goes_on_to_the_critic(
+    env: Env,
+) -> None:
+    env.script.main = [
+        ledger_state(["in_progress"], hunter=True),
+        stop,
+        stop,
+        stop,
+        ledger_state(["covered"]),
+        stop,
+    ]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 4
+    assert len(critic_requests(env)) == 1
+    result = audit_result(env, run)
+    assert result.run_status == "complete"
+    assert open_work_of(env, run) == {
+        "rounds": 2,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+    }
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.corrections == 0
+
+
 def test_an_agent_that_closes_one_item_in_each_round_is_sent_three_work_messages_then_the_critic(
     env: Env,
 ) -> None:
