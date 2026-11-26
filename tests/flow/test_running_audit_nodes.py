@@ -57,7 +57,13 @@ from muninn.core.pricing import Price, Rates
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
-from muninn.flow.audit import MAIN_INSTRUCTIONS, ROLE_WORK, RUN_FACTS, SUBAGENT_INSTRUCTIONS
+from muninn.flow.audit import (
+    INCOMPLETE_REASON,
+    MAIN_INSTRUCTIONS,
+    ROLE_WORK,
+    RUN_FACTS,
+    SUBAGENT_INSTRUCTIONS,
+)
 from muninn.flow.folders import MAX_ATTACHED_CHARACTERS, Folders
 from muninn.flow.ports import (
     ModelProvider,
@@ -1742,6 +1748,17 @@ def incomplete_writes(messages: Sequence[BaseMessage]) -> AIMessage:
     return output_writes(valid_records(), INCOMPLETE, architecture=True)
 
 
+OWN_REASON = "no_sandbox_to_run_the_target"
+
+
+def incomplete_metadata() -> str:
+    return json.dumps({"run_status": "incomplete", "incomplete_reason": OWN_REASON})
+
+
+def own_incomplete_writes(messages: Sequence[BaseMessage]) -> AIMessage:
+    return output_writes(valid_records(), incomplete_metadata(), architecture=True)
+
+
 def audit_result(env: Env, run: Run) -> AuditOutput:
     saved = env.store.read_node_result(run.id, "audit")
     assert saved is not None
@@ -1928,15 +1945,104 @@ def test_with_zero_rounds_no_critic_starts(env: Env) -> None:
     assert muninn_messages(env, run) == [first_message(run)]
 
 
-def test_an_audit_that_the_agent_ends_as_incomplete_gets_no_critic(env: Env) -> None:
-    env.script.main = [incomplete_writes]
+def test_an_audit_that_the_agent_ends_as_incomplete_meets_the_critic(env: Env) -> None:
+    env.script.main = [own_incomplete_writes]
+    env.script.critic = [critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 1
+    assert muninn_messages(env, run) == [first_message(run)]
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", OWN_REASON)
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.corrections == 0
+
+
+def test_an_incomplete_audit_whose_critic_names_a_missing_unit_gets_the_correction(
+    env: Env,
+) -> None:
+    reply = critic_reply(missing=1)
+    env.script.main = [own_incomplete_writes, stop, own_incomplete_writes, stop]
+    env.script.critic = [reply, critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, correction] = muninn_messages(env, run)
+    assert task == first_message(run)
+    assert reply in correction
+    assert "coverage round 1 of 2" in correction
+    assert len(env.requests("main")) == 4
+    assert len(critic_requests(env)) == 2
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", OWN_REASON)
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.model_dump() == {
+        "corrections": 1,
+        "missing_units": 0,
+        "reassign_ids": 0,
+    }
+
+
+def test_an_incomplete_audit_is_accepted_as_it_is_after_the_last_round_with_no_further_message(
+    env: Env,
+) -> None:
+    env.script.main = [own_incomplete_writes, stop, own_incomplete_writes, stop]
+    env.script.critic = [critic_reply(missing=1), critic_reply(missing=2, reassign=1)]
+
+    run = env.start(critic_rounds=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, correction] = muninn_messages(env, run)
+    assert task == first_message(run)
+    assert "coverage round 1 of 1" in correction
+    assert not any(INCOMPLETE_REASON in message for message in muninn_messages(env, run))
+    assert len(env.requests("main")) == 4
+    assert len(critic_requests(env)) == 2
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", OWN_REASON)
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.model_dump() == {
+        "corrections": 1,
+        "missing_units": 2,
+        "reassign_ids": 1,
+    }
+
+
+def test_the_critic_is_asked_again_when_a_correction_turns_a_complete_audit_into_an_incomplete_one(
+    env: Env,
+) -> None:
+    env.script.main = [complete_writes, stop, own_incomplete_writes, stop]
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    assert len(muninn_messages(env, run)) == 2
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", OWN_REASON)
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.corrections == 1
+
+
+def test_an_incomplete_audit_without_a_ledger_and_findings_meets_no_critic(env: Env) -> None:
+    metadata = incomplete_metadata()
+    env.script.main = [
+        lambda messages: calls(
+            ("write_file", {"path": "/output/run-metadata.json", "content": metadata})
+        )
+    ]
 
     run = env.start(critic_rounds=2)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert critic_requests(env) == []
+    assert muninn_messages(env, run) == [first_message(run)]
     result = audit_result(env, run)
-    assert (result.run_status, result.subagents, result.coverage_critic) == ("incomplete", 1, None)
+    assert (result.run_status, result.coverage_critic) == ("incomplete", None)
 
 
 def test_the_model_calls_of_the_critic_count_toward_the_budget(env: Env) -> None:
@@ -2015,6 +2121,8 @@ def test_the_main_instructions_tell_the_agent_about_the_critic_when_it_runs(env:
     text = main_instructions(env)
     assert text.startswith(MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4))
     assert "muninn runs the skill's final coverage critic itself" in text
+    assert "whatever run_status you wrote" in text
+    assert "no reason to end as incomplete" in text
 
 
 def test_the_main_instructions_say_nothing_about_a_critic_when_none_runs(env: Env) -> None:
@@ -2158,6 +2266,8 @@ def test_an_incomplete_audit_needs_no_architecture_file_when_the_critic_is_on(en
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert muninn_messages(env, run) == [first_message(run)]
+    assert critic_requests(env) == []
+    assert audit_result(env, run).coverage_critic is None
 
 
 def test_with_zero_rounds_a_complete_audit_needs_no_architecture_file(env: Env) -> None:
