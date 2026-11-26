@@ -19,6 +19,6 @@ The design is `docs/superpowers/specs/2026-11-26-audit-bookkeeping-design.md`. T
 
 ## Why
 
-- In the VAmPI run of 2026-11-26 (`20261126-105701-7a9e`, 99 minutes), 355 of the main agent's 545 model calls only touched files in `/output` or ran a validator. They took 1,760 of 2,800 seconds of main model time. 12 of the 150 edits there failed.
+- In the VAmPI run of 2026-11-26 (`20261126-105701-7a9e`, 99 minutes), 355 of the main agent's first 545 model calls only touched files in `/output` or ran a validator. The count was taken at minute 90, and the run ended with 613 model calls. They took 1,760 of 2,800 seconds of main model time. 12 of the 150 edits there failed.
 - The skill describes these duties of the parent as copies by fixed rules. A weak model does them slowly, and sometimes wrongly, as text edits.
 - A flow option changes the flow hash, so runs of the two ways count as different versions (0035).
