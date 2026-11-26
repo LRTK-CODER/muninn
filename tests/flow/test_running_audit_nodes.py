@@ -3957,7 +3957,16 @@ def test_a_reply_fixed_by_the_second_send_back_goes_on_without_muninns_line(env:
     assert record.send_backs == 2
 
 
-@pytest.mark.parametrize("reply", ["I read app.py and found nothing.", ""])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I read app.py and found nothing.",
+        "",
+        "[note] nothing in app.py, see {config}",
+        "[1, 2",
+        "```python\nprint(1)\n```\nThe handler prints and returns.",
+    ],
+)
 def test_a_reply_in_prose_goes_on_unchanged_with_no_extra_model_call(env: Env, reply: str) -> None:
     env.script.sub = replies_by_send_back(reply)
     env.script.main = spawn_once_then_finish()
@@ -4001,8 +4010,6 @@ def test_a_reply_that_is_one_valid_json_value_goes_on_unchanged(env: Env, reply:
     "broken",
     [
         BROKEN_JSON,
-        "[1, 2",
-        "[note] nothing, {x",
         f"\n\n   {BROKEN_JSON}",
         f"{GOOD_JSON}\nand more",
         "{}}",
