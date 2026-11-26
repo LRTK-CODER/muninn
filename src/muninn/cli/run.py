@@ -334,6 +334,8 @@ def _show_subagent(store: LocalRunStore, run_id: str, node_id: str, number: int)
         typer.echo(visible(f"Agent ID: {record.agent_id}"))
     if record.model_retries:
         typer.echo(f"Model retries: {record.model_retries}")
+    if record.send_backs:
+        typer.echo(f"Reply send-backs: {record.send_backs}")
     if record.error:
         typer.echo(visible(f"Error: {record.error}"))
     typer.echo("\nConversation:")

@@ -65,6 +65,7 @@ MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
 MAX_ERROR_CHARACTERS = 500
 MAX_CHECK_ROUNDS = 2
+MAX_SEND_BACKS = 2
 CRITIC_SECTION = "## Coverage-critic waves"
 CRITIC_SOURCE = "HUNTING.md"
 INCOMPLETE_REASON = "coverage_critic_not_clean"
@@ -384,6 +385,7 @@ class _Meter:
         self._conversations = {MAIN: transcript}
         self._lock = threading.Lock()
         self._recorded: set[tuple[str, str]] = set()
+        self._from_muninn: set[tuple[str, str]] = set()
         self._failure: BaseException | None = None
 
     def open_subagent(self, name: str, number: int, model: SubagentModel) -> Transcript:
@@ -421,6 +423,13 @@ class _Meter:
                 cost_unknown=notice.cost_unknown,
             )
 
+    def sent_back(self, conversation: str, message: str) -> None:
+        """Count a message muninn is about to send to the agent of `conversation`, and record it
+        as muninn's, not the main agent's."""
+        with self._lock:
+            self._from_muninn.add((conversation, message))
+            self._conversations[conversation].sent_back()
+
     def cost_unknown(self, conversation: str) -> None:
         with self._lock:
             self._conversations[conversation].forget_cost()
@@ -438,7 +447,12 @@ class _Meter:
         key = (conversation, message.id or f"{message.type}\0{message.text}")
         if key not in self._recorded:
             self._recorded.add(key)
-            self._conversations[conversation].add(_role(message, conversation), message)
+            role = (
+                "muninn"
+                if (conversation, message.text) in self._from_muninn
+                else _role(message, conversation)
+            )
+            self._conversations[conversation].add(role, message)
 
 
 def _role(message: BaseMessage, conversation: str) -> str:
@@ -565,7 +579,7 @@ class _Subagents:
                 self._save(_ended(record, transcript, status, error))
 
             try:
-                reply = self._engine.open(spec, self._meter).send(message)
+                reply, problem = self._converse(spec, message)
             except ModelCallError as error:
                 end(SubagentStatus.FAILED, str(error))
                 first_line = (str(error).splitlines() or [""])[0]
@@ -577,10 +591,22 @@ class _Subagents:
                 self._meter.fail(error)
                 raise
             end(SubagentStatus.DONE)
-            if not attached.notes:
-                return _Spawned(reply, failed=False)
-            notes = "".join(f"muninn: {note}\n" for note in attached.notes)
-            return _Spawned(f"{notes}\n{reply}", failed=False)
+            return _Spawned(_noted(attached.notes, problem, reply), failed=False)
+
+    def _converse(self, spec: AgentSpec, message: str) -> tuple[str, str | None]:
+        """The sub-agent's final reply, and why it is not JSON when it begins like JSON and the
+        agent did not fix it in MAX_SEND_BACKS send-backs."""
+        conversation = self._engine.open(spec, self._meter)
+        reply = conversation.send(message)
+        problem = _not_json(reply)
+        for _ in range(MAX_SEND_BACKS):
+            if problem is None:
+                break
+            request = _send_back(problem)
+            self._meter.sent_back(spec.name, request)
+            reply = conversation.send(request)
+            problem = _not_json(reply)
+        return reply, problem
 
     def tool(self) -> BaseTool:
         return StructuredTool.from_function(
@@ -590,6 +616,40 @@ class _Subagents:
             "context than its prompt and attachments, and can only read the three folders.",
             args_schema=SpawnArguments,
         )
+
+
+def _noted(notes: Sequence[str], problem: str | None, reply: str) -> str:
+    """The reply the main agent gets: the reply, after a `muninn:` line for each note of the
+    attachments and one more when the reply is not JSON although it begins like JSON."""
+    lines = list(notes)
+    if problem is not None:
+        lines.append(
+            f"the reply below is not valid JSON: {problem}. muninn sent it back to the "
+            "sub-agent twice and it did not fix it."
+        )
+    if not lines:
+        return reply
+    return "".join(f"muninn: {line}\n" for line in lines) + f"\n{reply}"
+
+
+def _not_json(reply: str) -> str | None:
+    """Why a reply that begins with a brace, a bracket or a code fence is not one JSON value, or
+    None for any other reply and for a reply that is."""
+    if not reply.lstrip().startswith(("{", "[", "```")):
+        return None
+    try:
+        json.loads(reply)
+    except (ValueError, RecursionError) as error:
+        return str(error)
+    return None
+
+
+def _send_back(problem: str) -> str:
+    return (
+        f"muninn checked your reply: it is not valid JSON ({problem}). Your reply must be exactly "
+        "one JSON value and nothing else, with no code fence and no text around it. Reply again "
+        "with the corrected JSON only."
+    )
 
 
 def _shown(text: str) -> str:
@@ -609,6 +669,7 @@ def _ended(
         cost_usd=transcript.cost_usd,
         model_calls=transcript.model_calls,
         model_retries=transcript.model_retries,
+        send_backs=transcript.send_backs,
         tool_calls=transcript.tool_calls,
         error=error,
     )
