@@ -263,6 +263,10 @@ def stream_error_reply(error: dict[str, Any]) -> Reply:
     return _events([{"type": "error", "error": error}])
 
 
+def flat_stream_error_reply(code: str, message: str = "the stream failed") -> Reply:
+    return _events([{"type": "error", "code": code, "message": message}])
+
+
 @dataclass
 class FakeCodex:
     """A local stand-in for the Codex endpoint and the OAuth token endpoint."""

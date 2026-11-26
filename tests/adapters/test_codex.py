@@ -25,11 +25,13 @@ from pydantic import BaseModel
 from fake_codex import (
     REVOKED_PATH,
     FakeCodex,
+    Reply,
     batched_call_reply,
     call_reply,
     error_reply,
     failed_response_reply,
     fake_codex,
+    flat_stream_error_reply,
     id_token,
     stream_error_reply,
     text_reply,
@@ -597,3 +599,52 @@ def test_a_response_failed_event_with_a_server_error_is_tried_again_by_the_audit
 
     assert sleeps == [5.0]
     assert len(server.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        stream_error_reply({"code": "server_error", "message": "The server had an error"}),
+        flat_stream_error_reply("server_error", "The server had an error"),
+    ],
+    ids=["nested", "flat"],
+)
+def test_a_stream_error_event_with_a_server_error_is_tried_again_by_the_audit_engine(
+    provider: CodexProvider, server: FakeCodex, reply: Reply
+) -> None:
+    server.replies += [reply, text_reply("done")]
+    sleeps: list[float] = []
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+    conversation = LangChainAgentEngine(sleep=sleeps.append).open(
+        AgentSpec("main", chat, "You are the agent.", []), NoCalls()
+    )
+
+    assert conversation.send("Start.") == "done"
+
+    assert sleeps == [5.0]
+    assert len(server.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        stream_error_reply({"code": "invalid_prompt", "message": "refused"}),
+        flat_stream_error_reply("invalid_prompt", "refused"),
+    ],
+    ids=["nested", "flat"],
+)
+def test_a_stream_error_event_that_waiting_cannot_fix_ends_the_call_at_once(
+    provider: CodexProvider, server: FakeCodex, reply: Reply
+) -> None:
+    server.replies += [reply, text_reply("done")]
+    sleeps: list[float] = []
+    chat = provider.chat_model(ModelSpec.parse("codex:gpt-fake"))
+    conversation = LangChainAgentEngine(sleep=sleeps.append).open(
+        AgentSpec("main", chat, "You are the agent.", []), NoCalls()
+    )
+
+    with pytest.raises(ModelCallError, match="refused"):
+        conversation.send("Start.")
+
+    assert sleeps == []
+    assert len(server.requests) == 1
