@@ -165,14 +165,35 @@ def set_time(path: Path, nanoseconds: int) -> None:
     os.utime(path, ns=(nanoseconds, nanoseconds))
 
 
-def test_the_report_stamp_is_the_modification_time_and_the_size(tmp_path: Path) -> None:
+def test_the_report_stamp_is_the_file_its_modification_time_and_its_size(tmp_path: Path) -> None:
     path = folder(tmp_path, [], [])
     report = path / "REPORT.md"
     set_time(report, 1_700_000_000_123_456_789)
 
     state = read_output_state(path)
 
-    assert state.report == (1_700_000_000_123_456_789, report.stat().st_size)
+    found = report.stat()
+    assert state.report == (found.st_ino, 1_700_000_000_123_456_789, found.st_size)
+
+
+def test_the_report_stamp_changes_when_the_report_is_replaced_within_one_clock_tick(
+    tmp_path: Path,
+) -> None:
+    path = folder(tmp_path, [], [])
+    report = path / "REPORT.md"
+    set_time(report, 1_700_000_000_000_000_000)
+    before = read_output_state(path)
+
+    replacement = path / "REPORT.md.new"
+    replacement.write_bytes(report.read_bytes())
+    replacement.replace(report)
+    set_time(report, 1_700_000_000_000_000_000)
+
+    after = read_output_state(path)
+    assert after.report is not None
+    assert before.report is not None
+    assert after.report[1:] == before.report[1:]
+    assert after.report != before.report
 
 
 def test_the_report_stamp_changes_when_the_report_is_written_again_with_the_same_bytes(

@@ -2788,7 +2788,7 @@ def test_a_complete_audit_whose_work_stays_open_is_told_to_end_as_incomplete(env
     assert f"- {ledger_ids()[0]}: in_progress, agent {HUNTER}" in last
     assert (
         "Set run_status in /output/run-metadata.json to incomplete with the incomplete_reason "
-        "open_work_not_closed, name the open units and fingerprints at the top of the report, "
+        "open_work_not_closed, name the work that is still open at the top of the report, "
         "then finish. muninn checks the output folder again after you stop."
     ) in last
     assert critic_requests(env) == []

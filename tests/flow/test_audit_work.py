@@ -267,7 +267,7 @@ def test_the_last_message_gives_the_listing_and_tells_the_agent_to_end_as_incomp
         "muninn read the output folder after you stopped, and after 2 work rounds this work is "
         f"still open:\n\n{LISTING}\n\n"
         "Set run_status in /output/run-metadata.json to incomplete with the incomplete_reason "
-        "open_work_not_closed, name the open units and fingerprints at the top of the report, "
+        "open_work_not_closed, name the work that is still open at the top of the report, "
         "then finish. muninn checks the output folder again after you stop."
     )
 
