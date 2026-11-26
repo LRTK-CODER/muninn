@@ -2142,6 +2142,7 @@ def test_the_main_instructions_tell_the_agent_about_the_critic_when_it_runs(env:
     assert text.startswith(MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4))
     assert "muninn runs the skill's final coverage critic itself" in text
     assert "whatever run_status you wrote" in text
+    assert "with architecture.md and coverage-ledger.json in /output" in text
     assert "no reason to end as incomplete" in text
 
 

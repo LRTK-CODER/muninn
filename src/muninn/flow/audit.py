@@ -98,9 +98,9 @@ requires. No other code runs."""
 
 CRITIC_NOTICE = """
 
-After you stop, muninn runs the skill's final coverage critic itself, whatever run_status you \
-wrote, and sends you its reply when it names missing work. A final critic that has not run yet is \
-therefore no reason to end as incomplete."""
+After you stop with architecture.md and coverage-ledger.json in /output, muninn runs the skill's \
+final coverage critic itself, whatever run_status you wrote, and sends you its reply when it names \
+missing work. A final critic that has not run yet is therefore no reason to end as incomplete."""
 
 SUBAGENT_INSTRUCTIONS = """\
 You are a {role} sub-agent of a security audit that muninn runs: {work}. The main agent wrote \
