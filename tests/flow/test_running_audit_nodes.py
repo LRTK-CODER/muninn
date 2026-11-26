@@ -4249,6 +4249,7 @@ KEPT_TOOLS = (
     *LEDGER_TOOL_NAMES,
     "spawn_subagent",
     "verify_candidates",
+    "verify_records",
 )
 
 

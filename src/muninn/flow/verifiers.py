@@ -23,6 +23,8 @@ from muninn.flow.ledger_tools import MAX_REASON_CHARACTERS, MAX_REPORTED_CHARACT
 from muninn.flow.replies import Replies
 
 CANDIDATE_VERIFIER = "candidate-verifier"
+RECORD_VERIFIER = "record-verifier"
+RECORD_VERDICTS = ("needs_validation", "confirmed")
 MAX_SHOWN_FINGERPRINTS = 10
 LEFT_OUT_CHARACTERS = 40
 MAX_REFUSED_FINGERPRINTS = 5
@@ -32,6 +34,8 @@ class Kind(StrEnum):
     """How the reply of one verifier ended, in the order the summary counts them."""
 
     APPLIED = "applied"
+    VERIFIED = "verified"
+    REPLACEMENT = "replacement"
     OTHER_FINGERPRINT = "other fingerprint"
     REFUSED = "refused"
     UNREADABLE = "unreadable"
@@ -61,12 +65,19 @@ class Outcome:
 
 _STATUS: Mapping[Kind, str] = {
     Kind.APPLIED: "applied",
+    Kind.VERIFIED: "verified, nothing to change",
+    Kind.REPLACEMENT: "not applied, replacement: {reason}",
     Kind.OTHER_FINGERPRINT: "not applied, {reason}",
     Kind.REFUSED: "not applied, refused: {reason}",
     Kind.UNREADABLE: "not applied, unreadable: {reason}",
     Kind.FAILED: "failed: {reason}",
 }
 _NOTES: Mapping[Kind, str] = {
+    Kind.REPLACEMENT: (
+        "A replacement is in the reply at the path of its line. Apply it with apply_reply and "
+        "that agent_id when it does not change what the record means. When it does, give it to a "
+        "fresh verifier, as the skill says."
+    ),
     Kind.OTHER_FINGERPRINT: (
         "A reply about another fingerprint is applied to nothing. Read it at the path of its "
         "line, as the skill says."
@@ -77,6 +88,7 @@ _EXPECTED: Mapping[ReplyKind, str] = {
     ReplyKind.CANDIDATE_VERIFIER: (
         "it needs a decision of confirmed, needs_validation or rejected, and a record"
     ),
+    ReplyKind.RECORD_VERIFIER: "it needs the decision verified or replace",
 }
 
 
@@ -145,6 +157,40 @@ def candidate_targets(
 
 def _unlisted(fingerprint: str, units: Sequence[Unit]) -> bool:
     return bool(fingerprint_problems([{"fingerprint": fingerprint}], list(units), complete=False))
+
+
+def record_targets(records: Sequence[Record], wanted: Sequence[str]) -> list[Target]:
+    """The records to verify, in fingerprint order. With no `wanted`, these are the records whose
+    verdict is needs_validation or confirmed. Otherwise they are the records of `wanted`, and a
+    fingerprint with no record refuses all of them."""
+    by_fingerprint = {
+        record["fingerprint"]: record
+        for record in records
+        if isinstance(record.get("fingerprint"), str)
+    }
+    if not wanted:
+        names = sorted(
+            name
+            for name, record in by_fingerprint.items()
+            if record.get("verdict") in RECORD_VERDICTS
+        )
+    else:
+        names = sorted(set(wanted))
+        missing = [name for name in names if name not in by_fingerprint]
+        if missing:
+            extra = len(missing) - MAX_REFUSED_FINGERPRINTS
+            listed = ", ".join(
+                repr(shown(name, SHOWN_ID_CHARACTERS))
+                for name in missing[:MAX_REFUSED_FINGERPRINTS]
+            ) + (f" and {extra} more" if extra > 0 else "")
+            raise ValueError(
+                f"findings.json has no record with fingerprint {listed}, so no verifier started"
+            )
+    return [Target(name, _record_material(by_fingerprint[name])) for name in names]
+
+
+def _record_material(record: Record) -> str:
+    return f"muninn adds the record {record['fingerprint']} of findings.json:\n{_json(record)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +360,12 @@ _CANDIDATES = _Tool(
     CANDIDATE_VERIFIER,
     "no fingerprint that a unit lists is without a record, so no verifier started",
 )
+_RECORDS = _Tool(
+    "verify_records",
+    "research",
+    RECORD_VERIFIER,
+    "no record has the verdict needs_validation or confirmed, so no verifier started",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +430,16 @@ class Verifiers:
         )
         return self._verify(_CANDIDATES, targets, prompt, attachments, self._candidate_outcome)
 
+    def verify_records(
+        self,
+        prompt: str,
+        attachments: list[Attachment] | None = None,
+        fingerprints: list[str] | None = None,
+    ) -> str:
+        _, records = read_units_and_records(self._output)
+        targets = record_targets(records, fingerprints or [])
+        return self._verify(_RECORDS, targets, prompt, attachments, self._record_outcome)
+
     def tools(self) -> list[BaseTool]:
         shared = (
             "Takes one prompt, attachments and optionally fingerprints, starts one verifier for "
@@ -395,6 +457,14 @@ class Verifiers:
                 "is the checks of the units that list it and its entry in its hunter's reply. A "
                 "reply that gives the target's fingerprint is applied by the rules of "
                 f"apply_reply; one with another fingerprint is not. {shared}",
+                VerifyArguments,
+            ),
+            reply_tool(
+                self.verify_records,
+                "Start a research verifier for each record of findings.json whose verdict is "
+                "needs_validation or confirmed, or for the records of the fingerprints you give. "
+                "A target's material is its record. verified changes nothing and replace is not "
+                f"applied: you decide, as the skill says. {shared}",
                 VerifyArguments,
             ),
         ]
@@ -456,26 +526,43 @@ class Verifiers:
         return [item for item in finished if item is not None]
 
     def _candidate_outcome(self, ran: _Ran) -> Outcome:
+        read = self._read_reply(ran, ReplyKind.CANDIDATE_VERIFIER)
+        if isinstance(read, Outcome):
+            return read
         fingerprint, agent_id = ran.target.fingerprint, ran.agent_id
-        path = self._replies.path_of(agent_id)
-        read = _read(self._replies.read(agent_id), ReplyKind.CANDIDATE_VERIFIER)
-        if isinstance(read, str):
-            return Outcome(fingerprint, agent_id, Kind.UNREADABLE, reason=_cut(read), path=path)
-        decision = read.verdict.decision
-        if read.verdict.fingerprint != fingerprint:
-            return Outcome(
-                fingerprint,
-                agent_id,
-                Kind.OTHER_FINGERPRINT,
-                decision,
-                f"the reply is about {_cut(read.verdict.fingerprint)}",
-                path,
-            )
+        decision, path = read.verdict.decision, self._replies.path_of(agent_id)
         try:
             self._ledger.apply_reply(agent_id)
         except ValueError as error:
             return Outcome(fingerprint, agent_id, Kind.REFUSED, decision, _cut(str(error)), path)
         return Outcome(fingerprint, agent_id, Kind.APPLIED, decision, path=path)
+
+    def _record_outcome(self, ran: _Ran) -> Outcome:
+        read = self._read_reply(ran, ReplyKind.RECORD_VERIFIER)
+        if isinstance(read, Outcome):
+            return read
+        fingerprint, agent_id = ran.target.fingerprint, ran.agent_id
+        decision, path = read.verdict.decision, self._replies.path_of(agent_id)
+        if decision == "verified":
+            return Outcome(fingerprint, agent_id, Kind.VERIFIED, decision, path=path)
+        reason = _cut(read.reason) if read.reason else "the verifier gave no reason"
+        return Outcome(fingerprint, agent_id, Kind.REPLACEMENT, decision, reason, path)
+
+    def _read_reply(self, ran: _Ran, kind: ReplyKind) -> _Read | Outcome:
+        """The kept reply of a verifier read as the verdict of this kind about its own target, or
+        the outcome that says why it cannot be: it does not read, or it is about another
+        fingerprint."""
+        fingerprint, agent_id = ran.target.fingerprint, ran.agent_id
+        path = self._replies.path_of(agent_id)
+        read = _read(self._replies.read(agent_id), kind)
+        if isinstance(read, str):
+            return Outcome(fingerprint, agent_id, Kind.UNREADABLE, reason=_cut(read), path=path)
+        if read.verdict.fingerprint != fingerprint:
+            reason = f"the reply is about {_cut(read.verdict.fingerprint)}"
+            return Outcome(
+                fingerprint, agent_id, Kind.OTHER_FINGERPRINT, read.verdict.decision, reason, path
+            )
+        return read
 
 
 def _failed(ran: _Ran, replies: Replies) -> Outcome:

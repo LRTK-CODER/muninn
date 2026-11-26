@@ -614,3 +614,210 @@ def test_a_line_of_the_summary_holds_the_fingerprint_the_agent_the_decision_and_
         "src-a | candidate-verifier-1 | rejected | applied | no reply kept",
         "src-b | candidate-verifier-2 | rejected | applied | no reply kept",
     ]
+
+
+def test_verify_records_starts_a_research_verifier_for_each_record_still_to_validate(
+    env: Env,
+) -> None:
+    scripted(env)
+
+    run = start(env, *recorded(), verify_records(attachments=[{"path": "/target/app.py"}]))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == "verify_records: 2 verifiers ran: 2 verified"
+    assert list(summary_lines(reply)) == [FIRST, SECOND]
+    messages = record_verifiers(env)
+    assert sorted(messages) == [FIRST, SECOND]
+    for fingerprint, message in messages.items():
+        assert message.startswith(f"{VERIFY_RECORD}\nCheck the record.")
+        assert "SELECT 1" in message
+        assert needs_validation_record(fingerprint)["claimed_root_cause"] in message
+    made = {sub.agent_id: sub.role for sub in env.store.list_subagents(run.id, "audit")}
+    assert made["record-verifier-1"] == made["record-verifier-2"] == "research"
+    assert [summary_lines(reply)[name][1] for name in (FIRST, SECOND)] == [
+        "record-verifier-1",
+        "record-verifier-2",
+    ]
+
+
+def test_a_confirmed_record_is_a_target_of_verify_records(env: Env) -> None:
+    scripted(env)
+
+    def plant(messages: Sequence[BaseMessage]) -> AIMessage:
+        (env.running_output() / "findings.json").write_text(
+            json.dumps([confirmed_record(FIRST), rejected_record(THIRD)]), encoding="utf-8"
+        )
+        return calls(("ledger_overview", {}))
+
+    start(env, *hunted(), plant, verify_records())
+
+    assert sorted(record_verifiers(env)) == [FIRST]
+
+
+def test_fingerprints_given_to_verify_records_name_records_also_a_rejected_one(
+    env: Env,
+) -> None:
+    scripted(env)
+
+    run = start(
+        env,
+        *recorded(),
+        verify_records(fingerprints=[THIRD]),
+        verify_records(fingerprints=[FIRST, "src-no-record"]),
+    )
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert list(summary_lines(reply_to(env, 4))) == [THIRD]
+    refused = reply_to(env, 5)
+    assert refused.startswith("error:")
+    assert "src-no-record" in refused
+    assert sorted(record_verifiers(env)) == [THIRD]
+
+
+def test_a_verified_reply_changes_nothing_and_the_summary_says_verified(env: Env) -> None:
+    scripted(env)
+    before: list[str] = []
+
+    def keep(messages: Sequence[BaseMessage]) -> AIMessage:
+        before.append((env.running_output() / "findings.json").read_text(encoding="utf-8"))
+        return calls(("ledger_overview", {}))
+
+    run = start(env, *recorded(), keep, verify_records(), keep)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(before) == 2
+    assert before[0] == before[1]
+    lines = summary_lines(reply_to(env, 5))
+    assert lines[FIRST] == [
+        FIRST,
+        "record-verifier-1",
+        "verified",
+        "verified, nothing to change",
+        "/replies/record-verifier-1.json",
+    ]
+
+
+def replacing(fingerprint: str, reason: str = "The title is wrong.") -> AIMessage:
+    replacement = {**needs_validation_record(fingerprint), "title": "REPLACED-TITLE"}
+    return text(json.dumps({"decision": "replace", "reason": reason, "record": replacement}))
+
+
+def test_a_replacement_is_not_applied_and_the_summary_says_how_to_go_on(env: Env) -> None:
+    long_reason = "The title is wrong. " + "It does not say what the record means. " * 30
+
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        return (
+            replacing(fingerprint, long_reason)
+            if fingerprint == FIRST
+            else says_verified(messages, fingerprint)
+        )
+
+    scripted(env, record_verifier=answer)
+    apply: Turn = lambda messages: calls(  # noqa: E731
+        ("apply_reply", {"agent_id": "record-verifier-1"})
+    )
+
+    run = start(env, *recorded(), verify_records(), apply)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == "verify_records: 2 verifiers ran: 1 verified, 1 replacement"
+    line = summary_lines(reply)[FIRST]
+    assert line[2] == "replace"
+    assert line[3].startswith("not applied, replacement: The title is wrong. It does not")
+    assert len(line[3]) <= len("not applied, replacement: ") + 300
+    assert line[4] == "/replies/record-verifier-1.json"
+    assert "apply_reply" in reply
+    assert "fresh verifier" in reply
+    assert records_of(env, run)[FIRST]["title"] == "REPLACED-TITLE"
+    assert records_of(env, run)[SECOND]["title"] != "REPLACED-TITLE"
+
+
+def test_a_replacement_stays_unapplied_until_the_main_agent_applies_it(env: Env) -> None:
+    scripted(env, record_verifier=lambda messages, fingerprint: replacing(fingerprint))
+
+    run = start(env, *recorded(), verify_records())
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert "2 replacement" in reply_to(env, 4)
+    assert {record["title"] for record in records_of(env, run).values()} == {
+        needs_validation_record(FIRST)["title"],
+        rejected_record(THIRD)["title"],
+    }
+
+
+def test_a_record_verifier_reply_about_another_fingerprint_or_of_another_kind_is_not_applied(
+    env: Env,
+) -> None:
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        if fingerprint == FIRST:
+            return replacing(THIRD)
+        return says_verdict(messages, fingerprint)
+
+    scripted(env, record_verifier=answer)
+
+    run = start(env, *recorded(), verify_records())
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == (
+        "verify_records: 2 verifiers ran: 1 other fingerprint, 1 unreadable"
+    )
+    lines = summary_lines(reply)
+    assert f"not applied, the reply is about {THIRD}" in lines[FIRST][3]
+    assert "does not read as a record verifier's" in lines[SECOND][3]
+    assert records_of(env, run)[FIRST]["title"] == needs_validation_record(FIRST)["title"]
+
+
+def test_a_record_verifier_reply_must_be_one_json_value_from_the_first_reply(env: Env) -> None:
+    scripted(
+        env,
+        record_verifier=lambda messages, fingerprint: text(
+            says_verified(messages, fingerprint).text
+            if len([m for m in messages if isinstance(m, HumanMessage)]) > 1
+            else "It holds up."
+        ),
+    )
+
+    run = start(env, *recorded(), verify_records(fingerprints=[FIRST]))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [mine] = [
+        sub
+        for sub in env.store.list_subagents(run.id, "audit")
+        if (sub.agent_id or "").startswith("record-verifier")
+    ]
+    assert mine.send_backs == 1
+    assert "verified, nothing to change" in reply_to(env, 4)
+
+
+def test_verify_records_with_no_record_to_validate_says_so_and_starts_nothing(env: Env) -> None:
+    scripted(env)
+
+    run = start(env, *hunted(), verify_records())
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert "no record has the verdict needs_validation or confirmed" in reply_to(env, 3)
+    assert record_verifiers(env) == {}
+
+
+def test_the_record_verifiers_run_together_and_one_that_fails_does_not_stop_the_others(
+    env: Env,
+) -> None:
+    together = threading.Barrier(2, timeout=5)
+
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        together.wait()
+        if fingerprint == SECOND:
+            raise ModelCallError("API call failed: overloaded")
+        return says_verified(messages, fingerprint)
+
+    scripted(env, record_verifier=answer)
+
+    run = start(env, *recorded(), verify_records(), max_subagents=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == "verify_records: 2 verifiers ran: 1 verified, 1 failed"
+    assert f"call verify_records again with only: {SECOND}" in reply
