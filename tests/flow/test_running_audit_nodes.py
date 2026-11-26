@@ -4721,6 +4721,27 @@ def test_the_units_of_a_sub_agent_that_fails_go_back_to_planned(env: Env) -> Non
     assert "planned" in reply
 
 
+def test_the_units_of_a_sub_agent_that_stops_the_run_on_a_usage_limit_go_back_to_planned(
+    env: Env,
+) -> None:
+    def limited(messages: Sequence[BaseMessage]) -> AIMessage:
+        raise UsageLimitError("usage limit reached")
+
+    env.script.sub = limited
+    env.script.main = [seeded_three, hunting("hunter-1", "0,1", ["u1", "u2"])]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert run.status is RunStatus.STOPPED
+    assert run.stop_reason == "usage limit reached"
+    ledger = ledger_of_run(env, run)
+    for coverage_id in UNIT_IDS[:2]:
+        assert (ledger[coverage_id]["status"], ledger[coverage_id]["agent_id"]) == (
+            "planned",
+            None,
+        )
+
+
 def test_a_sub_agent_without_units_is_not_applied_until_the_main_agent_asks(env: Env) -> None:
     env.script.sub = hunter_sub
     env.script.main = [

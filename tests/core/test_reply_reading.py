@@ -367,3 +367,30 @@ def test_the_overview_without_candidates_is_what_it_was() -> None:
 
     assert overview(units, [], table, {}) == overview(units, [], table)
     assert "candidates" not in overview(units, [], table)
+
+
+@pytest.mark.parametrize("fingerprint", [None, "", 7, ["a"]])
+def test_a_verified_decision_without_a_fingerprint_is_refused(fingerprint: Any) -> None:
+    value = {"decision": "verified"}
+    if fingerprint is not None:
+        value["fingerprint"] = fingerprint
+
+    with pytest.raises(ValueError, match="fingerprint"):
+        read_verdict(value)
+
+
+def test_a_check_is_cut_to_the_limit_of_the_validator_in_utf_16_units() -> None:
+    record = {**needs_validation_record(), "description": "\U0001f600" * 2040}
+
+    check = with_source_check(planned(), "verifier-1", record)["local_checks"][-1]
+
+    assert len(check["result"].encode("utf-16-le")) // 2 <= 4096
+    assert len(check["result"]) > 2000
+
+
+def test_a_hunter_check_with_method_local_cannot_be_copied_into_a_unit() -> None:
+    entry = hunter_entry(ROUTER)
+    entry["checks"][0] = {**entry["checks"][0], "method": "local", "artifact": "a/b"}
+
+    with pytest.raises(ValueError, match="local"):
+        with_result(planned(), entry, "hunter-1")

@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from muninn.core.ledger import Candidate
 from muninn.flow.replies import Replies
 
@@ -99,3 +101,14 @@ def test_the_candidates_are_not_in_the_folder_the_main_agent_can_read(tmp_path: 
     replies.remember({"fp-a": Candidate("Title A", "needs_validation", "hunter-1")})
 
     assert list(replies.folder.iterdir()) == []
+
+
+def test_a_name_that_is_no_agent_id_reads_nothing_and_keeps_nothing(tmp_path: Path) -> None:
+    replies = make(tmp_path)
+    (replies.folder.parent / "outside.json").write_text('{"a": 1}', encoding="utf-8")
+
+    assert replies.read("../outside") is None
+    assert replies.path_of("../outside") is None
+    with pytest.raises(ValueError, match="agent ID"):
+        replies.keep("../outside", "{}")
+    assert (replies.folder.parent / "outside.json").read_text(encoding="utf-8") == '{"a": 1}'

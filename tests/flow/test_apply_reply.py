@@ -16,6 +16,7 @@ from audit_fixtures import (
     needs_validation_record,
     new_unit_arguments,
     rejected_record,
+    source_check,
 )
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.core.audit import NOT_RUN, ScriptRun
@@ -47,12 +48,10 @@ class Bench:
             ],
             KEPT_FILES,
         )
-        self.tools: dict[str, BaseTool] = {
-            tool.name: tool
-            for tool in LedgerTools(
-                self.folders, self.output, scripts, root / "node" / "handles.json", self.replies
-            ).tools()
-        }
+        self.ledger_tools = LedgerTools(
+            self.folders, self.output, scripts, root / "node" / "handles.json", self.replies
+        )
+        self.tools: dict[str, BaseTool] = {tool.name: tool for tool in self.ledger_tools.tools()}
 
     def call(self, name: str, **arguments: Any) -> str:
         reply = self.tools[name].invoke(arguments)
@@ -637,3 +636,155 @@ def test_a_validator_that_cannot_run_ends_the_node_instead_of_refusing_the_reply
         broken.call("apply_reply", agent_id="hunter-1")
 
     assert broken.raw(LEDGER) == before
+
+
+def local_check(agent_id: str = "hunter-1") -> dict[str, Any]:
+    return {
+        **source_check(agent_id),
+        "method": "local",
+        "artifact": f"agents/{agent_id}/artifacts/poc.txt",
+    }
+
+
+@needs_node
+def test_apply_reply_reads_no_file_outside_the_replies_folder(bench: Bench) -> None:
+    bench.seed()
+    ids = [bench.scripts.coverage_id(refs) for refs in UNIT_REFS[:3]]
+    outside = bench.replies.folder.parent / "elsewhere.json"
+    outside.write_text(json.dumps(hunter_reply([hunter_entry(ids[0])])), encoding="utf-8")
+    ledger = bench.raw(LEDGER)
+
+    for name in ("../elsewhere", "..", "a/b", "Hunter-1", ""):
+        reply = bench.call("apply_reply", agent_id=name)
+        assert reply.startswith("error:"), reply
+        assert "agent_id" in reply
+
+    assert bench.raw(LEDGER) == ledger
+
+
+@needs_node
+def test_a_candidate_verifier_that_loses_its_unit_in_between_leaves_no_check_without_its_record(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = hunted(bench)
+    bench.keep("verifier-1", candidate_verdict("needs_validation", needs_validation_record(FIRST)))
+    original = bench.folders.rewrite_file
+    fired: list[str] = []
+
+    def rewrite(path: str, transform: Any, *, create: bool = False) -> str:
+        done = original(path, transform, create=create)
+        if path.endswith(LEDGER) and not fired:
+            fired.append(path)
+            bench.call(
+                "update_unit",
+                unit=ids[0],
+                fields={"status": "covered", "result_fingerprints": []},
+            )
+        return done
+
+    monkeypatch.setattr(bench.folders, "rewrite_file", rewrite)
+
+    bench.call("apply_reply", agent_id="verifier-1")
+
+    held = {check["agent_id"] for unit in bench.ledger() for check in unit["local_checks"]} - {
+        "hunter-1"
+    }
+    saved = {record["fingerprint"] for record in json.loads(bench.raw(FINDINGS) or "[]")}
+    assert (FIRST in saved) == ("verifier-1" in held)
+
+
+@needs_node
+def test_a_unit_that_another_hunter_owns_by_the_time_the_reply_comes_is_left_alone(
+    bench: Bench,
+) -> None:
+    ids = bench.seed()
+    bench.ledger_tools.claim([ids[0], ids[1]], "hunter-1")
+    bench.call("update_unit", unit=ids[0], fields={"status": "planned", "agent_id": None})
+    bench.ledger_tools.claim([ids[0]], "hunter-2")
+    reply = json.dumps(hunter_reply([hunter_entry(ids[0]), hunter_entry(ids[1])]))
+
+    summary = bench.ledger_tools.settle(reply, "hunter-1", [ids[0], ids[1]])
+
+    taken = bench.unit(ids[0])
+    assert (taken["status"], taken["agent_id"]) == ("in_progress", "hunter-2")
+    assert bench.unit(ids[1])["status"] == "covered"
+    line = next(line for line in summary.splitlines() if line.startswith("u1"))
+    assert "hunter-2" in line or "in progress" in line or "in_progress" in line
+    bench.passes_the_validators()
+
+
+@needs_node
+def test_a_reply_muninn_applied_for_a_hunter_given_units_is_not_applied_again_by_hand(
+    bench: Bench,
+) -> None:
+    ids = bench.seed()
+    bench.ledger_tools.claim([ids[0]], "hunter-1")
+    reply = hunter_reply([hunter_entry(ids[0]), hunter_entry(ids[1])])
+    bench.ledger_tools.settle(json.dumps(reply), "hunter-1", [ids[0]])
+    bench.keep("hunter-1", reply)
+    ledger = bench.raw(LEDGER)
+
+    answer = bench.call("apply_reply", agent_id="hunter-1")
+
+    assert answer.startswith("error:")
+    assert "units" in answer
+    assert bench.raw(LEDGER) == ledger
+    assert bench.unit(ids[1])["status"] == "planned"
+
+
+@needs_node
+def test_a_hunter_check_with_method_local_sends_its_unit_back_to_planned(bench: Bench) -> None:
+    ids = bench.seed(2)
+    wrong = {**hunter_entry(ids[0]), "checks": [local_check()]}
+    bench.keep("hunter-1", hunter_reply([wrong, hunter_entry(ids[1])]))
+
+    reply = bench.call("apply_reply", agent_id="hunter-1")
+
+    assert not reply.startswith("error"), reply
+    assert bench.unit(ids[0])["status"] == "planned"
+    assert bench.unit(ids[1])["status"] == "covered"
+    assert "local" in reply
+
+
+@needs_node
+def test_a_hunter_check_with_method_local_is_a_problem_while_the_hunter_can_fix_it(
+    bench: Bench,
+) -> None:
+    ids = bench.seed(1)
+    wrong = {**hunter_entry(ids[0]), "checks": [local_check()]}
+    reply = json.dumps(hunter_reply([wrong]))
+
+    problems = bench.ledger_tools.hunter_problems(reply, "hunter-1", [ids[0]])
+
+    assert any("local" in problem for problem in problems)
+
+
+@needs_node
+def test_text_that_cannot_be_encoded_sends_only_its_unit_back_to_planned(bench: Bench) -> None:
+    ids = bench.seed(2)
+    broken = hunter_entry(ids[0])
+    broken["checks"][0]["result"] = "lone surrogate \ud800 here"
+    reply = json.dumps(hunter_reply([broken, hunter_entry(ids[1])]))
+    bench.ledger_tools.claim([ids[0], ids[1]], "hunter-1")
+
+    summary = bench.ledger_tools.settle(reply, "hunter-1", [ids[0], ids[1]])
+
+    assert bench.unit(ids[0])["status"] == "planned"
+    assert bench.unit(ids[1])["status"] == "covered"
+    assert "UTF-8" in summary
+    problems = bench.ledger_tools.hunter_problems(reply, "hunter-1", [ids[0], ids[1]])
+    assert any("UTF-8" in problem for problem in problems)
+
+
+@needs_node
+def test_a_check_is_cut_to_the_validators_limit_in_utf_16_units(bench: Bench) -> None:
+    ids = hunted(bench)
+    record = {**needs_validation_record(FIRST), "description": "\U0001f600" * 2040}
+    bench.keep("verifier-1", candidate_verdict("needs_validation", record))
+
+    reply = bench.call("apply_reply", agent_id="verifier-1")
+
+    assert not reply.startswith("error"), reply
+    check = bench.unit(ids[0])["local_checks"][-1]
+    assert len(check["result"].encode("utf-16-le")) // 2 <= 4096
+    bench.passes_the_validators()
