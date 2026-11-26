@@ -767,7 +767,6 @@ class _Subagents:
             number = self.started
             if agent_id is not None:
                 self._numbers[agent_id] = number
-                self._note_start(agent_id)
         return self._work(
             _Start(role, prompt + attached.text, attached.notes, number, agent_id, given)
         )
@@ -781,6 +780,10 @@ class _Subagents:
         )
         spec = AgentSpec(name, model.chat, instructions, read_tools(self._folders))
         with self._gate:
+            if agent_id is not None and self._hunting is not None:
+                self._hunting.note_start(agent_id)
+            if given is not None and self._hunting is not None and self._hunting.over():
+                return self._not_started(start, model, self._hunting)
             transcript = self._meter.open_subagent(name, number, model)
             record = SubagentRun(
                 number=number,
@@ -824,14 +827,34 @@ class _Subagents:
         None while the time is open."""
         if self._hunting is None or not self._hunting.over():
             return None
+        return self._refusal(self._hunting)
+
+    def _refusal(self, hunting: HuntingTime) -> _Spawned:
         if self._ledger is not None:
             self._ledger.defer_after_limit()
-        self._hunting.refuse_hunter()
-        return _Spawned(self._hunting.refusal(), failed=True)
+        hunting.refuse_hunter()
+        return _Spawned(hunting.refusal(), failed=True)
 
-    def _note_start(self, agent_id: str) -> None:
-        if self._hunting is not None:
-            self._hunting.note_start(agent_id)
+    def _not_started(self, start: _Start, model: SubagentModel, hunting: HuntingTime) -> _Spawned:
+        """A hunter whose hunting time ended while it waited for a slot: its record is saved as
+        failed with no usage, and its units are released and deferred."""
+        now = datetime.now(UTC)
+        self._save(
+            SubagentRun(
+                number=start.number,
+                role=start.role,
+                model=model.spec,
+                billing=model.chat.billing,
+                status=SubagentStatus.FAILED,
+                started_at=now,
+                finished_at=now,
+                error="the sub-agent did not start: the hunting time ended while it waited "
+                "for a slot",
+                agent_id=start.agent_id,
+            )
+        )
+        self._released(start.given)
+        return self._refusal(hunting)
 
     def _hunting_note(self, given: _Given | None) -> str:
         if given is None or self._hunting is None:
