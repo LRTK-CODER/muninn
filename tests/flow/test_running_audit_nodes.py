@@ -29,6 +29,7 @@ from audit_fixtures import (
     confirmed_record,
     ledger_of,
     needs_validation_record,
+    new_unit_arguments,
     reassigned_ledger,
     rejected_record,
     valid_ledger,
@@ -69,6 +70,7 @@ from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.audit import (
+    BOOKKEEPING_NOTICE,
     INCOMPLETE_REASON,
     MAIN_INSTRUCTIONS,
     ROLE_WORK,
@@ -242,6 +244,7 @@ class Env:
         *after: dict[str, Any],
         subagent_model: str | None = None,
         critic_rounds: int = 0,
+        bookkeeping: str | None = None,
     ) -> Flow:
         node = {
             "id": "audit",
@@ -255,6 +258,8 @@ class Env:
             node["subagent_model"] = subagent_model
         if critic_rounds:
             node["critic_rounds"] = critic_rounds
+        if bookkeeping is not None:
+            node["bookkeeping"] = bookkeeping
         return Flow.model_validate(
             {"name": "audit", "model": "codex:scripted", "nodes": [node, *after]}
         )
@@ -264,9 +269,15 @@ class Env:
         max_subagents: int = 4,
         subagent_model: str | None = None,
         critic_rounds: int = 0,
+        bookkeeping: str | None = None,
         **engine: Any,
     ) -> Run:
-        flow = self.flow(max_subagents, subagent_model=subagent_model, critic_rounds=critic_rounds)
+        flow = self.flow(
+            max_subagents,
+            subagent_model=subagent_model,
+            critic_rounds=critic_rounds,
+            bookkeeping=bookkeeping,
+        )
         return self.engine(**engine).start(self.project, flow)
 
     def requests(self, *kinds: str) -> list[Request]:
@@ -4214,3 +4225,134 @@ def test_a_critic_reply_that_does_not_parse_goes_back_to_the_critic(env: Env) ->
     assert len(critic_requests(env)) == 2
     [hunter, critic] = env.store.list_subagents(run.id, "audit")
     assert (hunter.send_backs, critic.send_backs) == (0, 1)
+
+
+LEDGER_TOOL_NAMES = (
+    "ledger_overview",
+    "add_units",
+    "update_unit",
+    "reassign_unit",
+    "put_record",
+    "remove_record",
+)
+KEPT_TOOLS = (
+    *READ_TOOLS,
+    "write_file",
+    "edit_file",
+    "validate_coverage_ledger",
+    "validate_findings",
+    "coverage_id",
+    *LEDGER_TOOL_NAMES,
+    "spawn_subagent",
+)
+
+
+def seed_with_tools(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(
+        (
+            "write_file",
+            {"path": "/output/coverage-ledger.json", "content": "[]"},
+        ),
+        ("add_units", {"units": [new_unit_arguments(refs) for refs in ALL_REFS]}),
+        spawn(HUNTER_PROMPT, agent_id=HUNTER),
+    )
+
+
+def hunt_with_tools(messages: Sequence[BaseMessage]) -> AIMessage:
+    source = {
+        "agent_id": HUNTER,
+        "reviewed_paths": ["src/router.ts"],
+        "invariant": "The route checks object ownership.",
+        "method": "source",
+        "result": "The owner check applies before the update.",
+        "artifact": None,
+    }
+    return calls(
+        *[
+            (
+                "update_unit",
+                {
+                    "unit": f"u{number}",
+                    "fields": {
+                        "status": "candidate",
+                        "agent_id": HUNTER,
+                        "reviewed_paths": ["src/router.ts"],
+                        "local_checks": [source],
+                        "result_fingerprints": [fingerprint],
+                    },
+                },
+            )
+            for number, fingerprint in enumerate(FINGERPRINTS, 1)
+        ]
+    )
+
+
+def record_with_tools(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(
+        *[("put_record", {"record": record}) for record in valid_records()],
+        (
+            "write_file",
+            {"path": "/output/run-metadata.json", "content": '{"run_status": "complete"}'},
+        ),
+    )
+
+
+def test_with_muninn_bookkeeping_the_main_agent_has_the_ledger_tools_and_a_notice(
+    env: Env,
+) -> None:
+    env.script.main = [lambda messages: calls(("ledger_overview", {}))]
+
+    env.start(bookkeeping="muninn")
+
+    [first, *_] = env.requests("main")
+    assert first.tools == KEPT_TOOLS
+    [system] = [m for m in first.messages if isinstance(m, SystemMessage)]
+    assert system.text == MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4) + BOOKKEEPING_NOTICE
+
+
+def test_with_agent_bookkeeping_the_instructions_have_no_notice(env: Env) -> None:
+    env.script.main = [lambda messages: valid_output_writes()]
+
+    env.start(bookkeeping="agent")
+
+    [system] = [m for m in env.requests("main")[0].messages if isinstance(m, SystemMessage)]
+    assert system.text == MAIN_INSTRUCTIONS.format(skill=SKILL, limit=4)
+    assert env.requests("main")[0].tools == MAIN_TOOLS
+
+
+def test_a_run_with_muninn_bookkeeping_ends_with_the_files_its_tools_made(env: Env) -> None:
+    env.script.main = [seed_with_tools, hunt_with_tools, record_with_tools]
+
+    run = env.start(bookkeeping="muninn")
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    result = AuditOutput.from_json(saved)
+    assert result.records == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
+    assert result.files == ["coverage-ledger.json", "findings.json", "run-metadata.json"]
+    [add, refused, _] = [output.text for output in tool_outputs(env.requests("main")[1].messages)]
+    assert refused.startswith("error:")
+    assert "add_units" in refused
+    assert "u1" in add
+    handles = env.store.node_handles(run.id, "audit")
+    assert json.loads(handles.read_text(encoding="utf-8"))["units"]
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert not (output / handles.name).exists()
+
+
+def test_a_second_start_of_the_node_forgets_the_handles(env: Env) -> None:
+    env.script.main = [seed_with_tools, lambda messages: calls(("ledger_overview", {}))]
+    run = env.start(bookkeeping="muninn")
+    handles = env.store.node_handles(run.id, "audit")
+    before = json.loads(handles.read_text(encoding="utf-8"))["units"]
+    env.script.main_calls = 0
+    env.script.main = [
+        lambda messages: calls(("write_file", {"path": "/output/REPORT.md", "content": "x"}))
+    ]
+
+    env.engine().resume(run.id)
+
+    assert before
+    assert not handles.exists()

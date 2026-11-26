@@ -11,6 +11,7 @@ from muninn.core.flow import (
     AuditNode,
     Flow,
     ModelSpec,
+    bundled_flow_names,
     flow_differences,
     flow_digest,
     flow_text,
@@ -223,6 +224,41 @@ def test_the_ends_of_the_critic_rounds_load(tmp_path: Path, rounds: int) -> None
 
     assert isinstance(node, AuditNode)
     assert node.critic_rounds == rounds
+
+
+def test_an_audit_node_keeps_its_bookkeeping_unless_the_flow_says_muninn(tmp_path: Path) -> None:
+    [node] = load_flow(write_flow(tmp_path / "flow")).nodes
+
+    assert isinstance(node, AuditNode)
+    assert node.bookkeeping == "agent"
+
+
+def test_the_muninn_bookkeeping_changes_the_stored_flow_and_its_digest(tmp_path: Path) -> None:
+    plain = load_flow(write_flow(tmp_path / "plain"))
+    kept = load_flow(write_flow(tmp_path / "kept", FLOW + "    bookkeeping: muninn\n"))
+    said = load_flow(write_flow(tmp_path / "said", FLOW + "    bookkeeping: agent\n"))
+
+    assert "bookkeeping" not in json.loads(flow_text(plain))["nodes"][0]
+    assert json.loads(flow_text(kept))["nodes"][0]["bookkeeping"] == "muninn"
+    assert Flow.model_validate_json(flow_text(kept)) == kept
+    assert flow_digest(kept) != flow_digest(plain)
+    assert flow_differences(plain, kept) == ["audit: bookkeeping agent -> muninn"]
+    assert flow_digest(said) == flow_digest(plain)
+
+
+@pytest.mark.parametrize("value", ["muninn2", "", "Muninn", 1, True, None])
+def test_the_bookkeeping_is_agent_or_muninn(tmp_path: Path, value: object) -> None:
+    text = FLOW + f"    bookkeeping: {json.dumps(value)}\n"
+
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.bookkeeping"):
+        load_flow(write_flow(tmp_path / "flow", text))
+
+
+def test_the_bundled_flows_do_not_ask_for_muninn_bookkeeping() -> None:
+    for name in bundled_flow_names():
+        flow = load_flow(resolve_flow(name))
+        for node in flow.nodes:
+            assert getattr(node, "bookkeeping", "agent") == "agent"
 
 
 def test_the_bundled_audit_flow_runs_the_final_critic_twice_at_most() -> None:

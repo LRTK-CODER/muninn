@@ -84,6 +84,19 @@ def ledger_unit(
     return unit
 
 
+def new_unit_arguments(refs: dict[str, str], **extra: Any) -> dict[str, Any]:
+    """The arguments of one unit of add_units: only what the agent gives."""
+    return {
+        "canonical_refs": refs,
+        "surface": f"Surface of {refs['surface']}",
+        "boundary": f"Boundary of {refs['boundary']}",
+        "subsystem": f"Subsystem {refs['subsystem']}",
+        "attack_class": "Access control",
+        "starting_paths": ["src/router.ts", "src/authz.ts"],
+        **extra,
+    }
+
+
 def unit_with_status(
     coverage_id: str, refs: dict[str, str], status: str, fingerprints: tuple[str, ...] = ()
 ) -> dict[str, Any]:
