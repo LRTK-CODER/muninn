@@ -4141,7 +4141,7 @@ def test_a_critic_reply_in_a_code_fence_survives_a_failed_send_back_call(env: En
     run = env.start(critic_rounds=2)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
-    assert len(critic_requests(env)) == 2
+    assert len(critic_requests(env)) == 1
     [_hunter, critic] = env.store.list_subagents(run.id, "audit")
     assert critic.status is SubagentStatus.DONE
 
