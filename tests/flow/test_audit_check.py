@@ -634,3 +634,122 @@ def test_an_agent_of_an_archived_attempt_that_was_not_started_is_a_problem(
     assert real.coverage_id(ALL_REFS[0]) in problem
     assert "old-1" in problem
     assert "hunter" not in problem
+
+
+def test_with_open_work_left_out_a_complete_run_with_an_unfinished_unit_is_no_problem(
+    tmp_path: Path,
+) -> None:
+    units = [
+        ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check",)),
+        ledger_unit("u2", ADMIN_REFS),
+    ]
+
+    check = check_audit_output(
+        folder_with(tmp_path, units=units), FakeScripts(), open_work_is_not_a_problem=True
+    )
+
+    assert check.problems == []
+    assert check.run_status == "complete"
+
+
+def test_with_open_work_left_out_a_complete_run_with_an_empty_ledger_is_no_problem(
+    tmp_path: Path,
+) -> None:
+    check = check_audit_output(
+        folder_with(tmp_path, records=[], units=[]), FakeScripts(), open_work_is_not_a_problem=True
+    )
+
+    assert check.problems == []
+
+
+def test_with_open_work_left_out_a_unit_fingerprint_without_a_record_is_no_problem_when_complete(
+    tmp_path: Path,
+) -> None:
+    units = [ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check", "unvalidated"))]
+
+    check = check_audit_output(
+        folder_with(tmp_path, units=units), FakeScripts(), open_work_is_not_a_problem=True
+    )
+
+    assert check.problems == []
+
+
+def test_with_open_work_left_out_a_record_that_no_unit_lists_is_still_a_problem(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with(
+        tmp_path,
+        records=[
+            needs_validation_record("src-handler-missing-check"),
+            needs_validation_record("orphan"),
+        ],
+        units=[ledger_unit("u1", ROUTER_REFS, ("src-handler-missing-check",))],
+    )
+
+    check = check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True)
+
+    assert len(check.problems) == 1
+    assert "orphan" in check.problems[0]
+
+
+def test_with_open_work_left_out_a_confirmed_record_is_still_a_problem(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path, records=[confirmed_record()])
+
+    check = check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True)
+
+    assert len(check.problems) == 1
+    assert "src-handler-missing-check" in check.problems[0]
+
+
+def test_with_open_work_left_out_an_agent_that_was_not_started_is_still_a_problem(
+    tmp_path: Path,
+) -> None:
+    check = check_audit_output(
+        folder_with(tmp_path), FakeScripts(), set(), open_work_is_not_a_problem=True
+    )
+
+    assert len(check.problems) == 1
+    assert "agent_id hunter-1" in check.problems[0]
+
+
+def test_with_open_work_left_out_a_validator_that_fails_is_still_a_problem(tmp_path: Path) -> None:
+    failed = ScriptRun(exit_code=1, output="ERROR: $[0].coverage_id: duplicate\n")
+
+    check = check_audit_output(
+        folder_with(tmp_path), FakeScripts(ledger=failed), open_work_is_not_a_problem=True
+    )
+
+    assert len(check.problems) == 1
+    assert "coverage-ledger.json" in check.problems[0]
+
+
+def test_with_open_work_left_out_a_missing_run_metadata_file_is_still_a_problem(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with(tmp_path)
+    (folder / "run-metadata.json").unlink()
+
+    check = check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True)
+
+    assert check.problems == [
+        "run-metadata.json is missing from the output folder; write it there."
+    ]
+
+
+def test_with_open_work_left_out_a_complete_run_still_needs_both_files(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path)
+    (folder / "findings.json").unlink()
+    (folder / "coverage-ledger.json").unlink()
+
+    check = check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True)
+
+    assert len(check.problems) == 2
+
+
+def test_with_open_work_left_out_the_check_is_unchanged_for_an_incomplete_run(
+    tmp_path: Path,
+) -> None:
+    units = [ledger_unit("u2", ADMIN_REFS)]
+    folder = folder_with(tmp_path, records=[], units=units, metadata=INCOMPLETE)
+
+    assert check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True).problems == []

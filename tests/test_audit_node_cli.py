@@ -625,3 +625,143 @@ def test_run_show_uses_the_singular_for_one_correction_and_one_unit(
         "Coverage critic of audit node audit: 1 correction sent, "
         "last reply named 1 missing unit and 1 unit to reassign"
     ) in shown.output
+
+
+def stored_with_open_work(muninn_home: Path, tmp_path: Path, open_work: dict[str, object]) -> str:
+    start(muninn_home, tmp_path, auditor(writes_output=True), critic_rounds=2)
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    saved = store.read_node_result(run.id, "audit")
+    assert saved is not None
+    saved["open_work"] = open_work
+    store.write_node_result(run.id, "audit", saved)
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+    assert shown.exit_code == 0, shown.output
+    assert "Traceback" not in shown.output
+    return shown.output
+
+
+def open_work_line(output: str) -> str:
+    [line] = [line for line in output.splitlines() if line.startswith("Open work of audit node")]
+    return line
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_prints_that_no_work_round_was_sent_and_nothing_is_open(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    started = start(muninn_home, tmp_path, auditor(writes_output=True), critic_rounds=2)
+    assert started.exit_code == 0, started.output
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert open_work_line(shown.output) == (
+        "Open work of audit node audit: 0 work rounds sent, nothing open at the end"
+    )
+    lines = shown.output.splitlines()
+    assert lines.index(open_work_line(shown.output)) + 1 == next(
+        n for n, line in enumerate(lines) if line.startswith("Coverage critic of audit node")
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_says_nothing_is_open_after_one_work_round(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {"rounds": 1, "unfinished_units": 0, "unrecorded_fingerprints": 0, "missing": []}
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 1 work round sent, nothing open at the end"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_lists_what_was_still_open_when_the_audit_ended(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {
+        "rounds": 2,
+        "unfinished_units": 6,
+        "unrecorded_fingerprints": 10,
+        "missing": ["architecture.md", "coverage units"],
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 2 work rounds sent, at the end 6 units with no result, "
+        "10 fingerprints with no record, no architecture.md, no coverage unit"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_uses_the_singular_and_leaves_out_what_is_zero(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {
+        "rounds": 1,
+        "unfinished_units": 1,
+        "unrecorded_fingerprints": 0,
+        "missing": ["architecture.md"],
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert open_work_line(output) == (
+        "Open work of audit node audit: 1 work round sent, at the end 1 unit with no result, "
+        "no architecture.md"
+    )
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_writes_out_a_control_character_of_the_open_work_line(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    saved = {
+        "rounds": 1,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": ["architecture.md\x1b[2J"],
+    }
+
+    output = stored_with_open_work(muninn_home, tmp_path, saved)
+
+    assert "\x1b" not in output
+    assert "no architecture.md\\x1b[2J" in open_work_line(output)
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_prints_no_open_work_line_when_the_node_ran_without_rounds(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True))
+    [run] = LocalRunStore(muninn_home).list_runs()
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert "Open work" not in shown.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_run_show_of_an_old_stored_result_without_the_open_work_field_prints_as_before(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    start(muninn_home, tmp_path, auditor(writes_output=True), critic_rounds=2)
+    store = LocalRunStore(muninn_home)
+    [run] = store.list_runs()
+    saved = store.read_node_result(run.id, "audit")
+    assert saved is not None
+    saved.pop("open_work")
+    store.write_node_result(run.id, "audit", saved)
+
+    shown = runner.invoke(app, ["run", "show", run.id], terminal_width=200)
+
+    assert shown.exit_code == 0, shown.output
+    assert "Open work" not in shown.output
+    assert "Coverage critic of audit node audit" in shown.output
+    assert "Traceback" not in shown.output
