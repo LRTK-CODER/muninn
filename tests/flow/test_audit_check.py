@@ -736,14 +736,63 @@ def test_with_open_work_left_out_a_missing_run_metadata_file_is_still_a_problem(
     ]
 
 
-def test_with_open_work_left_out_a_complete_run_still_needs_both_files(tmp_path: Path) -> None:
+def test_with_open_work_left_out_a_complete_run_still_needs_the_findings_file(
+    tmp_path: Path,
+) -> None:
     folder = folder_with(tmp_path)
     (folder / "findings.json").unlink()
-    (folder / "coverage-ledger.json").unlink()
 
     check = check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True)
 
-    assert len(check.problems) == 2
+    assert len(check.problems) == 1
+    assert "findings.json is missing" in check.problems[0]
+
+
+@pytest.mark.parametrize("metadata", [None, INCOMPLETE])
+def test_with_open_work_left_out_an_absent_ledger_is_no_problem_whatever_the_status(
+    tmp_path: Path, metadata: dict[str, object] | None
+) -> None:
+    folder = folder_with(tmp_path, records=[], metadata=metadata)
+    (folder / "coverage-ledger.json").unlink()
+    scripts = FakeScripts()
+
+    check = check_audit_output(folder, scripts, open_work_is_not_a_problem=True)
+
+    assert check.problems == []
+    assert check.ledger is None
+    assert scripts.checked == ["findings.json"]
+
+
+def test_without_the_flag_an_absent_ledger_of_a_complete_run_is_a_problem(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path, records=[])
+    (folder / "coverage-ledger.json").unlink()
+
+    check = check_audit_output(folder, FakeScripts())
+
+    assert [problem for problem in check.problems if "coverage-ledger.json is missing" in problem]
+
+
+def test_with_open_work_left_out_a_ledger_that_is_present_must_still_pass(tmp_path: Path) -> None:
+    failed = ScriptRun(exit_code=1, output="ERROR: $[0].coverage_id: duplicate\n")
+
+    check = check_audit_output(
+        folder_with(tmp_path), FakeScripts(ledger=failed), open_work_is_not_a_problem=True
+    )
+
+    assert len(check.problems) == 1
+    assert "coverage-ledger.json" in check.problems[0]
+
+
+def test_with_open_work_left_out_a_ledger_that_is_not_a_regular_file_is_still_a_problem(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with(tmp_path, records=[])
+    (folder / "coverage-ledger.json").unlink()
+    (folder / "coverage-ledger.json").mkdir()
+
+    check = check_audit_output(folder, FakeScripts(), open_work_is_not_a_problem=True)
+
+    assert [problem for problem in check.problems if "not a regular file" in problem]
 
 
 def test_with_open_work_left_out_the_check_is_unchanged_for_an_incomplete_run(

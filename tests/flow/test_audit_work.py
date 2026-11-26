@@ -5,6 +5,7 @@ from muninn.flow.audit_work import (
     open_work_text,
     work_message,
 )
+from traced_memory import peak_of
 
 FULL = OpenWork(
     missing=("architecture.md", "coverage units"),
@@ -41,9 +42,18 @@ RECORDING = (
     "hunter with a new agent_id."
 )
 VALIDATING = (
-    "- Validate each listed fingerprint as the skill's Phase 3 says: give the candidate to a "
+    "- Validate each fingerprint with no record as the skill's Phase 3 says: give the candidate "
+    "to a "
     "fresh verifier sub-agent, then write its final record to /output/findings.json as "
     "needs_validation or rejected. No target code runs here, so no record is confirmed."
+)
+REPORTS = (
+    "- Then bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in /output in line with "
+    "the final records and ledger, as the skill's Phase 6 says."
+)
+UNITS_REST = "every unit in /output/coverage-ledger.json whose status is planned or in_progress"
+FINGERPRINTS_REST = (
+    "every fingerprint in a unit's result_fingerprints with no record in /output/findings.json"
 )
 FINISHING = "- Finish again. muninn reads the output folder again after you stop."
 
@@ -68,7 +78,7 @@ def test_the_work_message_lists_every_kind_and_gives_a_step_for_each() -> None:
     assert work_message(FULL, 1) == (
         "muninn read the output folder after you stopped, and the audit is not finished. This "
         f"work is still open:\n\n{LISTING}\n\nDo this:\n"
-        f"{RECONNAISSANCE}\n{SEEDING}\n{HUNTING}\n{RECORDING}\n{VALIDATING}\n{FINISHING}\n\n"
+        f"{RECONNAISSANCE}\n{SEEDING}\n{HUNTING}\n{RECORDING}\n{VALIDATING}\n{REPORTS}\n{FINISHING}\n\n"
         "This is work round 1."
     )
 
@@ -106,6 +116,26 @@ def test_a_step_appears_only_for_the_kind_that_is_listed() -> None:
     assert present(fingerprints(1)) == {"validating"}
 
 
+def test_the_reports_step_comes_with_a_unit_or_a_fingerprint_just_before_the_last_step() -> None:
+    for work in (units(1), fingerprints(1), FULL):
+        message = work_message(work, 1)
+
+        assert f"{REPORTS}\n{FINISHING}\n\n" in message
+        assert message.count(REPORTS) == 1
+
+
+def test_the_reports_step_is_left_out_when_only_missing_things_are_listed() -> None:
+    for missing in (
+        ("architecture.md",),
+        ("coverage units",),
+        ("architecture.md", "coverage units"),
+    ):
+        message = work_message(OpenWork(missing=missing, units=(), fingerprints=()), 1)
+
+        assert "REPORT.md" not in message
+        assert FINISHING in message
+
+
 def test_a_part_that_does_not_apply_is_left_out_of_the_message() -> None:
     message = work_message(fingerprints(1), 1)
 
@@ -139,13 +169,24 @@ def test_a_list_of_more_than_twenty_entries_shows_twenty_and_the_rest_as_a_count
     assert "Units with no result (21):" in message
     assert "- u19: planned" in message
     assert "- u20: planned" not in message
-    assert "- and 1 more" in message
+    assert f"- and 1 more: {UNITS_REST}" in message
 
     many = work_message(fingerprints(45), 1)
     assert "Fingerprints with no record in /output/findings.json (45):" in many
     assert "- fp-19 (unit u)" in many
     assert "- fp-20 (unit u)" not in many
-    assert "- and 25 more" in many
+    assert f"- and 25 more: {FINGERPRINTS_REST}" in many
+
+
+def test_a_list_of_twenty_five_entries_names_the_rest_in_its_last_line() -> None:
+    message = work_message(units(25), 1)
+
+    assert "Units with no result (25):" in message
+    assert f"- u19: planned\n- and 5 more: {UNITS_REST}\n\n" in message
+
+    many = work_message(fingerprints(25), 1)
+    assert "Fingerprints with no record in /output/findings.json (25):" in many
+    assert f"- fp-19 (unit u)\n- and 5 more: {FINGERPRINTS_REST}\n\n" in many
 
 
 def test_each_of_the_two_lists_has_its_own_cap() -> None:
@@ -157,8 +198,8 @@ def test_each_of_the_two_lists_has_its_own_cap() -> None:
 
     message = work_message(work, 1)
 
-    assert "- and 10 more" in message
-    assert "- and 2 more" in message
+    assert f"- and 10 more: {UNITS_REST}" in message
+    assert f"- and 2 more: {FINGERPRINTS_REST}" in message
     assert message.count("- u") == 20
 
 
@@ -196,3 +237,22 @@ def test_the_node_error_for_work_that_stayed_open() -> None:
         "10 fingerprints with no record, and the run did not end as incomplete with the reason "
         "open_work_not_closed."
     )
+
+
+def test_a_message_for_a_hundred_thousand_open_items_is_built_from_the_first_twenty() -> None:
+    name = "n" * 300
+    many = OpenWork(
+        missing=(),
+        units=tuple(OpenUnit(name=name, status="planned", agent_id=None) for _ in range(100_000)),
+        fingerprints=tuple(
+            OpenFingerprint(fingerprint=f"fp-{n}", unit=name) for n in range(100_000)
+        ),
+    )
+
+    peak, message = peak_of(lambda: work_message(many, 1))
+
+    assert "Units with no result (100000):" in message
+    assert "Fingerprints with no record in /output/findings.json (100000):" in message
+    assert "- and 99980 more" in message
+    assert len(message) < 20_000
+    assert peak < 1024 * 1024

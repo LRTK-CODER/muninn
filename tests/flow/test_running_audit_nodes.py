@@ -3053,3 +3053,37 @@ def test_the_last_critic_message_still_comes_after_work_that_was_opened_and_clos
     result = audit_result(env, run)
     assert (result.run_status, result.incomplete_reason) == ("incomplete", INCOMPLETE_REASON)
     assert open_work_of(env, run)["rounds"] == 1
+
+
+def test_in_gate_mode_a_complete_audit_with_no_ledger_gets_it_as_open_work(env: Env) -> None:
+    def no_ledger(messages: Sequence[BaseMessage]) -> AIMessage:
+        return calls(
+            ("write_file", {"path": "/output/run-metadata.json", "content": COMPLETE}),
+            ("write_file", {"path": "/output/architecture.md", "content": ARCHITECTURE}),
+            ("write_file", {"path": "/output/findings.json", "content": "[]"}),
+        )
+
+    env.script.main = [no_ledger, stop, stop, stop, write_metadata(NOT_CLOSED), stop]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [task, first, second, last] = muninn_messages(env, run)
+    assert task == first_message(run)
+    for message in (first, second):
+        assert "- /output/coverage-ledger.json holds no coverage unit." in message
+        assert "Seed /output/coverage-ledger.json with the coverage units" in message
+        assert "muninn checked the output folder" not in message
+    assert "This is work round 1." in first
+    assert "This is work round 2." in second
+    assert "open_work_not_closed" in last
+    assert critic_requests(env) == []
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "open_work_not_closed")
+    assert result.coverage_critic is None
+    assert open_work_of(env, run) == {
+        "rounds": 2,
+        "unfinished_units": 0,
+        "unrecorded_fingerprints": 0,
+        "missing": ["coverage units"],
+    }
