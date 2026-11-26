@@ -3,6 +3,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -34,6 +35,7 @@ from audit_fixtures import (
 from fakes import text
 from muninn.core.errors import ModelCallError
 from muninn.core.models import NodeStatus, Run, RunStatus
+from muninn.flow import audit_check
 from muninn.flow.audit import _Subagents
 from muninn.flow.audit_check import read_open_work
 from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS
@@ -871,3 +873,34 @@ def test_two_calls_of_a_verifier_tool_in_one_reply_get_verifiers_with_their_own_
     )
     assert made == ["candidate-verifier-1", "candidate-verifier-2"]
     assert sorted(records_of(env, run)) == [FIRST, SECOND]
+
+
+def test_the_targets_and_their_material_come_from_one_read_of_the_ledger(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scripted(env)
+    changed = [False]
+    original = audit_check._read_json
+
+    def read_then_change(path: Path) -> object:
+        read = original(path)
+        if path.name == "coverage-ledger.json" and not changed[0]:
+            changed[0] = True
+            units = json.loads(path.read_text(encoding="utf-8"))
+            units[0]["result_fingerprints"].append("src-late-one")
+            path.write_text(json.dumps(units), encoding="utf-8")
+        return read
+
+    arm: Turn = lambda messages: calls(  # noqa: E731
+        ("ledger_overview", {})
+    )
+    monkeypatch.setattr(audit_check, "_read_json", read_then_change)
+
+    run = start(env, *hunted(), arm, verify())
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert changed[0], "the ledger was never read"
+    messages = verifier_messages(env)
+    assert sorted(messages) == sorted(FINGERPRINTS)
+    for message in messages.values():
+        assert "Units of the coverage ledger that list it" in message

@@ -12,12 +12,12 @@ from typing import Any, Protocol
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from muninn.core.audit import fingerprint_problems
+from muninn.core.audit import fingerprint_problems, open_work
 from muninn.core.ledger import SHOWN_ID_CHARACTERS, Record, Unit, shown
 from muninn.core.models import SubagentRole
 from muninn.core.replies import ReplyKind, Verdict, read_hunter, read_verdict, reply_kind
 from muninn.core.results import plural
-from muninn.flow.audit_check import read_open_work, read_units_and_records
+from muninn.flow.audit_check import read_units_and_records
 from muninn.flow.folders import Attached, Attachment, reply_tool
 from muninn.flow.ledger_tools import MAX_REASON_CHARACTERS, MAX_REPORTED_CHARACTERS, LedgerTools
 from muninn.flow.replies import Replies
@@ -423,9 +423,9 @@ class Verifiers:
         fingerprints: list[str] | None = None,
     ) -> str:
         self._ledger.defer_after_limit()
-        units, _ = read_units_and_records(self._output)
+        units, records = read_units_and_records(self._output)
         open_fingerprints = [
-            found.fingerprint for found in read_open_work(self._output).fingerprints
+            found.fingerprint for found in open_work(units, records, architecture=True).fingerprints
         ]
         targets = candidate_targets(units, open_fingerprints, fingerprints or [], self._replies)
         return self._verify(_CANDIDATES, targets, prompt, attachments, self._candidate_outcome)
