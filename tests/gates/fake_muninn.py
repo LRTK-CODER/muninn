@@ -235,7 +235,7 @@ class World:
         self.reader.parent.mkdir()
         self.reader.write_text(READER)
         self.baseline.write_text("# the run ids of the baseline\n20261126-000000-bbbb\n")
-        self.set_reader_output(runs=list(APP_RUNS.values()))
+        self.set_reader_output()
         self.muninn.reply("auth", "status", stdout=USAGE.format(percent=20))
         for app, run in APP_RUNS.items():
             self.muninn.reply("run", "start", app, stdout=f"Run {run}: succeeded\n")
@@ -249,7 +249,7 @@ class World:
         output: dict[str, Any] = {
             "metrics": {"paired_f3_delta": 0.08},
             "per_app": {"a": {"f3_delta": 0.1}, "b": {"f3_delta": 0.2}},
-            "runs": [],
+            "runs": list(APP_RUNS.values()),
         }
         output.update(changes)
         (self.reader.parent / "reader-output.json").write_text(json.dumps(output))
