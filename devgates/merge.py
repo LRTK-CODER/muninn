@@ -25,6 +25,7 @@ from devgates.paths import gates_home
 UV_VARIABLE = "DEVGATES_UV"
 PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName"
 PYTEST_FAILED_EXIT_CODES = (1, 2)
+ALLOWED_EXTRA_ARGUMENTS = ("--delete-branch", "-d")
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +143,14 @@ def split_arguments(argv: list[str]) -> tuple[str, list[str]]:
 
 def main(argv: list[str] | None = None) -> int:
     reference, extra = split_arguments(sys.argv[1:] if argv is None else argv)
+    refused = [argument for argument in extra if argument not in ALLOWED_EXTRA_ARGUMENTS]
+    if refused:
+        sys.stderr.write(
+            f"refused: the argument(s) {' '.join(refused)} cannot be passed to `gh pr merge`. "
+            f"The only extra arguments allowed are {' and '.join(ALLOWED_EXTRA_ARGUMENTS)}. "
+            "Nothing was read and nothing was merged.\n"
+        )
+        return 2
     try:
         pull_request = read_pull_request(reference)
         facts = build_facts(toplevel(Path.cwd()), pull_request)
@@ -159,7 +168,15 @@ def main(argv: list[str] | None = None) -> int:
     for notice in notices(facts):
         sys.stdout.write(f"{notice}\n")
     try:
-        printed = gh("pr", "merge", reference, "--squash", *extra)
+        printed = gh(
+            "pr",
+            "merge",
+            str(pull_request.number),
+            "--squash",
+            "--match-head-commit",
+            facts.head,
+            *extra,
+        )
     except GhError as error:
         sys.stderr.write(f"{error}\n")
         return 2
