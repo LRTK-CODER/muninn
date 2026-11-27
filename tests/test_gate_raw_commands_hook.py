@@ -741,3 +741,54 @@ def test_a_cluster_of_short_flags_that_takes_its_value_before_the_letter_is_let_
     result = bash(command)
 
     assert result.returncode == 0, f"{command}: {result.stderr}"
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "uv run --directory {checkout} zsh round.sh a b c",
+        "uv run --directory={checkout} bash round.sh",
+        "uv run --python 3.12 --directory {checkout} -- zsh round.sh",
+        "uv --directory {checkout} run zsh round.sh",
+        "uv run --directory {checkout} ./round.sh a",
+        "nohup uv run --directory {checkout} zsh round.sh > out.txt 2>&1 &",
+        "uv run --directory checkout zsh round.sh",
+        "cd {checkout}/.. && uv run --directory checkout zsh round.sh",
+    ],
+)
+def test_a_script_is_read_from_the_folder_that_uv_run_directory_leaves(
+    tmp_path: Path, form: str
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "round.sh").write_text(IN_FUNCTION)
+    (tmp_path / "elsewhere").mkdir()
+
+    result = bash(form.format(checkout=checkout), cwd=tmp_path)
+
+    assert result.returncode == BLOCKED, form
+    assert ROUND in result.stderr
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "uv run --directory {other} zsh round.sh",
+        "uv run --project {checkout} zsh round.sh",
+        "uv run --package {checkout} zsh round.sh",
+        "uv run --directory elsewhere zsh round.sh",
+        "uv run zsh round.sh",
+    ],
+)
+def test_a_script_is_not_read_from_a_folder_that_uv_run_did_not_move_to(
+    tmp_path: Path, form: str
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "round.sh").write_text(IN_FUNCTION)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+
+    result = bash(form.format(checkout=checkout, other=other), cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
