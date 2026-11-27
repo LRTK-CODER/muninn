@@ -118,14 +118,15 @@ def test_a_short_endpoints_list_after_a_message_naming_many_has_one_issue_with_b
 
 
 @pytest.mark.parametrize(
-    ("said", "entries", "issue"), [(12, 10, False), (12, 9, True), (10, 7, True), (9, 1, False)]
+    ("said", "entries", "flagged"),
+    [(12, 10, []), (12, 9, ["endpoints"]), (10, 7, ["endpoints"]), (9, 1, [])],
 )
 def test_the_short_list_issue_needs_ten_named_pairs_and_under_80_percent_as_many_entries(
-    said: int, entries: int, issue: bool
+    said: int, entries: int, flagged: list[str]
 ) -> None:
     issues = check_result(listed_routes(entries), {}, lines, said_pairs(said))
 
-    assert (places(issues) == ["endpoints"]) is issue, (said, entries)
+    assert places(issues) == flagged, (said, entries)
 
 
 def test_an_empty_endpoints_list_gets_only_the_empty_issue_after_a_long_message() -> None:

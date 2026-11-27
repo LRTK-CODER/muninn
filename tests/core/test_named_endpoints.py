@@ -9,7 +9,8 @@ from muninn.core.named_endpoints import count_named_endpoints
         "GET /users\nPOST /users\nDELETE /users/{id}",
         "- GET\n  /users\n- POST\n  /users\n- DELETE\n  `/users/{id}`",
         "- **GET**\n  `/users`\n- **POST**\n  `/users`\n- **DELETE**\n  `/users/{id}`",
-        "| Method | Path |\n|---|---|\n| GET | /users |\n| POST | `/users` |\n| DELETE | /users/{id} |",
+        "| Method | Path |\n|---|---|\n| GET | /users |\n| POST | `/users` |\n"
+        "| DELETE | /users/{id} |",
         "- `GET /users`, `POST /users` and `DELETE /users/{id}`.",
     ],
 )
