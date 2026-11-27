@@ -29,6 +29,7 @@ class Evidence:
     run_starts: Mapping[str, datetime | None]
     frozen_at: datetime
     failed: Mapping[str, int] = field(default_factory=dict)
+    runless: tuple[str, ...] = ()
 
 
 def _is_number(value: object) -> bool:
@@ -137,6 +138,10 @@ def _missing_slots(rule: RoundRule, evidence: Evidence) -> list[str]:
     missing += [
         f"Slot {slot} exited with code {code}, so it is missing."
         for slot, code in evidence.failed.items()
+    ]
+    missing += [
+        f"Slot {slot} exited with code 0 and left no run, so it is missing."
+        for slot in evidence.runless
     ]
     if len(missing) <= rule.may_fail:
         return []

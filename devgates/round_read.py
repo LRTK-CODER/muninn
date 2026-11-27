@@ -70,7 +70,12 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
         for slot in manifest.slots
         if slot.state is SlotState.DONE and slot.exit_code not in (None, 0)
     }
-    too_few = len(lost) + len(failed) > manifest.rule.may_fail
+    runless = tuple(
+        slot.id
+        for slot in manifest.slots
+        if slot.state is SlotState.DONE and slot.exit_code == 0 and not slot.run_ids
+    )
+    too_few = len(lost) + len(failed) + len(runless) > manifest.rule.may_fail
     reader: ReaderOutput | str | None = None
     printed = "The reader did not run: " + _why_not(integrity, unfinished, too_few=too_few) + "\n"
     if not (integrity or unfinished or too_few):
@@ -83,6 +88,7 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
         unfinished=unfinished,
         lost=lost,
         failed=failed,
+        runless=runless,
         reader=reader,
         round_runs=round_runs,
         baseline_runs=baseline_run_ids(manifest),
