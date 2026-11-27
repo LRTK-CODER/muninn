@@ -2,6 +2,7 @@ import json
 import signal
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,15 @@ def source(tmp_path: Path) -> Path:
     path = tmp_path / "project" / "source"
     path.mkdir(parents=True)
     return path
+
+
+@pytest.fixture
+def interrupts_raise() -> Iterator[None]:
+    # A shell that is not interactive starts a background job with SIGINT ignored, and Python
+    # then installs no handler of its own.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
 
 
 def test_docker_run_args_are_the_fixed_security_options(source: Path) -> None:
@@ -251,6 +261,7 @@ def test_prepare_says_docker_cannot_be_reached_when_the_server_does_not_answer(
     assert json.dumps(fake_docker.calls()).count("pull") == 0
 
 
+@pytest.mark.usefixtures("interrupts_raise")
 def test_an_interrupt_kills_the_container_and_is_raised_again(
     fake_docker: FakeDocker, source: Path
 ) -> None:
