@@ -1,0 +1,198 @@
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import openai
+import pytest
+from langchain_core.messages import AIMessage, BaseMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from typer.testing import CliRunner
+
+from demo import SCHEMAS, create_project, demo_model, write_flow
+from fakes import FakeProvider, ScriptedChatModel, chat_for
+from muninn.adapters.checkpoints import open_checkpointer
+from muninn.adapters.run_store import LocalRunStore
+from muninn.adapters.spend_book import LocalSpendBook
+from muninn.cli.app import app
+from muninn.core.errors import ModelCallError
+from muninn.core.flow import load_flow
+from muninn.core.models import Billing, Run, RunStatus
+from muninn.core.pricing import Price, Rates
+from muninn.core.results import RESULT_SCHEMAS
+from muninn.flow.runner import Engine
+
+runner = CliRunner()
+
+PRICES = {"scripted": Price(Rates(input=0.001, cached_input=0.001, output=0.002))}
+TOOL_CALLS = "the call that uses tools"
+STRUCTURED_ANSWER = "the call that asks for the structured answer"
+
+
+class ProviderRejectedError(Exception):
+    status_code = 400
+
+
+def on_the_wire(transport_error: httpx2.TransportError) -> ModelCallError:
+    sdk_error = openai.APIConnectionError(request=httpx2.Request("POST", "http://api.test/v1"))
+    sdk_error.__cause__ = transport_error
+    error = ModelCallError(f"API call failed: {sdk_error}")
+    error.__cause__ = sdk_error
+    return error
+
+
+def refused_by_provider() -> ModelCallError:
+    error = ModelCallError("the API returned status 400: bad request")
+    error.__cause__ = ProviderRejectedError("bad request")
+    return error
+
+
+def read_timeout() -> ModelCallError:
+    return on_the_wire(httpx2.ReadTimeout("read timed out"))
+
+
+def connect_error() -> ModelCallError:
+    return on_the_wire(httpx2.ConnectError("connection refused"))
+
+
+def proxy_refused() -> ModelCallError:
+    return on_the_wire(httpx2.ProxyError("the proxy refused the tunnel"))
+
+
+def address_without_scheme() -> ModelCallError:
+    return on_the_wire(httpx2.UnsupportedProtocol("the request URL has no http:// or https://"))
+
+
+def fail_node(model: ScriptedChatModel, prompt: str, site: str, error: ModelCallError) -> None:
+    before_respond, before_answer = model.respond, model.answer
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        if site == TOOL_CALLS and messages[0].text == prompt:
+            raise error
+        return before_respond(messages)
+
+    def answer(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+        if site == STRUCTURED_ANSWER and messages[0].text == prompt:
+            raise error
+        return before_answer(messages)
+
+    model.respond = respond
+    model.answer = answer
+
+
+def lines(home: Path) -> list[tuple[str, str, float | None]]:
+    path = home / "spend.db"
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path)) as conn:
+        rows = conn.execute("SELECT run_id, node_id, usd FROM spend ORDER BY rowid").fetchall()
+    return [(run_id, node_id, usd) for run_id, node_id, usd in rows]
+
+
+class Env:
+    def __init__(
+        self, home: Path, tmp_path: Path, saver: BaseCheckpointSaver[Any], model: ScriptedChatModel
+    ) -> None:
+        self.home = home
+        self.store = LocalRunStore(home)
+        self.project = create_project(self.store, tmp_path)
+        self.flow_dir = tmp_path / "flow"
+        write_flow(self.flow_dir, "openai:scripted")
+        self.saver = saver
+        self.model = model
+
+    def start(self, billing: Billing = Billing.API) -> Run:
+        provider = FakeProvider(chat_for(self.model, billing), providers=frozenset({"openai"}))
+        engine = Engine(
+            self.store,
+            provider,
+            self.saver,
+            SCHEMAS,
+            prices=PRICES,
+            spend_book=LocalSpendBook(self.home),
+        )
+        return engine.start(self.project, load_flow(self.flow_dir / "flow.yaml", SCHEMAS))
+
+
+@pytest.fixture(autouse=True)
+def _demo_schemas(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, schema in SCHEMAS.items():
+        monkeypatch.setitem(RESULT_SCHEMAS, name, schema)
+
+
+@pytest.fixture
+def env(muninn_home: Path, tmp_path: Path) -> Iterator[Env]:
+    LocalRunStore(muninn_home)
+    with open_checkpointer(muninn_home) as saver:
+        yield Env(muninn_home, tmp_path, saver, demo_model())
+
+
+def status() -> str:
+    result = runner.invoke(app, ["spend", "status"])
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+@pytest.mark.parametrize("site", [TOOL_CALLS, STRUCTURED_ANSWER])
+def test_a_read_timeout_of_a_call_billed_to_an_api_leaves_a_line_of_unknown_cost(
+    env: Env, site: str
+) -> None:
+    fail_node(env.model, "LIST", site, read_timeout())
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    unknown = [line for line in lines(env.home) if line[2] is None]
+    assert unknown == [(run.id, "list", None)], f"one line with no amount for {site}"
+    assert "1 reply of unknown cost" in status()
+
+
+@pytest.mark.parametrize("site", [TOOL_CALLS, STRUCTURED_ANSWER])
+@pytest.mark.parametrize(
+    "failure",
+    [refused_by_provider, connect_error, proxy_refused, address_without_scheme],
+    ids=["400", "connect", "proxy", "no scheme"],
+)
+def test_a_failure_the_provider_reported_or_before_the_request_was_sent_leaves_no_line(
+    env: Env, site: str, failure: Any
+) -> None:
+    fail_node(env.model, "LIST", site, failure())
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    assert [line for line in lines(env.home) if line[2] is None] == []
+    assert "unknown cost" not in status()
+
+
+@pytest.mark.parametrize("site", [TOOL_CALLS, STRUCTURED_ANSWER])
+def test_a_failed_call_of_a_model_billed_to_a_subscription_leaves_no_line(
+    env: Env, site: str
+) -> None:
+    fail_node(env.model, "LIST", site, read_timeout())
+
+    run = env.start(Billing.SUBSCRIPTION)
+
+    assert run.status is RunStatus.FAILED
+    assert lines(env.home) == []
+
+
+def test_a_read_timeout_of_a_node_chat_leaves_a_line_of_unknown_cost(env: Env) -> None:
+    started = env.start()
+    assert started.status is RunStatus.SUCCEEDED
+    known = lines(env.home)
+    fail_node(env.model, "AUTH", TOOL_CALLS, read_timeout())
+    provider = FakeProvider(chat_for(env.model, Billing.API), providers=frozenset({"openai"}))
+
+    chat = runner.invoke(
+        app,
+        ["node", "chat", started.id, "auth", "--message", "Why is it guarded?"],
+        obj={"model_provider": provider},
+    )
+
+    assert chat.exit_code == 1, chat.output
+    [new_run] = [run for run in env.store.list_runs() if run.id != started.id]
+    assert lines(env.home)[len(known) :] == [(new_run.id, "auth", None)]
+    assert "1 reply of unknown cost" in status()

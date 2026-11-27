@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import json
@@ -53,6 +54,7 @@ from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.core.usage import UsageWindow
+from muninn.flow.failed_calls import may_have_been_billed
 from muninn.flow.ports import AgentSpec, CallSource, RetryNotice
 
 RESET_EPOCH = 1_900_000_000
@@ -339,6 +341,52 @@ def test_a_revoked_refresh_token_tells_the_user_to_log_in_again(
 
     with pytest.raises(ModelCallError, match="muninn auth login codex"):
         model_for(chat).invoke([HumanMessage("x")])
+
+
+def revoked_login_chat(muninn_home: Path, server: FakeCodex) -> Any:
+    log_in(muninn_home, expires_in=timedelta(minutes=1))
+    bad_token_url = f"http://127.0.0.1:{server.port}{REVOKED_PATH}"
+    return model_for(CodexProvider(muninn_home, server.client(), bad_token_url))
+
+
+def test_a_login_that_cannot_be_refreshed_costs_nothing(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    with pytest.raises(ModelCallError, match="muninn auth login codex") as raised:
+        revoked_login_chat(muninn_home, server).invoke([HumanMessage("x")])
+
+    assert not may_have_been_billed(raised.value), "no request reached the model"
+    assert server.requests == []
+
+
+def test_a_login_that_cannot_be_refreshed_costs_nothing_when_the_call_is_async(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    async def call() -> None:
+        await revoked_login_chat(muninn_home, server).ainvoke([HumanMessage("x")])
+
+    with pytest.raises(ModelCallError, match="muninn auth login codex") as raised:
+        asyncio.run(call())
+
+    assert not may_have_been_billed(raised.value), "no request reached the model"
+    assert server.requests == []
+
+
+def test_a_read_timeout_of_a_call_stays_a_call_that_may_have_been_billed(
+    muninn_home: Path, server: FakeCodex
+) -> None:
+    log_in(muninn_home)
+
+    def time_out(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("read timed out", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(time_out))
+    chat = model_for(CodexProvider(muninn_home, client, server.token_url))
+
+    with pytest.raises(ModelCallError) as raised:
+        chat.invoke([HumanMessage("x")])
+
+    assert may_have_been_billed(raised.value), "a reply that never came may have been billed"
 
 
 def test_an_expiring_token_is_refreshed_once_and_the_new_one_is_sent_and_saved(
