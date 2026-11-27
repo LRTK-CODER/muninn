@@ -16,8 +16,11 @@ _METHOD_HEADERS = frozenset({"method", "methods", "verb"})
 _PATH_HEADERS = frozenset({"path", "route", "endpoint", "url"})
 
 
-def count_named_endpoints(text: str) -> int:
-    """The number of distinct endpoints a text names as an HTTP method and a path.
+def named_endpoints(text: str) -> list[tuple[str, str]]:
+    """The distinct endpoints a text names as an HTTP method and a path, as (method, path).
+
+    Endpoints in table rows come first, then the others, each in the order of its first mention and
+    spelled as there.
 
     A pair is named in one of three forms: a method and a path on one line, a method line and a
     path line in a list, or a method cell and a path cell in one table row, in either column
@@ -42,7 +45,11 @@ def count_named_endpoints(text: str) -> int:
         else:
             named += _column_pairs(cells, columns)
     named += _pairs("\n".join(prose))
-    return len({endpoint_key(method, path.rstrip(".:*/") or "/") for method, path in named})
+    distinct: dict[tuple[str, str], tuple[str, str]] = {}
+    for method, path in named:
+        bare = path.rstrip(".:*/") or "/"
+        distinct.setdefault(endpoint_key(method, bare), (method, bare))
+    return list(distinct.values())
 
 
 def _pairs(text: str) -> list[tuple[str, str]]:

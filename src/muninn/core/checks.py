@@ -6,7 +6,7 @@ from typing import Any, NamedTuple
 
 from muninn.core.cvss import CvssVectorError, CvssVersion, base_score
 from muninn.core.models import JsonObject
-from muninn.core.named_endpoints import count_named_endpoints
+from muninn.core.named_endpoints import named_endpoints
 from muninn.core.results import (
     PLACEHOLDER,
     ControlledEndpoint,
@@ -66,17 +66,18 @@ def check_result(
 
 
 def _short_list_issues(result: Endpoints, said: str) -> list[Issue]:
-    named = count_named_endpoints(said)
-    listed = result.entry_count()
-    if listed == 0 or named < SHORT_LIST_MIN_NAMED or listed >= SHORT_LIST_SHARE * named:
+    named = named_endpoints(said)
+    listed = {endpoint_key(entry.method, entry.path) for entry in result.endpoints}
+    present = sum(endpoint_key(method, path) in listed for method, path in named)
+    if not listed or len(named) < SHORT_LIST_MIN_NAMED or present >= SHORT_LIST_SHARE * len(named):
         return []
     return [
         Issue(
             "endpoints",
-            f"the message you wrote before this answer names {named} endpoints, each with a "
-            f"method and a path, but the result lists {listed}; write every endpoint of that "
-            "message into this structured answer itself, in full, because a list in an earlier "
-            "message does not count",
+            f"the message you wrote before this answer names {len(named)} endpoints, each with a "
+            f"method and a path, but the result lists {result.entry_count()}; write every "
+            "endpoint of that message into this structured answer itself, in full, because a "
+            "list in an earlier message does not count",
         )
     ]
 
