@@ -11,6 +11,7 @@ PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SPENDING_COMMANDS = {("run", "start"), ("run", "resume"), ("run", "rerun"), ("node", "chat")}
 BENCH_COMMANDS = {("bench", "scan"), ("bench", "rerun")}
+READ_ONCE_OPTIONS = ("--budget", "--flow", "--label", "--as")
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +248,12 @@ class _Reader:
             self.problems.append("runs.command uses {app}, so runs.apps must list the apps.")
         if apps is not None and not in_command:
             self.problems.append("runs.apps is set, but runs.command never uses {app}.")
+        for option in READ_ONCE_OPTIONS:
+            if option_count(command, option) > 1:
+                self.problems.append(
+                    f"runs.command gives {option} more than once. muninn takes the last one and "
+                    "the gate reads the first, so give it once."
+                )
         verb = command[:2]
         if tuple(verb) in SPENDING_COMMANDS:
             self._check_budget(command)
@@ -352,6 +359,12 @@ def option_value(arguments: tuple[str, ...] | list[str], option: str) -> str | N
         if argument.startswith(option + "="):
             return argument[len(option) + 1 :]
     return None
+
+
+def option_count(arguments: tuple[str, ...] | list[str], option: str) -> int:
+    return sum(
+        1 for argument in arguments if argument == option or argument.startswith(option + "=")
+    )
 
 
 def fill(text: str, app: str | None, round_number: int) -> str:
