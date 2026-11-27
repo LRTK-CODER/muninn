@@ -14,6 +14,7 @@ from muninn.cli.run import open_engine
 from muninn.core.errors import FlowLoadError, RunNotFoundError, RunNotResumableError
 from muninn.core.flow import Flow, flow_digest, rerun_flow
 from muninn.core.models import Project, Run, RunStatus, chat_mark
+from muninn.core.spend import capped_provider
 from muninn.flow.ports import ModelProvider
 
 WAIT_SECONDS = 20 * 60
@@ -179,6 +180,14 @@ def advance(  # noqa: PLR0913
         run = begin()
         for waited in range(1, MAX_RESUMES + 1):
             if run.status is not RunStatus.STOPPED or run.stop_reason == INTERRUPTED:
+                break
+            capped = capped_provider(run.stop_reason)
+            if capped is not None:
+                typer.echo(
+                    f"{name}: {run.stop_reason}. The scan stops here. Raise the cap with "
+                    f"`muninn spend cap {capped} <dollars>` and scan again.",
+                    err=True,
+                )
                 break
             typer.echo(
                 f"{name}: usage limit, waiting {WAIT_SECONDS // 60} minutes "

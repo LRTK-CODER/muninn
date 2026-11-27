@@ -7,12 +7,14 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
-from fakes import ScriptedChatModel, provider_for
+from demo import write_flow
+from fakes import FakeProvider, ScriptedChatModel, chat_for, provider_for
 from muninn.adapters.run_store import LocalRunStore
+from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli import bench_scan
 from muninn.cli.app import app
 from muninn.core.flow import Flow, flow_digest, load_flow
-from muninn.core.models import Run, RunStatus
+from muninn.core.models import Billing, Run, RunStatus
 from muninn.flow.runner import Engine
 
 STALLED_RERUN = Path(__file__).parent.parent / "stalled_rerun.py"
@@ -465,3 +467,38 @@ def test_a_rerun_with_a_repeat_the_flow_cannot_use_fails_before_any_run(
     assert "error: --repeat needs a node whose results can be merged" in result.output
     assert model.calls == []
     assert len(store.list_runs()) == 1
+
+
+def test_the_spending_cap_stops_a_rerun_batch_at_the_first_run_it_stops_without_waiting(
+    store: LocalRunStore,
+    two_cases: Path,
+    tmp_path: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+    muninn_home: Path,
+) -> None:
+    flow = write_flow(tmp_path / "api-flow", "openai:scripted")
+    provider = FakeProvider(chat_for(model, Billing.API), providers=frozenset({"openai"}))
+
+    def api_bench(*arguments: str) -> Result:
+        return runner.invoke(
+            app,
+            ["bench", *arguments, "--flow", str(flow), "--data-root", str(two_cases)],
+            obj={"model_provider": provider},
+            env={"COLUMNS": "200"},
+        )
+
+    based = api_bench("scan", "--label", "base", "--runs", "2")
+    assert based.exit_code == 0, based.output
+    book = LocalSpendBook(muninn_home)
+    book.set_cap("openai", book.spent("openai"))
+    change_report_prompt(flow)
+
+    result = api_bench("rerun", "--label", "base", "--from", "report", "--as", "new")
+
+    assert result.exit_code == 1, result.output
+    assert sleeps == [], "a run stopped by the cap is not waited on as a usage limit"
+    new = [run for run in store.list_runs() if run.note == "new"]
+    assert [run.status for run in new] == [RunStatus.STOPPED], "the batch stops at the first"
+    assert "muninn spend cap openai" in result.stderr

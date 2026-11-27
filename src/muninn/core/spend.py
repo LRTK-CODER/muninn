@@ -4,7 +4,9 @@ from dataclasses import dataclass
 
 from muninn.core.models import Billing
 
-_CAP_REASON = re.compile(r"spending cap of \$[\d.]+ for [a-z]+ reached \(\$[\d.]+ spent\)")
+_CAP_REASON = re.compile(
+    r"spending cap of \$[\d.]+ for (?P<provider>[a-z]+) reached \(\$[\d.]+ spent\)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,5 +42,7 @@ def cap_reason(provider: str, cap: float, spent: float) -> str:
     return f"spending cap of {dollars(cap)} for {provider} reached ({dollars(spent)} spent)"
 
 
-def is_cap_reason(reason: str | None) -> bool:
-    return reason is not None and _CAP_REASON.fullmatch(reason) is not None
+def capped_provider(reason: str | None) -> str | None:
+    """The provider whose cap stopped a run with stop reason `reason`, or None."""
+    found = None if reason is None else _CAP_REASON.fullmatch(reason)
+    return None if found is None else found["provider"]
