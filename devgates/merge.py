@@ -184,7 +184,7 @@ def build_facts(repo: Path, pull_request: PullRequest, base_commit: str) -> Merg
         ),
         only_tests_commits=(),
         round=newest_round_fact(repo, pull_request.base_oid, pull_request.branch),
-        existing_flows=existing_flows_touched(repo, base_commit, files),
+        existing_flows=existing_flows_touched(repo, pull_request.base_oid, files),
     )
 
 

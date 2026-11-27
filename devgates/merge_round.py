@@ -55,13 +55,14 @@ def newest_round_fact(repo: Path, base_oid: str, branch: str) -> RoundFact | Non
 
 
 def existing_flows_touched(
-    repo: Path, base_commit: str, files: tuple[ChangedFile, ...]
+    repo: Path, base_tip: str, files: tuple[ChangedFile, ...]
 ) -> tuple[str, ...]:
-    """The bundled flows the diff changes, left out when the folder is not at the merge base: a
-    pull request that adds a flow is not asked for a round."""
+    """The bundled flows the diff changes, left out when the folder is not at the tip of the base
+    branch: a pull request that adds a flow is not asked for a round. The merge base would take a
+    flow that main gained after the branch was cut for a new one."""
     names = dict.fromkeys(
         file.path[len(FLOWS) :].split("/", 1)[0]
         for file in files
         if file.path.startswith(FLOWS) and "/" in file.path[len(FLOWS) :]
     )
-    return tuple(name for name in names if exists_at(repo, base_commit, f"{FLOWS}{name}"))
+    return tuple(name for name in names if exists_at(repo, base_tip, f"{FLOWS}{name}"))
