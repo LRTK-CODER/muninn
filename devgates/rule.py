@@ -143,6 +143,7 @@ class _Reader:
         label = self._optional_text(runs.get("label"), "runs.label")
         may_fail = self._may_fail(runs.get("may_fail", 0))
         self._check_command(command, apps, label)
+        self._check_distinct_labels(command, apps, rounds or 1, label)
         ceiling = self._ceiling(data.get("ceiling_usd"))
         script, also = self._reader(data.get("reader"))
         baseline = self._optional_text(data.get("baseline_runs"), "baseline_runs")
@@ -259,6 +260,19 @@ class _Reader:
             self._check_budget(command)
         if tuple(verb) in BENCH_COMMANDS:
             self._check_label(command, label)
+
+    def _check_distinct_labels(
+        self, command: tuple[str, ...], apps: tuple[str, ...] | None, rounds: int, label: str | None
+    ) -> None:
+        if label is None or tuple(command[:2]) not in BENCH_COMMANDS:
+            return
+        each_app: tuple[str | None, ...] = apps if apps is not None else (None,)
+        labels = [fill(label, app, number) for number in range(1, rounds + 1) for app in each_app]
+        if len(set(labels)) != len(labels):
+            self.problems.append(
+                f"runs.label {label!r} gives two slots the same label, so their runs cannot be "
+                "told apart. Put {round} and {app} into runs.label."
+            )
 
     def _check_budget(self, command: tuple[str, ...]) -> None:
         given = option_value(command, "--budget")
