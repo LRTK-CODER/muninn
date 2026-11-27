@@ -1,11 +1,15 @@
 import json
+import shlex
 import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PROGRAM = """#!{python}
-import json
+LAUNCHER = """#!/bin/sh
+exec {python} {script} "$@"
+"""
+
+PROGRAM = """import json
 import sys
 from pathlib import Path
 
@@ -37,7 +41,11 @@ class FakeGh:
 
     def install(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.program.write_text(PROGRAM.format(python=self.python))
+        script = self.directory / "gh.py"
+        script.write_text(PROGRAM)
+        self.program.write_text(
+            LAUNCHER.format(python=shlex.quote(self.python), script=shlex.quote(str(script)))
+        )
         self.program.chmod(self.program.stat().st_mode | stat.S_IXUSR)
         (self.directory / "replies.json").write_text("[]")
         (self.directory / "calls.jsonl").write_text("")
