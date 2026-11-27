@@ -15,5 +15,8 @@ def count_named_endpoints(text: str) -> int:
     endpoint when `endpoint_key` says so.
     """
     return len(
-        {endpoint_key(method, path.rstrip(".:*/") or "/") for method, _, path in _PAIR.findall(text)}
+        {
+            endpoint_key(method, path.rstrip(".:*/") or "/")
+            for method, _, path in _PAIR.findall(text)
+        }
     )

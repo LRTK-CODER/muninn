@@ -73,7 +73,34 @@ def run_agent(
     if parts is not None:
         return _answer_in_parts(task, wanted, chat_model, transcript, structured_output)
     transcript.add("muninn", HumanMessage(FINAL_INSTRUCTION))
-    return _answer(task, chat_model, transcript, structured_output, read_files)
+    said = said_before_the_answer(
+        [
+            ("assistant" if isinstance(m, AIMessage) else "muninn", m.text)
+            for m in transcript.messages
+        ]
+    )
+    return _answer(task, chat_model, transcript, structured_output, read_files, said=said)
+
+
+def said_before_the_answer(turns: Sequence[tuple[str, str]]) -> str:
+    """The last message with text that the node wrote before muninn asked for its structured answer.
+
+    `turns` are the role and the text of each message of the conversation, as the run record
+    stores them. Empty when the conversation holds no such request or no such message.
+    """
+    asked = next(
+        (
+            n
+            for n, (role, said) in enumerate(turns)
+            if role == "muninn" and said == FINAL_INSTRUCTION
+        ),
+        None,
+    )
+    if asked is None:
+        return ""
+    return next(
+        (said for role, said in reversed(turns[:asked]) if role == "assistant" and said.strip()), ""
+    )
 
 
 def continue_conversation(
@@ -146,6 +173,7 @@ def _answer(  # noqa: PLR0913
     read_files: Collection[str],
     *,
     second_look: bool = True,
+    said: str | None = None,
 ) -> AgentAnswer:
     schema = task.schema
     ask = _asker(chat_model, schema, structured_output)
@@ -160,7 +188,7 @@ def _answer(  # noqa: PLR0913
         if isinstance(parsed, schema):
             last = parsed
             candidate, note = _merged(parsed, best)
-            issues = check_result(candidate, task.earlier, task.source_lines)
+            issues = check_result(candidate, task.earlier, task.source_lines, said)
             if best is None or len(issues) < len(best[1]):
                 best = candidate, issues
             if not issues:
@@ -182,7 +210,7 @@ def _answer(  # noqa: PLR0913
         later = _invoke(ask, transcript).get("parsed")
         if isinstance(later, schema):
             result = result.with_second_look(later)
-            issues = check_result(result, task.earlier, task.source_lines)
+            issues = check_result(result, task.earlier, task.source_lines, said)
     return AgentAnswer(result.to_json(), issues)
 
 

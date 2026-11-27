@@ -4,17 +4,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fakes import ScriptedChatModel, provider_for
+from fakes import ScriptedChatModel, provider_for, text
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
-from muninn.core.flow import load_flow
+from muninn.core.flow import AgentNode, load_flow
 from muninn.core.models import NodeStatus, Project, RunStatus
+from muninn.core.results import Endpoints
+from muninn.flow.agent import AgentTask, give_result_again
 from muninn.flow.ports import StructuredOutput
 from muninn.flow.runner import Engine
-from sample_prices import sample_prices
+from muninn.flow.transcript import Transcript
+from sample_prices import sample_price, sample_prices
 
 GOOD_LINE = {"file": "api_views/users.py", "line": 1}
 
@@ -463,3 +466,110 @@ def test_resume_keeps_a_node_whose_result_has_issues(env: Env) -> None:
     assert len(env.store.read_node_issues(failed.id, "auth")) == 1
     report = env.store.read_messages(failed.id, "report")
     assert any("endpoints[0].evidence[1]" in m["content"] for m in report)
+
+
+def say(env: Env, prompt: str, message: str) -> None:
+    """Make the node with this prompt end its tool use with `message`."""
+    other = env.model.respond
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        return text(message) if messages[0].text == prompt else other(messages)
+
+    env.model.respond = respond
+
+
+def named(count: int) -> str:
+    return "Every endpoint I found:\n" + "\n".join(f"- GET /users/v{n}" for n in range(count))
+
+
+def routes_listed(count: int) -> dict[str, Any]:
+    return {"endpoints": [listed(f"/users/v{n}") for n in range(count)]}
+
+
+def endpoints_flow(env: Env, said: int) -> None:
+    use_flow(env, ("endpoints", "endpoints"))
+    say(env, "ENDPOINTS", named(said))
+
+
+def test_a_short_endpoints_answer_after_a_longer_message_goes_back_and_the_full_one_is_kept(
+    env: Env,
+) -> None:
+    endpoints_flow(env, 12)
+    seen = script(env, "ENDPOINTS", routes_listed(3), routes_listed(12))
+
+    run_id = run(env)
+
+    assert len(seen) == 2
+    assert "names 12 endpoints" in seen[1][-1].text
+    assert "lists 3" in seen[1][-1].text
+    assert env.store.read_node_result(run_id, "endpoints") == {
+        "schema": "endpoints/2",
+        **routes_listed(12),
+    }
+    assert env.store.read_node_issues(run_id, "endpoints") == []
+
+
+def test_a_model_that_answers_short_every_time_keeps_a_result_with_the_issue_and_does_not_fail(
+    env: Env,
+) -> None:
+    endpoints_flow(env, 12)
+    seen = script(env, "ENDPOINTS", routes_listed(3))
+
+    run_id = run(env)
+
+    assert len(seen) == 3
+    assert env.store.read_node_result(run_id, "endpoints") == {
+        "schema": "endpoints/2",
+        **routes_listed(3),
+    }
+    [issue] = env.store.read_node_issues(run_id, "endpoints")
+    assert issue["where"] == "endpoints"
+    assert "names 12 endpoints" in issue["message"]
+
+
+def test_a_full_first_endpoints_answer_gets_no_send_back(env: Env) -> None:
+    endpoints_flow(env, 12)
+    seen = script(env, "ENDPOINTS", routes_listed(12))
+
+    run_id = run(env)
+
+    assert len(seen) == 1
+    assert env.store.read_node_issues(run_id, "endpoints") == []
+
+
+def test_an_empty_endpoints_answer_after_a_longer_message_gets_only_the_empty_issue(
+    env: Env,
+) -> None:
+    endpoints_flow(env, 12)
+    script(env, "ENDPOINTS", {"endpoints": []})
+
+    run_id = run(env)
+
+    [issue] = env.store.read_node_issues(run_id, "endpoints")
+    assert "lists no endpoint" in issue["message"]
+
+
+def test_a_message_that_names_nine_endpoints_gives_no_short_list_issue(env: Env) -> None:
+    endpoints_flow(env, 9)
+    seen = script(env, "ENDPOINTS", routes_listed(1))
+
+    run_id = run(env)
+
+    assert len(seen) == 1
+    assert env.store.read_node_issues(run_id, "endpoints") == []
+
+
+def test_giving_the_result_again_after_a_chat_gives_no_short_list_issue(env: Env) -> None:
+    use_flow(env, ("endpoints", "endpoints"))
+    script(env, "ENDPOINTS", routes_listed(1))
+    run_id = run(env)
+    transcript = Transcript(env.store, run_id, "endpoints", sample_price("gpt-5.6-sol"))
+    transcript.add("assistant", text(named(12)))
+    node = AgentNode(id="endpoints", kind="agent", prompt="ENDPOINTS", output="endpoints")
+    task = AgentTask(node, Endpoints, {}, {}, lambda _path: 100)
+    env.model.answer = lambda _messages: routes_listed(3)
+
+    answer = give_result_again(task, env.model, transcript, env.model.structured_output)
+
+    assert answer.issues == []
+    assert len(answer.result["endpoints"]) == 3
