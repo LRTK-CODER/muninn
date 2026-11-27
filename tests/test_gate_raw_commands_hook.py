@@ -920,3 +920,47 @@ def test_a_substitution_in_a_script_is_judged_as_a_command(tmp_path: Path) -> No
 
     assert bash(f"zsh {unsafe}").returncode == BLOCKED
     assert bash(f"zsh {safe}").returncode == 0
+
+
+MESSAGE_SCRIPTS = {
+    "a double-quoted message": (
+        'git commit -q -m "docs: say what the hook refuses\n\ngh pr merge 5 is refused.\n'
+        'muninn run start vampi\nand more"\ngit push\n'
+    ),
+    "a single-quoted message": "git commit -m 'a\ngh pr merge 5\nb'\n",
+    "an echo": 'echo "one\nuv run muninn run start vampi --budget 1\ntwo"\n',
+    "a message with an apostrophe": 'git commit -m "it\'s here\ngh issue comment 5 -b x\nend"\n',
+    "a message after a continued line": 'git commit \\\n  -m "a\ngh pr merge 5\nb"\n',
+    "a message in a substitution": 'id="$(echo "a\ngh pr merge 5\nb")"\n',
+    "a message in a loop": 'for i in 1 2; do\n  echo "x\nmuninn run start $i\ny"\ndone\n',
+}
+
+
+@pytest.mark.parametrize("text", MESSAGE_SCRIPTS.values(), ids=MESSAGE_SCRIPTS.keys())
+def test_a_line_of_a_multi_line_message_in_a_script_is_not_a_command(
+    tmp_path: Path, text: str
+) -> None:
+    path = script_at(tmp_path, text)
+
+    result = bash(f"zsh {path}")
+
+    assert result.returncode == 0, f"{text!r}: {result.stderr}"
+
+
+@pytest.mark.parametrize("text", MESSAGE_SCRIPTS.values(), ids=MESSAGE_SCRIPTS.keys())
+def test_a_raw_command_after_a_multi_line_message_in_a_script_is_still_refused(
+    tmp_path: Path, text: str
+) -> None:
+    path = script_at(tmp_path, text + "uv run muninn run start vampi --budget 1 &\n")
+
+    result = bash(f"zsh {path}")
+
+    assert result.returncode == BLOCKED, f"{text!r}: {result.stderr}"
+    assert ROUND in result.stderr
+
+
+def test_a_bash_command_with_a_multi_line_message_is_judged_the_same_way() -> None:
+    message = 'git commit -m "a\ngh pr merge 5\nb"'
+
+    assert bash(message).returncode == 0
+    assert bash(message + "\ngh pr merge 5").returncode == BLOCKED
