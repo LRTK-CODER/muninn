@@ -192,7 +192,7 @@ def test_a_findings_run_is_read_by_its_location_and_by_its_evidence(
         "sink",
         *reading(
             items=3, right=0, wrong=3, withheld=0, found="0/2", recall="0.0%", precision="0.0%",
-            f3="n/a", findings_kind="0.0%", hardening_kind="0.0%",
+            f3="0.000", findings_kind="0.0%", hardening_kind="0.0%",
         ),
     ]  # fmt: skip
     assert words(place_line) == [

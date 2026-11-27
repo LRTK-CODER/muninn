@@ -209,28 +209,46 @@ def test_the_scores_follow_the_counts() -> None:
     assert result.f3 == pytest.approx(10 * 0.25 * 0.5 / (9 * 0.25 + 0.5))
 
 
-def test_the_scores_are_none_when_there_is_nothing_to_divide() -> None:
-    result = counts(
-        items=[
-            item(
-                ("app.py", 20),
-            )
-        ]
-    )
+def test_the_recall_is_none_and_the_f3_is_zero_when_wrong_items_meet_no_answer() -> None:
+    result = counts(items=[item(("app.py", 20))])
 
     assert result.answers == 0
     assert result.recall is None
-    assert result.f3 is None, "with no answers there is no F3"
+    assert result.f3 == 0, "a wrong item and no answer is a false positive, not an undefined F3"
     assert result.recall_findings is None
     assert result.recall_hardening is None
 
 
-def test_no_items_leave_the_precision_and_the_f3_empty() -> None:
+def test_no_items_leave_the_precision_empty_and_the_f3_zero_when_there_are_answers() -> None:
     result = counts(entry("v1"), items=[])
 
     assert result.recall == 0
     assert result.precision is None
-    assert result.f3 is None
+    assert result.f3 == 0, "an answer that nothing found is a false negative"
+
+
+def test_the_f3_is_undefined_only_without_answers_and_without_right_or_wrong_items() -> None:
+    assert counts(items=[]).f3 is None
+    assert by_sink(items=[]).f3 is None
+    withheld = [item(("app.py", 20), sink=("app.py", 20))]
+    assert counts(entry("held", scoring="non_scoring"), items=withheld).f3 is None
+    assert by_sink(entry("held", scoring="non_scoring"), items=withheld).f3 is None
+
+
+def test_a_complete_miss_has_an_f3_of_zero_in_both_readings() -> None:
+    missed = [item(("app.py", 500), sink=("app.py", 500))]
+
+    assert counts(entry("v1"), items=missed).f3 == 0
+    assert by_sink(entry("v1"), items=missed).f3 == 0
+
+
+@pytest.mark.parametrize(
+    ("tp", "fn", "fp"), [(1, 0, 0), (1, 2, 3), (3, 1, 0), (2, 5, 7), (4, 0, 9), (1, 9, 1)]
+)
+def test_the_f3_by_sink_is_the_f3_of_the_product_scorer(tp: int, fn: int, fp: int) -> None:
+    result = PlaceCounts(right=tp, wrong=fp, answers=tp + fn, found=tp, items=tp + fp)
+
+    assert result.f3 == pytest.approx(10 * tp / (10 * tp + 9 * fn + fp))
 
 
 def test_the_counts_of_several_cases_add() -> None:
