@@ -789,3 +789,66 @@ def test_a_check_is_cut_to_the_validators_limit_in_utf_16_units(bench: Bench) ->
     check = bench.unit(ids[0])["local_checks"][-1]
     assert len(check["result"].encode("utf-16-le")) // 2 <= 4096
     bench.passes_the_validators()
+
+
+def _without_blockers() -> dict[str, Any]:
+    record = needs_validation_record(FIRST)
+    del record["blockers"]
+    return candidate_verdict("needs_validation", record)
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("reply", "wanted"),
+    [
+        (candidate_verdict("confirmed", confirmed_record(FIRST)), "confirmed"),
+        (candidate_verdict("rejected", rejected_record(THIRD)), THIRD),
+        (_without_blockers(), "blockers"),
+    ],
+    ids=["confirmed record", "fingerprint no unit lists", "validator refuses"],
+)
+def test_the_problem_of_a_candidate_reply_is_what_apply_reply_refuses_it_with_and_saves_nothing(
+    bench: Bench, reply: dict[str, Any], wanted: str
+) -> None:
+    hunted(bench)
+    ledger, findings = bench.raw(LEDGER), bench.raw(FINDINGS)
+    bench.keep("verifier-1", reply)
+
+    problem = bench.ledger_tools.reply_problem(json.dumps(reply), "verifier-1")
+
+    assert problem is not None
+    assert wanted in problem
+    assert (bench.raw(LEDGER), bench.raw(FINDINGS)) == (ledger, findings)
+    refused = bench.call("apply_reply", agent_id="verifier-1")
+    assert refused == f"error: {problem}"
+
+
+@needs_node
+def test_a_candidate_reply_that_apply_reply_would_apply_has_no_problem_and_saves_nothing(
+    bench: Bench,
+) -> None:
+    hunted(bench)
+    ledger, findings = bench.raw(LEDGER), bench.raw(FINDINGS)
+    reply = candidate_verdict("needs_validation", needs_validation_record(FIRST))
+    bench.keep("verifier-1", reply)
+
+    problem = bench.ledger_tools.reply_problem(json.dumps(reply), "verifier-1")
+
+    assert problem is None
+    assert (bench.raw(LEDGER), bench.raw(FINDINGS)) == (ledger, findings)
+    assert not bench.call("apply_reply", agent_id="verifier-1").startswith("error")
+    assert [record["fingerprint"] for record in bench.records()] == [FIRST]
+
+
+@needs_node
+def test_a_validator_that_cannot_run_ends_the_node_also_when_a_reply_is_only_checked(
+    tmp_path: Path,
+) -> None:
+    scripts = Switchable(skill_path("security-audit"))
+    broken = Bench(tmp_path, scripts)
+    hunted(broken)
+    scripts.stopped = True
+    reply = candidate_verdict("needs_validation", needs_validation_record(FIRST))
+
+    with pytest.raises(ToolUnavailableError, match="node is gone"):
+        broken.ledger_tools.reply_problem(json.dumps(reply), "verifier-1")

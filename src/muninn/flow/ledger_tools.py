@@ -1,3 +1,4 @@
+import contextlib
 import functools
 import json
 import re
@@ -311,7 +312,7 @@ class LedgerTools:
             case ReplyKind.HUNTER:
                 return self._apply_hunter(read_hunter(value), agent_id)
             case ReplyKind.CANDIDATE_VERIFIER:
-                return self._apply_candidate(read_verdict(value), agent_id)
+                return self._apply_candidate(read_verdict(value), agent_id, save=True)
             case ReplyKind.RECORD_VERIFIER:
                 return self._apply_record(read_verdict(value))
             case _:
@@ -320,6 +321,19 @@ class LedgerTools:
                     "units, a candidate verifier's has a decision and a record, and a record "
                     "verifier's has the decision verified or replace"
                 )
+
+    def reply_problem(self, text: str, agent_id: str) -> str | None:
+        """Why `apply_reply` would refuse this reply of the candidate verifier `agent_id`, or None
+        when it would apply it. It takes the same path as `apply_reply`, up to the point where it
+        would write, and saves nothing."""
+        try:
+            value = json.loads(text, parse_constant=_constant)
+            if reply_kind(value) is not ReplyKind.CANDIDATE_VERIFIER:
+                return "the reply is not a candidate verifier's"
+            self._apply_candidate(read_verdict(value), agent_id, save=False)
+        except (ValueError, RecursionError) as error:
+            return str(error)
+        return None
 
     def claim(self, names: Sequence[str], agent_id: str) -> list[str]:
         """Give planned units to a hunter: they become in_progress, owned by `agent_id`. Returns
@@ -467,7 +481,7 @@ class LedgerTools:
         self._replies.remember(found)
         return text
 
-    def _apply_candidate(self, verdict: Verdict, agent_id: str) -> str:
+    def _apply_candidate(self, verdict: Verdict, agent_id: str, *, save: bool) -> str:
         record = verdict_record(verdict)
         fingerprint = record["fingerprint"]
 
@@ -488,7 +502,7 @@ class LedgerTools:
             checks = f"; added a source check to {', '.join(linked)}" if linked else ""
             return _Change(now, table, checks, record)
 
-        return self._change_ledger(make)
+        return self._change_ledger(make, save=save)
 
     def _apply_record(self, verdict: Verdict) -> str:
         if verdict.decision == "verified":
@@ -668,7 +682,11 @@ class LedgerTools:
         coverage_id = table.resolve(name, units)
         return coverage_id, table.handle(coverage_id) or "?"
 
-    def _change_ledger(self, make: Callable[[list[Unit], HandleTable], _Change]) -> str:
+    def _change_ledger(
+        self, make: Callable[[list[Unit], HandleTable], _Change], *, save: bool = True
+    ) -> str:
+        """Change the ledger, and the records when the change has one, as `make` says. With
+        `save` false, every check runs and nothing is written."""
         reply = ""
 
         def transform(text: str) -> str:
@@ -695,6 +713,8 @@ class LedgerTools:
                 saved = _dump(now)
                 self._validate(FINDINGS_FILE, saved, self._scripts.validate_findings)
                 reply = _saved(change.record, len(now)) + reply
+            if not save:
+                raise _UnsavedError
             if change.table != before:
                 self._save_table(change.table)
             if saved is not None:
@@ -702,7 +722,8 @@ class LedgerTools:
                 self._folders.rewrite_file(FINDINGS_PATH, lambda _: records_text, create=True)
             return made
 
-        self._folders.rewrite_file(LEDGER_PATH, transform, create=True)
+        with contextlib.suppress(_UnsavedError):
+            self._folders.rewrite_file(LEDGER_PATH, transform, create=True)
         return reply
 
     def _change_records(self, make: Callable[[list[Record]], tuple[list[Record], str]]) -> str:
@@ -800,6 +821,10 @@ class LedgerTools:
 
 class _UnencodableError(ValueError):
     pass
+
+
+class _UnsavedError(Exception):
+    """Every check of a change passed, and the change is not to be written."""
 
 
 def _parse(text: str, name: str) -> list[Any]:
