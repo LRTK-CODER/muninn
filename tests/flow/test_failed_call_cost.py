@@ -57,6 +57,10 @@ def connect_error() -> ModelCallError:
     return on_the_wire(httpx2.ConnectError("connection refused"))
 
 
+def proxy_refused() -> ModelCallError:
+    return on_the_wire(httpx2.ProxyError("the proxy refused the tunnel"))
+
+
 def fail_node(model: ScriptedChatModel, prompt: str, site: str, error: ModelCallError) -> None:
     before_respond, before_answer = model.respond, model.answer
 
@@ -142,7 +146,11 @@ def test_a_read_timeout_of_a_call_billed_to_an_api_leaves_a_line_of_unknown_cost
 
 
 @pytest.mark.parametrize("site", [TOOL_CALLS, STRUCTURED_ANSWER])
-@pytest.mark.parametrize("failure", [refused_by_provider, connect_error], ids=["400", "connect"])
+@pytest.mark.parametrize(
+    "failure",
+    [refused_by_provider, connect_error, proxy_refused],
+    ids=["400", "connect", "proxy"],
+)
 def test_a_failure_the_provider_reported_or_before_the_request_was_sent_leaves_no_line(
     env: Env, site: str, failure: Any
 ) -> None:
