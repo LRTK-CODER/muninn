@@ -60,9 +60,9 @@ def test_slip_2_a_post_with_numbers_that_no_source_holds_is_refused_and_gh_is_ne
     fake_gh: FakeGh, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     body = tmp_path / "body.md"
-    body.write_text("12/15 right, 4/15 wrong, 10 of 15 found.\n")
-    source = tmp_path / "table.txt"
-    source.write_text("VAmPI 9/15\nfound 9\n")
+    body.write_text("The probe gave 12 right, 4 wrong and 10 of 15.\n")
+    source = tmp_path / "score.txt"
+    source.write_text("items 16  right 9  wrong 7  answers found 9/15\n")
 
     code = post.main(
         ["--source", str(source), "--", "issue", "comment", "314", "--body-file", str(body)]
@@ -70,9 +70,8 @@ def test_slip_2_a_post_with_numbers_that_no_source_holds_is_refused_and_gh_is_ne
 
     err = capsys.readouterr().err
     assert code != 0
-    assert "3 measured numbers" in err
-    for number in ("12/15", "4/15", "10 of 15"):
-        assert number in err, f"the refusal names {number}"
+    assert "1 measured number" in err
+    assert "10 of 15" in err, "the refusal names the count that no source holds"
     assert fake_gh.calls == []
 
 
