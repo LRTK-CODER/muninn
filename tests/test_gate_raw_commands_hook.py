@@ -286,3 +286,210 @@ def test_a_plain_command_is_answered_fast() -> None:
         runs.append(time.perf_counter() - started)
 
     assert min(runs) < 0.3, runs
+
+
+SHELL_FORMS = {
+    "bash -c": "bash -c {quoted}",
+    "zsh -lc": "zsh -lc {quoted}",
+    "sh with options": "sh -e -o pipefail -c {quoted}",
+    "bash with a combined flag": "/bin/bash -ec {quoted}",
+    "eval": "eval {quoted}",
+    "behind uv run": "uv run bash -c {quoted}",
+    "behind nohup": "nohup bash -c {quoted} > /dev/null 2>&1 &",
+    "behind env": "env A=1 sh -c {quoted}",
+    "after cd": "cd /x && zsh -c {quoted}",
+    "twice": "bash -c {quoted_twice}",
+}
+
+
+@pytest.mark.parametrize("form", SHELL_FORMS.values(), ids=SHELL_FORMS.keys())
+@pytest.mark.parametrize(("command", "named"), REFUSED)
+def test_a_raw_command_inside_a_shell_string_is_refused(
+    command: str, named: str, form: str
+) -> None:
+    text = form.format(
+        quoted=shlex.quote(command), quoted_twice=shlex.quote(f"sh -c {shlex.quote(command)}")
+    )
+
+    result = bash(text)
+
+    assert result.returncode == BLOCKED, text
+    assert named in result.stderr, text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c 'gh pr view 5 && uv run pytest'",
+        "bash -c 'echo gh pr merge 5'",
+        "sh -c 'git commit -m \"muninn run start\"'",
+        "zsh -c 'grep -rn \"gh pr merge\" docs'",
+        "eval 'ls -la'",
+        "bash -c 'echo it'\"'\"'s fine'",
+        "bash --version",
+        "bash",
+        "sh -c",
+    ],
+)
+def test_a_shell_string_without_a_raw_command_is_let_through(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == 0, f"{command}: {result.stderr}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF\nmuninn run start vampi\nEOF",
+        "bash -s <<'EOF'\ngh pr merge 5\nEOF",
+        "cat <<EOF | sh\ngh issue comment 5 -b x\nEOF",
+        "cat <<EOF | bash -e\nuv run muninn run start vampi\nEOF",
+    ],
+)
+def test_a_heredoc_fed_to_a_shell_is_read_as_commands(command: str) -> None:
+    assert bash(command).returncode == BLOCKED, command
+
+
+SCRIPT = """#!/bin/zsh
+# Usage: round.sh <checkout> <flow> <round> <budget>  (it's a script)
+set -u
+checkout=$1
+apps=(
+  vampi
+  other
+)
+one() {{
+  local app=$1
+  date -u '+%Y-%m-%dT%H:%M:%SZ' > $D/$app-start.txt
+{in_function}
+  echo $? > $D/$app-exit.txt
+}}
+cd $checkout
+i=0
+for app in $apps; do
+{in_loop}
+  i=$((i+1))
+  if (( i % 3 == 0 )); then wait; fi
+done
+wait
+"""
+RAW_LINE = "  uv run muninn run start $app --flow audit --budget 1 > $D/$app-run.txt 2>&1 &"
+SAFE_LINE = "  uv run muninn run show $app > $D/$app-run.txt"
+IN_FUNCTION = SCRIPT.format(in_function=RAW_LINE, in_loop="  one $app &")
+IN_LOOP = SCRIPT.format(in_function=SAFE_LINE, in_loop=RAW_LINE)
+SAFE_SCRIPT = SCRIPT.format(in_function=SAFE_LINE, in_loop="  one $app &")
+
+
+def script_at(tmp_path: Path, text: str, name: str = "round.sh") -> Path:
+    path = tmp_path / ".audit" / "x" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.mark.parametrize("text", [IN_FUNCTION, IN_LOOP], ids=["in a function", "in a loop"])
+@pytest.mark.parametrize(
+    "form",
+    [
+        "zsh {path} a b c",
+        "bash {path}",
+        "sh {path} a",
+        "bash -x {path}",
+        "source {path}",
+        ". {path}",
+        "{path} a b c",
+        "nohup {path} a b c > out.txt 2>&1 &",
+        "env A=1 {path}",
+        "uv run {path}",
+        "cd /x && zsh {path}",
+    ],
+)
+def test_a_script_with_a_raw_command_in_it_is_refused_when_it_is_run(
+    tmp_path: Path, text: str, form: str
+) -> None:
+    path = script_at(tmp_path, text)
+
+    result = bash(form.format(path=path))
+
+    assert result.returncode == BLOCKED, form
+    assert ROUND in result.stderr
+
+
+def test_a_script_is_found_from_the_working_directory_of_the_call(tmp_path: Path) -> None:
+    script_at(tmp_path, IN_FUNCTION)
+
+    assert bash("zsh .audit/x/round.sh a b c", cwd=tmp_path).returncode == BLOCKED
+    assert bash("./.audit/x/round.sh", cwd=tmp_path).returncode == BLOCKED
+    assert bash("cd .audit/x && zsh round.sh", cwd=tmp_path).returncode == BLOCKED
+    assert bash("zsh .audit/x/round.sh a b c", cwd=tmp_path / "elsewhere").returncode == 0
+
+
+def test_a_script_with_a_continued_line_is_read(tmp_path: Path) -> None:
+    path = script_at(tmp_path, "uv run muninn \\\n  run start vampi \\\n  --budget 1\n")
+
+    assert bash(f"zsh {path}").returncode == BLOCKED
+
+
+@pytest.mark.parametrize(
+    "form", ["zsh {path} a b c", "bash {path}", "source {path}", "{path} a", "nohup {path} &"]
+)
+def test_a_script_with_no_raw_command_is_let_through(tmp_path: Path, form: str) -> None:
+    path = script_at(tmp_path, SAFE_SCRIPT)
+
+    result = bash(form.format(path=path))
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "# uv run muninn run start vampi\n",
+        "echo 'muninn run start vampi'\n",
+        "cat > notes.md <<EOF\nmuninn run start vampi\ngh pr merge 5\nEOF\n",
+        "git commit -m 'gh pr merge 5 is refused'\n",
+        "grep -rn 'gh pr merge' docs\n",
+    ],
+)
+def test_text_in_a_script_that_is_not_a_command_is_let_through(tmp_path: Path, text: str) -> None:
+    path = script_at(tmp_path, text)
+
+    assert bash(f"zsh {path}").returncode == 0, text
+
+
+def test_a_script_is_followed_one_level_only(tmp_path: Path) -> None:
+    inner = script_at(tmp_path, "uv run muninn run start vampi\n", "inner.sh")
+    outer = script_at(tmp_path, f"zsh {inner}\n{inner}\nsource {inner}\n", "outer.sh")
+
+    assert bash(f"zsh {outer}").returncode == 0
+    assert bash(f"zsh {inner}").returncode == BLOCKED
+
+
+def test_a_shell_string_inside_a_script_is_read(tmp_path: Path) -> None:
+    path = script_at(tmp_path, "bash -c 'uv run muninn run start vampi'\n")
+
+    assert bash(f"zsh {path}").returncode == BLOCKED
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "too large", "not utf-8", "python"])
+def test_a_file_that_cannot_be_read_as_a_script_is_let_through(tmp_path: Path, kind: str) -> None:
+    path = tmp_path / "x.sh"
+    line = b"uv run muninn run start vampi\n"
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "too large":
+        path.write_bytes(line + b"# padding\n" * 25_000)
+    elif kind == "not utf-8":
+        path.write_bytes(line + b"\xff\xfe\n")
+    elif kind == "python":
+        path.write_bytes(b"#!/usr/bin/env python3\n" + line)
+
+    result = bash(f"zsh {path}" if kind != "python" else str(path))
+
+    assert result.returncode == 0, kind
+
+
+def test_a_program_that_is_a_file_is_not_read_as_a_script() -> None:
+    result = bash("/bin/ls /tmp && /usr/bin/env true && /usr/bin/git status")
+
+    assert result.returncode == 0, result.stderr

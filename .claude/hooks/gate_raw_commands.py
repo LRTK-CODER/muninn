@@ -322,7 +322,10 @@ TABLE: tuple[RawCommand, ...] = (
 
 def refusal(argv: Sequence[str]) -> Refusal | None:
     """The refusal for one simple command, or None when it may run."""
-    words = strip_prefix(argv)
+    return table_refusal(strip_prefix(argv))
+
+
+def table_refusal(words: Sequence[str]) -> Refusal | None:
     if not words:
         return None
     program = basename(words[0])
@@ -337,6 +340,11 @@ def refusal(argv: Sequence[str]) -> Refusal | None:
 
 
 _SEPARATORS = re.compile(r"\n|;|&&|\|\||\||&")
+_SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
+_SHELL_VALUES = frozenset(("-o", "+o", "-O", "+O", "--rcfile", "--init-file"))
+_SHELL_SHEBANG = re.compile(r"#!.*\b(sh|bash|zsh|dash|ksh)\b")
+_MAX_SCRIPT_BYTES = 200_000
+_MAX_DEPTH = 5
 
 
 def boundary_commands(text: str) -> Iterator[list[str]]:
@@ -344,18 +352,119 @@ def boundary_commands(text: str) -> Iterator[list[str]]:
         yield [word.strip("'\"") for word in part.split()]
 
 
-def without_heredocs(text: str) -> str:
-    return _HEREDOC.sub(lambda found: found.group(1), text)
+def shell_string_or_file(words: Sequence[str]) -> tuple[str | None, str | None]:
+    """The text a shell command runs from its arguments, and the file it runs: one or neither."""
+    name = basename(words[0])
+    if name == "eval":
+        return (" ".join(words[1:]) or None), None
+    if name in ("source", "."):
+        return None, (words[1] if len(words) > 1 else None)
+    if name not in _SHELLS:
+        return None, None
+    index = 1
+    command = False
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            index += 1
+            break
+        if word in _SHELL_VALUES:
+            index += 2
+            continue
+        if len(word) < 2 or word[0] not in "-+":
+            break
+        command = command or (word[0] == "-" and not word.startswith("--") and "c" in word)
+        index += 1
+    following = words[index] if index < len(words) else None
+    return (following, None) if command else (None, following)
 
 
-def judge_text(text: str, cwd: str) -> Refusal | None:
-    text = without_heredocs(text)
+def program_file(words: Sequence[str]) -> str | None:
+    """The first word as a path to a script: a program is never named this way except gh/muninn."""
+    head = words[0]
+    if "/" not in head or basename(head) in ("gh", "muninn"):
+        return None
+    return head
+
+
+def read_script(path: str, cwd: str) -> str | None:
     try:
-        commands = [argv for argv, _ in simple_commands(text, cwd)]
+        target = Path(cwd) / Path(path).expanduser()
+        if not target.is_file() or target.stat().st_size >= _MAX_SCRIPT_BYTES:
+            return None
+        return target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, ValueError, RuntimeError):
+        return None
+
+
+def runs_a_shell(text: str) -> bool:
+    return any(basename(word) in _SHELLS for word in text.split())
+
+
+def split_heredocs(text: str) -> tuple[str, list[str]]:
+    """The text without heredoc bodies, and the bodies that a shell reads as commands."""
+    bodies: list[str] = []
+
+    def drop(found: re.Match[str]) -> str:
+        before = re.split(r"[;&|(\n]", found.string[: found.start()])[-1]
+        if runs_a_shell(before + " " + found.group(1)):
+            bodies.append(found.group(4))
+        return found.group(1)
+
+    return _HEREDOC.sub(drop, text), bodies
+
+
+def judge_script(text: str, cwd: str, depth: int) -> Refusal | None:
+    text, bodies = split_heredocs(text)
+    lines = [*text.replace("\\\n", " ").splitlines(), *bodies]
+    for line in lines:
+        if line.lstrip().startswith("#"):
+            continue
+        found = judge_text(line, cwd, follow_files=False, depth=depth)
+        if found:
+            return found
+    return None
+
+
+def is_shell_text(text: str) -> bool:
+    first = text.split("\n", 1)[0]
+    return not first.startswith("#!") or bool(_SHELL_SHEBANG.match(first))
+
+
+def judge_words(words: list[str], cwd: str, *, follow_files: bool, depth: int) -> Refusal | None:
+    if not words:
+        return None
+    found = table_refusal(words)
+    if found:
+        return found
+    string, path = shell_string_or_file(words)
+    if string:
+        return judge_text(string, cwd, follow_files=follow_files, depth=depth + 1)
+    if not follow_files:
+        return None
+    named_as_a_program = path is None
+    if named_as_a_program:
+        path = program_file(words)
+    text = read_script(path, cwd) if path else None
+    if text is None or (named_as_a_program and not is_shell_text(text)):
+        return None
+    return judge_script(text, cwd, depth + 1)
+
+
+def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0) -> Refusal | None:
+    if depth > _MAX_DEPTH:
+        return None
+    text, bodies = split_heredocs(text)
+    for body in bodies:
+        found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1)
+        if found:
+            return found
+    try:
+        commands = list(simple_commands(text, cwd))
     except ValueError:
-        commands = list(boundary_commands(text))
-    for argv in commands:
-        found = refusal(argv)
+        commands = [(argv, cwd) for argv in boundary_commands(text)]
+    for argv, where in commands:
+        found = judge_words(strip_prefix(argv), where, follow_files=follow_files, depth=depth)
         if found:
             return found
     return None
