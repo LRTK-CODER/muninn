@@ -24,6 +24,7 @@ from closing.closing_support import (
     hunting_limit_auditor,
     open_work_auditor,
     sql,
+    text_reply,
 )
 from muninn.core.skills import skill_path
 
@@ -128,7 +129,7 @@ def without_node(pool: Pool) -> NoNode:
     empty_path.mkdir()
     runs_before = sql(scratch.home, "SELECT COUNT(*) FROM runs")[0][0]
     requests_before = len(scratch.fake.requests)
-    scratch.fake.script = auditor({"run_status": "complete"})
+    scratch.fake.script = lambda payload: text_reply("The audit is finished.")
     done = scratch.run(
         "run",
         "start",
