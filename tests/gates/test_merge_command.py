@@ -681,3 +681,23 @@ def test_a_test_file_that_cannot_be_imported_counts_as_a_failing_test(
     scenario.pass_checks()
 
     assert scenario.merge() == 0
+
+
+def test_a_test_file_deleted_in_the_commit_of_tests_is_not_given_to_pytest(
+    tmp_path: Path, scenario: Scenario
+) -> None:
+    scenario.title = "fix: x"
+    scenario.use_real_pytest_through_fake_uv(tmp_path)
+    scenario.repo.checkout("main")
+    scenario.repo.commit("test: old", {"tests/test_old.py": "def test_old():\n    assert True\n"})
+    scenario.repo.checkout("feat/x")
+    scenario.repo.git("rebase", "--quiet", "main")
+    scenario.repo.git("rm", "--quiet", "tests/test_old.py")
+    scenario.repo.commit(
+        "test: replace it", {"tests/test_new.py": "def test_new():\n    assert False\n"}
+    )
+    scenario.repo.commit("fix: stop it", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    assert scenario.merge() == 0
+    assert len(scenario.merge_calls) == 1
