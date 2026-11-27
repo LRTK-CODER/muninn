@@ -521,3 +521,57 @@ def test_a_base_commit_that_cannot_be_found_is_an_error_and_nothing_is_merged(
     assert code != 0
     assert "base" in capsys.readouterr().err
     assert scenario.merge_calls == []
+
+
+def dated_flow_commit(scenario: Scenario) -> None:
+    scenario.repo.commit(
+        "feat: flow",
+        {"src/muninn/flows/audit/flow.yaml": lines(146)},
+        date="2026-11-20T10:00:00+09:00",
+    )
+
+
+def set_time_of_review(gates_home: Path, at: str) -> None:
+    path = gates_home / "reviews" / "feat__x" / "1.json"
+    record = json.loads(path.read_text())
+    record["at"] = at
+    path.write_text(json.dumps(record))
+
+
+def test_a_review_older_than_the_pull_request_does_not_count(
+    scenario: Scenario, gates_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dated_flow_commit(scenario)
+    scenario.pass_checks()
+    assert scenario.review() == 0
+    set_time_of_review(gates_home, "2026-11-20T00:59:59+00:00")
+
+    assert scenario.merge() != 0
+    assert "refused [review_present]" in capsys.readouterr().err
+    assert scenario.merge_calls == []
+
+
+def test_a_review_made_at_the_time_of_the_oldest_commit_counts(
+    scenario: Scenario, gates_home: Path
+) -> None:
+    dated_flow_commit(scenario)
+    scenario.pass_checks()
+    assert scenario.review() == 0
+    set_time_of_review(gates_home, "2026-11-20T01:00:00+00:00")
+
+    assert scenario.merge() == 0
+
+
+def test_a_review_still_counts_after_a_rebase_changed_the_commit_dates(
+    scenario: Scenario, gates_home: Path
+) -> None:
+    dated_flow_commit(scenario)
+    assert scenario.review() == 0
+    set_time_of_review(gates_home, "2026-11-21T00:00:00+00:00")
+    scenario.repo.checkout("main")
+    scenario.repo.commit("chore: newer main", {"src/other.py": lines(5)})
+    scenario.repo.checkout("feat/x")
+    scenario.repo.git("rebase", "--quiet", "main")
+    scenario.pass_checks()
+
+    assert scenario.merge() == 0
