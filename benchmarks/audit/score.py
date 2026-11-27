@@ -42,7 +42,7 @@ from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.errors import RunNotFoundError
 from muninn.core.models import NodeStatus, RunStatus
-from muninn.core.results import Findings
+from muninn.core.results import AuditOutput, Findings
 
 type Place = tuple[str, int]
 
@@ -225,8 +225,19 @@ def finding_items(findings: Findings) -> list[Item]:
     return items
 
 
+def _holds_no_record(store: LocalRunStore, run_id: str, node_id: str) -> bool | None:
+    """Whether the saved result of an audit node counts no record, or None when it has none."""
+    saved = store.read_node_result(run_id, node_id)
+    if saved is None or saved.get("schema") != AuditOutput.schema_id():
+        return None
+    try:
+        return sum(AuditOutput.from_json(saved).records.values()) == 0
+    except ValueError:
+        return None
+
+
 def _audit_records(store: LocalRunStore, run_id: str) -> list[object] | None:
-    """The records of every succeeded audit node of the run, or None when no node has any file."""
+    """The records of every succeeded audit node of the run, or None when no node has any."""
     records: list[object] | None = None
     for node in store.list_node_runs(run_id):
         if node.kind != "audit" or node.status is not NodeStatus.SUCCEEDED:
@@ -234,6 +245,15 @@ def _audit_records(store: LocalRunStore, run_id: str) -> list[object] | None:
         folder = store.node_output(run_id, node.node_id)
         path = None if folder is None else folder / FINDINGS_FILE
         if path is None or path.is_symlink() or not path.is_file():
+            empty = _holds_no_record(store, run_id, node.node_id)
+            if empty is None:
+                continue
+            if not empty:
+                raise RunNotScoredError(
+                    f"run {run_id!r}: node {node.node_id!r} counts records but has no "
+                    f"{FINDINGS_FILE}"
+                )
+            records = records or []
             continue
         try:
             raw: Any = json.loads(path.read_text(encoding="utf-8"))
