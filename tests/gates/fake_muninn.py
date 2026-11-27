@@ -29,6 +29,11 @@ with (here / "calls.jsonl").open("a") as log:
     call = {{"arguments": arguments, "cwd": str(Path.cwd()), "at": time.time()}}
     log.write(json.dumps(call) + "\\n")
 if arguments[:2] == ["spend", "status"]:
+    counter = here / "spend-count"
+    seen = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(seen + 1))
+    if seen == 0 and state.get("slow_first_spend_status"):
+        time.sleep(state["slow_first_spend_status"])
     if state["spend_fails"]:
         sys.stderr.write("No such command 'spend'.\\n")
         sys.exit(2)
@@ -70,6 +75,11 @@ from pathlib import Path
 here = Path(__file__).parent
 print("table of the reader")
 print("manifest: " + sys.argv[1])
+sleep_file = here / "reader-sleep"
+if sleep_file.exists():
+    import time
+
+    time.sleep(float(sleep_file.read_text()))
 exit_file = here / "reader-exit"
 if exit_file.exists():
     sys.stderr.write("the reader broke\\n")
@@ -165,6 +175,11 @@ class FakeMuninn:
     def set_run_cost(self, run_id: str, usd: float) -> None:
         state = self.state()
         state["run_costs"][run_id] = usd
+        self.save(state)
+
+    def slow_first_spend_status(self, seconds: float) -> None:
+        state = self.state()
+        state["slow_first_spend_status"] = seconds
         self.save(state)
 
     def spend_status_fails(self) -> None:
@@ -280,6 +295,9 @@ class World:
     def environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(MUNINN_VARIABLE, str(self.muninn.program))
         monkeypatch.setenv(UV_VARIABLE, str(self.uv.program))
+
+    def slow_reader(self, seconds: float) -> None:
+        (self.reader.parent / "reader-sleep").write_text(str(seconds))
 
     def set_reader_output(self, **changes: Any) -> None:
         output: dict[str, Any] = {
