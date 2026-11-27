@@ -243,12 +243,17 @@ _ROUND = (
     "of a frozen round (decision 0067)."
 )
 _POST = (
-    "Use `uv run python -m devgates.post --source <file> -- <the same gh arguments>`: it checks "
-    "the numbers of the text against their files and then posts (decision 0067)."
+    "Write the text to a file and use `uv run python -m devgates.post --source <evidence file> "
+    "-- <the gh command> --body-file <message file>`: give the text with `--body-file <message "
+    "file>`, not inline, and name the files its numbers come from with `--source <evidence "
+    "file>`. It checks the numbers of the text against those files and then posts "
+    "(decision 0067)."
 )
 _CLOSE = (
-    "Post the comment first with `uv run python -m devgates.post --source <file> -- issue "
-    "comment <n> --body-file <file>`, then close with no comment (decision 0067)."
+    "Write the comment to a file and post it first with `uv run python -m devgates.post "
+    "--source <evidence file> -- issue comment <n> --body-file <message file>` (name the files "
+    "its numbers come from with `--source <evidence file>`), then close with no comment "
+    "(decision 0067)."
 )
 _MERGE = (
     "Use `uv run python -m devgates.merge <PR>`: it checks the review and the checks before it "
@@ -256,8 +261,10 @@ _MERGE = (
 )
 _API = (
     "There is no write through `gh api`. A post goes through `uv run python -m devgates.post "
-    "--source <file> -- <gh issue or gh pr command>`, and a merge through "
-    "`uv run python -m devgates.merge <PR>` (decision 0067). Milestones are let through."
+    "--source <evidence file> -- <gh issue or gh pr command> --body-file <message file>` (write "
+    "the text to a file, and name the files its numbers come from with `--source <evidence "
+    "file>`), and a merge through `uv run python -m devgates.merge <PR>` (decision 0067). "
+    "Milestones are let through."
 )
 _CAP = "There is no command to use instead: the spending cap is the owner's to set."
 
