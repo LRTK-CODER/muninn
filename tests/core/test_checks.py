@@ -161,6 +161,25 @@ def test_a_named_endpoint_spelled_with_another_placeholder_is_in_the_result() ->
     assert check_result(endpoints(*held), {}, lines, said) == []
 
 
+def test_the_short_list_issue_names_the_missing_endpoints_and_no_more_than_ten() -> None:
+    [issue] = check_result(listed_routes(5), {}, lines, said_pairs(20))
+
+    assert "15 of them" in issue.message
+    assert "GET /r5" in issue.message
+    assert "GET /r14" in issue.message
+    assert "GET /r15" not in issue.message
+    assert "GET /r4" not in issue.message
+
+
+def test_the_short_list_issue_does_not_ask_for_an_endpoint_the_node_ruled_out() -> None:
+    [issue] = check_result(listed_routes(3), {}, lines, said_pairs(12))
+
+    assert "every endpoint the service serves" in issue.message
+    assert "only to rule it out" in issue.message
+    assert "every endpoint of that message" not in issue.message
+    assert "a list in an earlier message does not count" in issue.message
+
+
 @pytest.mark.parametrize("method", ["get", "GET, DELETE", "FETCH", ""])
 def test_a_method_must_be_one_upper_case_http_method(method: str) -> None:
     issues = check_result(endpoints(listed(), listed(method, "/users", parameters=[])), {}, lines)
