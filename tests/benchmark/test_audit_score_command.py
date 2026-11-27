@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -344,6 +345,56 @@ def test_an_audit_node_without_a_findings_file_has_no_audit_records(
 
     assert code == 1
     assert "neither audit records nor findings" in err
+
+
+def test_an_audit_run_with_a_human_message_is_left_out_with_one_line(
+    store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path, AUDIT_RUN, RECORDS)
+    store.append_message(
+        AUDIT_RUN, "audit", {"role": "user", "content": "look at the admin routes"}
+    )
+
+    code, out, err = score(capsys, benchmarks, AUDIT_RUN)
+
+    assert code == 1
+    assert out == ""
+    assert err.splitlines() == [f"run {AUDIT_RUN} has a human message in audit, so it is left out"]
+
+
+def test_a_findings_run_with_a_human_message_is_left_out_with_one_line(
+    store: LocalRunStore, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_findings_run(
+        store,
+        run_id=FINDINGS_RUN,
+        project=CASE,
+        findings=(located(SECRET_FILE, 22),),
+        human_message=True,
+    )
+
+    code, out, err = score(capsys, benchmarks, FINDINGS_RUN)
+
+    assert code == 1
+    assert out == ""
+    assert err.splitlines() == [
+        f"run {FINDINGS_RUN} has a human message in list, so it is left out"
+    ]
+
+
+def test_a_run_made_by_node_chat_is_left_out_with_one_line(
+    store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path, AUDIT_RUN, RECORDS)
+    run = store.get_run(AUDIT_RUN)
+    store.save_run(replace(run, note=f"update by chat with audit of {FINDINGS_RUN}"))
+
+    code, out, err = score(capsys, benchmarks, AUDIT_RUN)
+
+    assert code == 1
+    assert out == ""
+    assert len(err.splitlines()) == 1
+    assert "so it is left out" in err
 
 
 def test_a_project_without_dev_answers_exits_1_with_one_line(
