@@ -33,13 +33,16 @@ class Repo:
         )
         return result.stdout.strip()
 
-    def commit(self, message: str, files: dict[str, str]) -> str:
+    def commit(self, message: str, files: dict[str, str], date: str | None = None) -> str:
         for name, text in files.items():
             target = self.path / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
         self.git("add", "--all")
-        self.git("commit", "--quiet", "--message", message)
+        if date:
+            self.git("commit", "--quiet", "--message", message, "--date", date)
+        else:
+            self.git("commit", "--quiet", "--message", message)
         return self.head
 
     @property

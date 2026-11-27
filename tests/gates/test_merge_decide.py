@@ -1,5 +1,7 @@
+import shlex
 from dataclasses import replace
 
+from devgates import checks as checks_module
 from devgates.merge_model import (
     ChangedFile,
     CheckResult,
@@ -14,11 +16,18 @@ from devgates.merge_rules import RULES, decide, notices
 HEAD = "a" * 40
 
 
+def command_text(number: int) -> str:
+    known = checks_module.COMMANDS
+    return shlex.join(known[number]) if number < len(known) else f"check {number}"
+
+
 def checks(*exit_codes: int, commit: str = HEAD) -> ChecksRecord:
     return ChecksRecord(
         commit=commit,
         at="2026-11-27T20:00:00+00:00",
-        results=tuple(CheckResult(f"check {n}", code, "done") for n, code in enumerate(exit_codes)),
+        results=tuple(
+            CheckResult(command_text(n), code, "done") for n, code in enumerate(exit_codes)
+        ),
     )
 
 

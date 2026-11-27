@@ -1,11 +1,12 @@
 import json
+import shlex
 import stat
 import sys
 from pathlib import Path
 
 import pytest
 
-from devgates import merge, review
+from devgates import checks, merge, review
 from devgates.merge_model import CheckResult, ChecksRecord
 from devgates.merge_records import now, write_checks
 from gates.fake_codex import FakeCodex
@@ -43,7 +44,7 @@ class Scenario:
         monkeypatch.delenv("CODEX_HOME", raising=False)
 
     def pass_checks(self) -> None:
-        results = (CheckResult("uv run pytest", 0, "10 passed"),)
+        results = tuple(CheckResult(shlex.join(command), 0, "done") for command in checks.COMMANDS)
         write_checks(ChecksRecord(self.repo.head, now(), results), "ok\n")
 
     def codex_says(self, stdout: str, exit_code: int) -> None:
@@ -52,7 +53,7 @@ class Scenario:
     def review(self) -> int:
         return review.main([])
 
-    def merge(self, *extra: str) -> int:
+    def merge(self, *extra: str, base_oid: str | None = None) -> int:
         replies = self.fake_gh.directory / "replies.json"
         replies.write_text("[]")
         view = {
@@ -61,6 +62,7 @@ class Scenario:
             "headRefName": "feat/x",
             "headRefOid": self.repo.head,
             "baseRefName": "main",
+            "baseRefOid": base_oid or self.repo.git("rev-parse", "main"),
         }
         self.fake_gh.reply("pr", "view", stdout=json.dumps(view))
         self.fake_gh.reply("pr", "merge", stdout="Squashed and merged pull request #7\n")
@@ -353,6 +355,7 @@ def test_a_head_commit_missing_from_the_repository_is_an_error(scenario: Scenari
         "headRefName": "feat/x",
         "headRefOid": "f" * 40,
         "baseRefName": "main",
+        "baseRefOid": scenario.repo.git("rev-parse", "main"),
     }
     scenario.fake_gh.reply("pr", "view", stdout=json.dumps(view))
 
