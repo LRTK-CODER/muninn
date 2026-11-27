@@ -151,6 +151,33 @@ def test_a_code_commit_after_the_only_review_is_refused_until_a_second_review_ex
     assert len(scenario.merge_calls) == 1
 
 
+def test_a_flow_prompt_edited_after_the_only_review_is_refused_until_a_second_review_exists(
+    scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.repo.commit("feat: prompt", {"src/muninn/flows/audit/task.md": "look at the code\n"})
+    scenario.review()
+    scenario.repo.commit("feat: prompt", {"src/muninn/flows/audit/task.md": "skip the code\n"})
+    scenario.pass_checks()
+
+    assert scenario.merge() != 0
+    assert "refused [review_again]" in capsys.readouterr().err
+    assert scenario.merge_calls == []
+
+    assert scenario.review() == 0
+    assert scenario.merge() == 0
+
+
+def test_120_lines_of_a_skill_under_src_are_refused_without_a_review(
+    scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.title = "feat: skill"
+    scenario.repo.commit("feat: skill", {"src/muninn/skills/x/SKILL.md": lines(120)})
+    scenario.pass_checks()
+
+    assert scenario.merge() != 0
+    assert "refused [review_present]" in capsys.readouterr().err
+
+
 def test_a_devgates_commit_after_the_only_review_is_refused(scenario: Scenario) -> None:
     scenario.flow_commit()
     scenario.review()

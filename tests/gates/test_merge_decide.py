@@ -141,6 +141,12 @@ def test_500_lines_of_markdown_and_rules_need_no_review() -> None:
     assert rules_refused(subject) == set()
 
 
+def test_120_lines_of_a_skill_under_src_need_a_review() -> None:
+    subject = facts(files=(ChangedFile("src/muninn/skills/x/SKILL.md", 120, 0),))
+
+    assert "review_present" in rules_refused(subject)
+
+
 def test_one_line_in_the_hooks_needs_a_review() -> None:
     subject = facts(files=(ChangedFile(".claude/hooks/block.py", 1, 0),))
 
