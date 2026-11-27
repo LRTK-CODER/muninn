@@ -80,6 +80,7 @@ def result_body(manifest: Manifest, verdict: Verdict, read_text: str, notes: str
         "",
         f"The rule was frozen at {manifest.frozen_at}: {manifest.comment_url}",
         f"The verdict was decided at {verdict.decided_at} by code, from that rule.",
+        f"Measured commit: {manifest.commit or 'none, no slot was started'}",
         "",
         "**Reasons**",
         *[f"- {reason}" for reason in verdict.reasons],
@@ -127,6 +128,7 @@ def status_text(name: str) -> str:
     lines = [
         f"Round {name} (issue #{manifest.issue}), rule frozen at {manifest.frozen_at}",
         f"Rule comment: {manifest.comment_url}",
+        f"Measured commit: {manifest.commit or 'none yet, no start has run'}",
     ]
     for slot in manifest.slots:
         exit_code = "" if slot.exit_code is None else f", exit code {slot.exit_code}"

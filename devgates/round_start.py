@@ -3,7 +3,7 @@ import re
 import signal
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Protocol
@@ -16,6 +16,7 @@ from devgates.muninn import (
     spend_status,
 )
 from devgates.round_flow import SUBSCRIPTION_PROVIDER, FlowError, api_providers, providers_of
+from devgates.round_git import measured_commit
 from devgates.round_integrity import check_integrity
 from devgates.round_model import Manifest, Slot, SlotState
 from devgates.round_store import (
@@ -148,15 +149,30 @@ def start_round(
             f"Round {name} cannot start, because its rule is no longer the frozen one:\n"
             + "\n".join(f"- {problem}" for problem in problems)
         )
+    commit = _commit_or_refuse(manifest, checkout)
     status = _status_or_refuse(checkout)
     providers = _check_caps(manifest, checkout, status)
     _acquire_lock(paths)
     try:
+        if manifest.commit is None:
+            manifest = replace(manifest, commit=commit)
+            save_manifest(paths, manifest)
         manifest = _recover_running(paths, manifest)
         setup = _Setup(paths, checkout, lookup or StoreLookup(), providers, poll_seconds)
         return _Round(setup, manifest).run()
     finally:
         paths.lock.unlink(missing_ok=True)
+
+
+def _commit_or_refuse(manifest: Manifest, checkout: Path) -> str:
+    commit = measured_commit(checkout)
+    if manifest.commit is not None and manifest.commit != commit:
+        raise RefusedError(
+            f"Round {manifest.name} was started from the commit {manifest.commit}, and this "
+            f"checkout is at {commit}. A round measures one commit. Check out {manifest.commit}, "
+            "or freeze a new round for the new commit."
+        )
+    return commit
 
 
 def _status_or_refuse(checkout: Path) -> SpendStatus:

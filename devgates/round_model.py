@@ -50,6 +50,7 @@ class Manifest:
     files: dict[str, str]
     rule: RoundRule
     slots: tuple[Slot, ...]
+    commit: str | None = None
 
     def with_slot(self, slot: Slot) -> "Manifest":
         return replace(
@@ -98,6 +99,7 @@ def manifest_to_json(manifest: Manifest) -> str:
         "files": manifest.files,
         "rule": yaml.safe_load(manifest.rule.to_yaml()),
         "slots": [_slot_data(slot) for slot in manifest.slots],
+        "commit": manifest.commit,
     }
     return json.dumps(document, indent=2) + "\n"
 
@@ -117,6 +119,7 @@ def manifest_from_json(text: str) -> Manifest:
         files=dict(document["files"]),
         rule=rule,
         slots=tuple(_slot_from_data(item) for item in document["slots"]),
+        commit=document.get("commit"),
     )
 
 
