@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,7 @@ from devgates.paths import gates_home
 
 UV_VARIABLE = "DEVGATES_UV"
 PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName,baseRefOid"
-PYTEST_FAILED_EXIT_CODES = (1, 2)
+REASON_LINES = 5
 ALLOWED_EXTRA_ARGUMENTS = ("--delete-branch", "-d")
 
 
@@ -93,14 +94,40 @@ def commits_of_only_tests(
     return found
 
 
-def run_tests_at(repo: Path, sha: str, files: tuple[str, ...], saved: Path) -> bool:
-    """Run the test files in a detached worktree at the commit. A failure is pytest saying a test
-    failed or could not be collected, not uv or the shell failing to run it."""
+SUITE_TAG = re.compile(r"<testsuite\b[^>]*>")
+COUNT = re.compile(r'\b(failures|errors)="(\d+)"')
+
+
+def reported_failures(report: Path) -> int | None:
+    """The failures and errors that pytest wrote in its JUnit file, or None when there is no file
+    that says so. The file is written by the code under test, so it is read as text and never
+    handed to an XML parser."""
+    if not report.exists():
+        return None
+    suites = SUITE_TAG.findall(report.read_text(errors="replace"))
+    if not suites:
+        return None
+    return sum(int(number) for suite in suites for _, number in COUNT.findall(suite))
+
+
+def run_tests_at(repo: Path, sha: str, files: tuple[str, ...], saved: Path) -> OnlyTestsCommit:
+    """Run the test files in a detached worktree at the commit. The commit fails only when pytest
+    wrote a report with a failure or an error in it. A run that wrote none (uv could not make its
+    cache, the shell could not start) says nothing about the tests."""
     folder = Path(tempfile.mkdtemp(prefix="devgates-fail-first-"))
+    report = saved.with_suffix(".xml")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    report.unlink(missing_ok=True)
     git(repo, "worktree", "add", "--quiet", "--detach", str(folder), sha)
     try:
         done = subprocess.run(
-            [os.environ.get(UV_VARIABLE, "uv"), "run", "pytest", *files],
+            [
+                os.environ.get(UV_VARIABLE, "uv"),
+                "run",
+                "pytest",
+                f"--junitxml={report}",
+                *files,
+            ],
             cwd=folder,
             capture_output=True,
             text=True,
@@ -109,11 +136,14 @@ def run_tests_at(repo: Path, sha: str, files: tuple[str, ...], saved: Path) -> b
     finally:
         git(repo, "worktree", "remove", "--force", str(folder))
         shutil.rmtree(folder, ignore_errors=True)
-    saved.parent.mkdir(parents=True, exist_ok=True)
-    saved.write_text(
-        f"$ uv run pytest {' '.join(files)}\n(exit {done.returncode})\n{done.stdout}{done.stderr}"
-    )
-    return done.returncode in PYTEST_FAILED_EXIT_CODES
+    output = done.stdout + done.stderr
+    saved.write_text(f"$ uv run pytest {' '.join(files)}\n(exit {done.returncode})\n{output}")
+    failures = reported_failures(report)
+    if failures is None:
+        tail = "\n".join([line for line in output.splitlines() if line.strip()][-REASON_LINES:])
+        reason = f"pytest wrote no report (exit {done.returncode}): {tail}"
+        return OnlyTestsCommit(sha, files, fails=False, could_not_run=reason)
+    return OnlyTestsCommit(sha, files, fails=failures > 0)
 
 
 def only_tests_facts(
@@ -126,9 +156,13 @@ def only_tests_facts(
     for sha, files in commits_of_only_tests(repo, base_commit, pull_request.head):
         tests = tuple(name for name in files if is_test_file(name))
         saved = gates_home() / "fail-first" / f"{pull_request.head}-{sha[:12]}.txt"
-        fails = bool(tests) and run_tests_at(repo, sha, tests, saved)
-        facts.append(OnlyTestsCommit(sha, files, fails))
-        if fails:
+        found = (
+            run_tests_at(repo, sha, tests, saved)
+            if tests
+            else OnlyTestsCommit(sha, files, fails=False)
+        )
+        facts.append(found)
+        if found.fails:
             break
     return tuple(facts)
 

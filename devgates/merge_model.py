@@ -43,6 +43,7 @@ class OnlyTestsCommit:
     sha: str
     files: tuple[str, ...]
     fails: bool
+    could_not_run: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -133,6 +133,15 @@ def failing_test_rule(facts: MergeFacts) -> Refusal | None:
         )
     if any(commit.fails for commit in facts.only_tests_commits):
         return None
+    unrun = [commit for commit in facts.only_tests_commits if commit.could_not_run]
+    if unrun:
+        return Refusal(
+            "failing_test",
+            f"the tests of the commit {unrun[0].sha[:12]} could not be run, so nothing shows "
+            f"that they fail: {one_line(unrun[0].could_not_run)}",
+            "fix what stopped the run (see the output saved under fail-first/ in the records "
+            "folder), then merge again",
+        )
     shown = ", ".join(commit.sha[:12] for commit in facts.only_tests_commits)
     return Refusal(
         "failing_test",
