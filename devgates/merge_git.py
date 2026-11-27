@@ -37,6 +37,13 @@ def has_ref(repo: Path, ref: str) -> bool:
     return found.returncode == 0
 
 
+def exists_at(repo: Path, commit: str, path: str) -> bool:
+    found = subprocess.run(
+        ["git", "cat-file", "-e", f"{commit}:{path}"], cwd=repo, capture_output=True, check=False
+    )
+    return found.returncode == 0
+
+
 def toplevel(start: Path) -> Path:
     return Path(git(start, "rev-parse", "--show-toplevel").strip())
 

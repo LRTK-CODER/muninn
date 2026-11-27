@@ -12,6 +12,7 @@ from devgates.gh import GhError, gh
 from devgates.merge_git import (
     GitError,
     changed_files,
+    exists_at,
     fetch_base,
     first_author_date,
     git,
@@ -154,7 +155,7 @@ def only_tests_facts(
         return ()
     facts = []
     for sha, files in commits_of_only_tests(repo, base_commit, pull_request.head):
-        tests = tuple(name for name in files if is_test_file(name))
+        tests = tuple(name for name in files if is_test_file(name) and exists_at(repo, sha, name))
         saved = gates_home() / "fail-first" / f"{pull_request.head}-{sha[:12]}.txt"
         found = (
             run_tests_at(repo, sha, tests, saved)
