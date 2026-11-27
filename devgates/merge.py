@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from devgates.gh import GhError, gh
@@ -19,7 +19,7 @@ from devgates.merge_git import (
     patch_id_outside_documents,
     toplevel,
 )
-from devgates.merge_model import MergeFacts, OnlyTestsCommit
+from devgates.merge_model import MergeFacts, OnlyTestsCommit, Refusal
 from devgates.merge_records import RecordError, made_since, read_checks, read_reviews
 from devgates.merge_rules import decide, is_fix, notices
 from devgates.paths import gates_home
@@ -133,10 +133,7 @@ def only_tests_facts(
     return tuple(facts)
 
 
-def build_facts(repo: Path, pull_request: PullRequest) -> MergeFacts:
-    ensure_head(repo, pull_request)
-    ensure_base(repo, pull_request)
-    base_commit = merge_base_of_commits(repo, pull_request.base_oid, pull_request.head)
+def build_facts(repo: Path, pull_request: PullRequest, base_commit: str) -> MergeFacts:
     return MergeFacts(
         title=pull_request.title,
         branch=pull_request.branch,
@@ -148,8 +145,22 @@ def build_facts(repo: Path, pull_request: PullRequest) -> MergeFacts:
             read_reviews(pull_request.branch),
             first_author_date(repo, base_commit, pull_request.head),
         ),
-        only_tests_commits=only_tests_facts(repo, pull_request, base_commit),
+        only_tests_commits=(),
     )
+
+
+def decision(repo: Path, pull_request: PullRequest) -> tuple[MergeFacts, list[Refusal]]:
+    """The cheap rules first. The tests of a commit are run only when every other rule passed, so a
+    refused pull request runs none of its own code."""
+    ensure_head(repo, pull_request)
+    ensure_base(repo, pull_request)
+    base_commit = merge_base_of_commits(repo, pull_request.base_oid, pull_request.head)
+    facts = build_facts(repo, pull_request, base_commit)
+    refusals = decide(facts, tests_run=False)
+    if refusals:
+        return facts, refusals
+    facts = replace(facts, only_tests_commits=only_tests_facts(repo, pull_request, base_commit))
+    return facts, decide(facts)
 
 
 def split_arguments(argv: list[str]) -> tuple[str, list[str]]:
@@ -172,11 +183,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         pull_request = read_pull_request(reference)
-        facts = build_facts(toplevel(Path.cwd()), pull_request)
+        facts, refusals = decision(toplevel(Path.cwd()), pull_request)
     except (GhError, GitError, RecordError, KeyError, json.JSONDecodeError) as error:
         sys.stderr.write(f"could not read the pull request: {error}\n")
         return 2
-    refusals = decide(facts)
     if refusals:
         for refusal in refusals:
             sys.stderr.write(

@@ -145,6 +145,7 @@ def failing_test_rule(facts: MergeFacts) -> Refusal | None:
 class Rule:
     name: str
     check: Callable[[MergeFacts], Refusal | None]
+    runs_code: bool = False
 
 
 RULES: tuple[Rule, ...] = (
@@ -152,12 +153,18 @@ RULES: tuple[Rule, ...] = (
     Rule("review_present", review_present_rule),
     Rule("review_again", review_again_rule),
     Rule("review_failed", review_failed_rule),
-    Rule("failing_test", failing_test_rule),
+    Rule("failing_test", failing_test_rule, runs_code=True),
 )
 
 
-def decide(facts: MergeFacts) -> list[Refusal]:
-    return [refusal for rule in RULES if (refusal := rule.check(facts)) is not None]
+def decide(facts: MergeFacts, *, tests_run: bool = True) -> list[Refusal]:
+    """With `tests_run` false the rules that need the tests of the pull request to have run are
+    left out."""
+    return [
+        refusal
+        for rule in RULES
+        if (tests_run or not rule.runs_code) and (refusal := rule.check(facts)) is not None
+    ]
 
 
 def notices(facts: MergeFacts) -> list[str]:
