@@ -72,10 +72,9 @@ _UV_VALUES = frozenset(
     )
 )
 _GH_VALUES = frozenset(("-R", "--repo"))
-_API_VALUES = frozenset(
-    ("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview")
-)
-_API_FIELDS = frozenset(("-f", "-F", "--field", "--raw-field", "--input"))
+_API_VALUES = frozenset(("--header", "--jq", "--template", "--hostname", "--cache", "--preview"))
+_API_FIELDS = frozenset(("--field", "--raw-field", "--input"))
+_API_SHORT_VALUES = "XfFHqtp"
 
 
 def basename(word: str) -> str:
@@ -183,26 +182,37 @@ def positionals_after(
     return None if need else rest
 
 
-def has_option(args: Sequence[str], names: Sequence[str]) -> bool:
+def short_letters(arg: str, value_letters: str) -> tuple[str, str]:
+    """The letters of a cluster of short flags, up to the first one that takes a value, and the
+    text that follows that letter in the word."""
+    for index, letter in enumerate(arg[1:], start=1):
+        if letter in value_letters:
+            return arg[1 : index + 1], arg[index + 1 :]
+    return arg[1:], ""
+
+
+def has_option(
+    args: Sequence[str], long_names: Sequence[str], short_names: str, value_letters: str
+) -> bool:
     for arg in args:
         if arg == "--":
             return False
-        for name in names:
-            if arg == name:
+        if arg.startswith("--"):
+            if arg.partition("=")[0] in long_names:
                 return True
-            if name.startswith("--") and arg.startswith(name + "="):
-                return True
-            if not name.startswith("--") and arg.startswith(name) and len(arg) > len(name):
+        elif arg.startswith("-") and len(arg) > 1:
+            letters, _ = short_letters(arg, value_letters)
+            if any(letter in letters for letter in short_names):
                 return True
     return False
 
 
 def carries_text(args: list[str]) -> bool:
-    return has_option(args, ("-b", "--body", "-F", "--body-file", "-t", "--title"))
+    return has_option(args, ("--body", "--body-file", "--title"), "bFt", "abFlmptBrR")
 
 
 def carries_comment(args: list[str]) -> bool:
-    return has_option(args, ("-c", "--comment"))
+    return has_option(args, ("--comment",), "c", "crR")
 
 
 def is_milestone_endpoint(path: str) -> bool:
@@ -213,32 +223,45 @@ def is_milestone_endpoint(path: str) -> bool:
     return all(segments[1:3]) and (len(segments) == 4 or segments[4].isdecimal())
 
 
+def api_option(args: Sequence[str], index: int) -> tuple[str, str, int]:
+    """What the word at `index` of a `gh api` command is: its kind, its value and its width."""
+    arg = args[index]
+    following = args[index + 1] if index + 1 < len(args) else ""
+    if not arg.startswith("-"):
+        return "path", arg, 1
+    if arg == "--method":
+        return "method", following, 2
+    if arg.startswith("--method="):
+        return "method", arg.partition("=")[2], 1
+    if arg in _API_FIELDS:
+        return "field", following, 2
+    if arg in _API_VALUES:
+        return "other", following, 2
+    if arg.startswith(("--field=", "--raw-field=", "--input=")):
+        return "field", arg.partition("=")[2], 1
+    if arg.startswith("--") or len(arg) == 1:
+        return "other", "", 1
+    letters, attached = short_letters(arg, _API_SHORT_VALUES)
+    last = letters[-1]
+    if last not in _API_SHORT_VALUES:
+        return "other", "", 1
+    kind = "method" if last == "X" else "field" if last in "fF" else "other"
+    return (kind, attached, 1) if attached else (kind, following, 2)
+
+
 def writes_through_api(args: list[str]) -> bool:
     path = ""
     method = ""
     field = False
     index = 0
     while index < len(args):
-        arg = args[index]
-        step = 1
-        if arg in ("-X", "--method"):
-            method = args[index + 1] if index + 1 < len(args) else ""
-            step = 2
-        elif arg.startswith("--method="):
-            method = arg[len("--method=") :]
-        elif arg.startswith("-X") and not arg.startswith("--"):
-            method = arg[2:]
-        elif arg in _API_FIELDS:
+        kind, value, step = api_option(args, index)
+        if kind == "path" and not path:
+            path = value
+        elif kind == "method":
+            method = value
+        elif kind == "field":
             field = True
-            step = 2
-        elif arg.startswith(("--field=", "--raw-field=", "--input=")) or (
-            arg[:2] in ("-f", "-F") and not arg.startswith("--")
-        ):
-            field = True
-        elif arg in _API_VALUES:
-            step = 2
-        elif not arg.startswith("-") and not path:
-            path = arg
         index += step
     written = field or method.upper() not in ("", "GET")
     return written and not is_milestone_endpoint(path)
