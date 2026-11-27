@@ -60,7 +60,7 @@
 
 - `check()`: 지금의 `--budget` 검사를 하고, API로 청구되는 호출이면 그 provider의 상한과 장부의 합을 견준다. 합이 상한에 닿았으면 `SpendCapReachedError`를 낸다. 이것은 `BudgetReachedError`의 하위라서 실행은 지금처럼 `stopped`가 되고 `run resume`으로 잇는다(결정 0046).
 - `add(cost)`: 지금처럼 명령의 합에 더하고, API로 청구되는 호출이면 장부에 한 줄을 쓴다. 구독으로 청구되는 호출은 쓰지 않는다.
-- 값을 모르는 답(사용량이 없는 답, 청구됐을 수 있는 실패)은 금액 없는 줄로 장부에 남는다. 상한은 아는 금액만 견주고, 이 일로 실행을 멈추지 않는다. `--budget`은 지금처럼 멈춘다(결정 0046). 한 번의 모르는 답 때문에 `audit`이 처음부터 다시 돌면 그 답보다 더 든다. `spend status`가 모르는 답의 수를 보여 준다.
+- 값을 모르는 답(사용량이 없는 답, 청구됐을 수 있는 실패)은 금액 없는 줄로 장부에 남는다. 상한은 아는 금액만 견주고, 이 일로 실행을 멈추지 않는다. `--budget`은 지금처럼 멈춘다(결정 0046). 한 번의 모르는 답 때문에 `audit`이 처음부터 다시 돌면 그 답보다 더 든다. `spend status`가 모르는 답의 수를 보여 준다. 청구됐을 수 있는 실패가 줄로 남는 것은 지금 `audit` 노드뿐이다. 일반 에이전트 노드와 `node chat`의 실패한 호출은 남지 않는다(#320).
 - 멈춘 이유: `spending cap of $30.00 for openai reached ($30.02 spent)`.
 
 **저장.** `<home>/spend.db`(SQLite). 표는 `spend(at, provider, usd, run_id, node_id, note)`와 `caps(provider, usd, set_at)`다. 연산마다 연결을 열어서 스레드와 프로세스가 여럿이어도 된다. `open_engine`이 장부를 `Engine`에 넘기므로 `run start|resume|rerun`, `node chat`, `bench scan`, `bench rerun`이 모두 거친다. `bench scan`과 `bench rerun`은 상한이 멈춘 첫 실행에서 묶음을 멈춘다.
