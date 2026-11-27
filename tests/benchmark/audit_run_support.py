@@ -58,6 +58,18 @@ class Sub:
     start: float
     end: float | None
     refused: bool = False
+    manual: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One call of the main agent and its answer, as the stored conversation holds them."""
+
+    name: str
+    args: dict[str, Any]
+    at: float
+    answered_at: float
+    content: str
 
 
 DEFAULT_SUBS = (
@@ -121,6 +133,7 @@ def record_audit_run(
     ledger: list[dict[str, Any]] | None = None,
     findings: list[dict[str, Any]] | None = None,
     flow: dict[str, Any] = FLOW_JSON,
+    calls: tuple[ToolCall, ...] | None = None,
 ) -> str:
     if project not in {known.name for known in store.list_projects()}:
         create_project(store, root / project, project)
@@ -150,7 +163,13 @@ def record_audit_run(
             cost_usd=node_cost,
         )
     )
-    write_conversation(store, run_id, model_calls, conversation_seconds)
+    write_conversation(
+        store,
+        run_id,
+        model_calls,
+        conversation_seconds,
+        verifier_calls(subs) if calls is None else calls,
+    )
     for number, sub in enumerate(subs, start=1):
         store.save_subagent(
             run_id,
@@ -173,20 +192,65 @@ def record_audit_run(
     return run_id
 
 
-def write_conversation(
-    store: LocalRunStore, run_id: str, model_calls: int, conversation_seconds: float
-) -> None:
-    def say(role: str, seconds: float) -> None:
-        store.append_message(
-            run_id, "audit", {"role": role, "content": role, "at": at(seconds).isoformat()}
-        )
+VERIFIER_TOOLS = (
+    ("candidate-verifier", "verify_candidates"),
+    ("record-verifier", "verify_records"),
+)
 
-    say("system", 0)
-    for number in range(1, model_calls + 1):
-        moment = conversation_seconds * number / model_calls
-        say("assistant", moment)
-        if number < model_calls:
-            say("tool", moment + 1)
+
+def reply_path(agent_id: str) -> str:
+    return f"/replies/{agent_id}.json"
+
+
+def verifier_calls(subs: tuple[Sub, ...]) -> tuple[ToolCall, ...]:
+    """The calls of the verifier tools that started the verifiers among `subs`, and the
+    spawn_subagent calls that started the ones marked manual."""
+    calls: list[ToolCall] = []
+    for prefix, tool in VERIFIER_TOOLS:
+        started = [s for s in subs if (s.agent_id or "").startswith(prefix) and not s.manual]
+        if started:
+            ids = [str(s.agent_id) for s in started]
+            lines = [f"{tool}: {len(ids)} verifiers ran: {len(ids)} applied"] + [
+                f"fp-{n} | {agent_id} | needs_validation | applied | {reply_path(agent_id)}"
+                for n, agent_id in enumerate(ids, start=1)
+            ]
+            opened = max(0.0, min(s.start for s in started) - 5)
+            closed = max(s.end or s.start for s in started) + 0.5
+            calls.append(ToolCall(tool, {"prompt": "verify"}, opened, closed, "\n".join(lines)))
+    for sub in subs:
+        if sub.manual:
+            args = {"role": "general", "prompt": "check it", "agent_id": sub.agent_id}
+            calls.append(
+                ToolCall(
+                    "spawn_subagent", args, max(0.0, sub.start - 1), (sub.end or sub.start), "{}"
+                )
+            )
+    return tuple(calls)
+
+
+def write_conversation(
+    store: LocalRunStore,
+    run_id: str,
+    model_calls: int,
+    conversation_seconds: float,
+    calls: tuple[ToolCall, ...] = (),
+) -> None:
+    regular = max(1, model_calls - len(calls))
+    messages: list[tuple[float, dict[str, Any]]] = [(0, {"role": "system", "content": "system"})]
+    for number in range(1, regular + 1):
+        moment = conversation_seconds * number / regular
+        messages.append((moment, {"role": "assistant", "content": "assistant"}))
+        if number < regular:
+            messages.append((moment + 1, {"role": "tool", "content": "tool"}))
+    for number, call in enumerate(calls, start=1):
+        call_id = f"call_{number}"
+        tool_call = {"id": call_id, "name": call.name, "args": call.args}
+        messages.append((call.at, {"role": "assistant", "content": "", "tool_calls": [tool_call]}))
+        messages.append(
+            (call.answered_at, {"role": "tool", "content": call.content, "tool_call_id": call_id})
+        )
+    for moment, message in sorted(messages, key=lambda item: item[0]):
+        store.append_message(run_id, "audit", {**message, "at": at(moment).isoformat()})
 
 
 def write_output(
