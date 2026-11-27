@@ -4,8 +4,6 @@ from dataclasses import dataclass
 
 from muninn.core.models import Billing
 
-BILLED_PROVIDERS = ("anthropic", "openai")
-
 _CAP_REASON = re.compile(r"spending cap of \$[\d.]+ for [a-z]+ reached \(\$[\d.]+ spent\)")
 
 
