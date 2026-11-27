@@ -7,18 +7,21 @@ from typing import Any
 import httpx2
 import openai
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from typer.testing import CliRunner
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
+from fake_api import fake_api
+from fake_codex import Reply
 from fakes import FakeProvider, ScriptedChatModel, chat_for
+from muninn.adapters.api import ApiProvider
 from muninn.adapters.checkpoints import open_checkpointer
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli.app import app
 from muninn.core.errors import ModelCallError
-from muninn.core.flow import load_flow
+from muninn.core.flow import ModelSpec, load_flow
 from muninn.core.models import Billing, Run, RunStatus
 from muninn.core.pricing import Price, Rates
 from muninn.core.results import RESULT_SCHEMAS
@@ -65,7 +68,23 @@ def address_without_scheme() -> ModelCallError:
     return on_the_wire(httpx2.UnsupportedProtocol("the request URL has no http:// or https://"))
 
 
-def fail_node(model: ScriptedChatModel, prompt: str, site: str, error: ModelCallError) -> None:
+def reply_that_cannot_be_read() -> Exception:
+    cut_off = Reply(200, b'{"id": "resp_1", "object": "response", "outp', "application/json")
+    with fake_api() as server:
+        server.replies.append(cut_off)
+        provider = ApiProvider(
+            "openai",
+            home=Path("unused-home"),
+            environ={"OPENAI_API_KEY": "not-a-real-key"},
+            base_url=f"{server.url}/v1",
+        )
+        model = provider.chat_model(ModelSpec.parse("openai:gpt-fake")).model
+        with pytest.raises((ModelCallError, ValueError), match=r"reply|Unterminated") as caught:
+            model.invoke([HumanMessage("hi")])
+    return caught.value
+
+
+def fail_node(model: ScriptedChatModel, prompt: str, site: str, error: Exception) -> None:
     before_respond, before_answer = model.respond, model.answer
 
     def respond(messages: Sequence[BaseMessage]) -> AIMessage:
@@ -140,6 +159,18 @@ def test_a_read_timeout_of_a_call_billed_to_an_api_leaves_a_line_of_unknown_cost
     env: Env, site: str
 ) -> None:
     fail_node(env.model, "LIST", site, read_timeout())
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    unknown = [line for line in lines(env.home) if line[2] is None]
+    assert unknown == [(run.id, "list", None)], f"one line with no amount for {site}"
+    assert "1 reply of unknown cost" in status()
+
+
+@pytest.mark.parametrize("site", [TOOL_CALLS, STRUCTURED_ANSWER])
+def test_a_200_reply_that_cannot_be_read_leaves_a_line_of_unknown_cost(env: Env, site: str) -> None:
+    fail_node(env.model, "LIST", site, reply_that_cannot_be_read())
 
     run = env.start()
 
