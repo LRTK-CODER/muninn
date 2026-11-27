@@ -14,6 +14,7 @@ from muninn.core.checks import Issue, SourceLines, check_result
 from muninn.core.flow import AgentNode
 from muninn.core.models import JsonObject
 from muninn.core.results import NodeResult, ResultInParts, parse_result
+from muninn.flow.failed_calls import may_have_been_billed
 from muninn.flow.ports import StructuredOutput
 from muninn.flow.transcript import Transcript
 
@@ -120,8 +121,7 @@ def _use_tools(
     by_name = {tool.name: tool for tool in tools}
     caller = chat_model.bind_tools(list(tools)) if tools else chat_model
     for _ in range(MAX_MODEL_CALLS):
-        transcript.allowance.check()
-        reply = caller.invoke(transcript.messages)
+        reply = _call_model(caller, transcript)
         if not isinstance(reply, AIMessage):
             raise AgentError(f"model returned {type(reply).__name__}, expected an AI message")
         transcript.add("assistant", reply)
@@ -263,9 +263,18 @@ def _asker(
     )
 
 
-def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
+def _call_model(model: Runnable[Any, Any], transcript: Transcript) -> Any:
     transcript.allowance.check()
-    answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
+    try:
+        return model.invoke(transcript.messages)
+    except Exception as error:
+        if may_have_been_billed(error):
+            transcript.forget_cost()
+        raise
+
+
+def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
+    answer = cast("dict[str, Any]", _call_model(ask, transcript))
     transcript.add("assistant", answer["raw"])
     return answer
 
