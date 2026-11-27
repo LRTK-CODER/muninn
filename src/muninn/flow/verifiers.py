@@ -352,6 +352,15 @@ class Started(Protocol):
     def failed(self) -> bool: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ReplyCheck:
+    """What a verifier's reply must be like: the shape, as text for the verifier, and the function
+    that says why a reply does not fit it, or None when the reply can be used."""
+
+    shape: str
+    misfit: Callable[[str], str | None]
+
+
 class Subagents(Protocol):
     def agent_ids(self) -> frozenset[str]: ...
 
@@ -359,17 +368,69 @@ class Subagents(Protocol):
         """The text of the attachments. Raises ValueError for one muninn cannot attach."""
         ...
 
-    def start_verifier(self, role: SubagentRole, message: str, agent_id: str) -> Started:
-        """Run a sub-agent whose reply must be one JSON value from the first reply."""
+    def start_verifier(
+        self, role: SubagentRole, message: str, agent_id: str, check: ReplyCheck
+    ) -> Started:
+        """Run a sub-agent whose reply must be one JSON value from the first reply, and that
+        `check` finds fit. A reply that it does not fit goes back to the sub-agent."""
         ...
+
+
+def _candidate_shape(fingerprint: str) -> str:
+    return (
+        "Return exactly one JSON object and no surrounding prose, with no code fence:\n"
+        '{"decision": "confirmed|needs_validation|rejected", "record": {...}}\n'
+        "where record exactly matches the decision's verdict branch of the schema. A corrected "
+        "record replaces the hunter's wording. Preserve the fingerprint "
+        f"{json.dumps(fingerprint)} for the same source-derived root cause.\n"
+        "muninn refuses a confirmed record in this audit, because no code runs here. Do not "
+        "execute: retain the exact missing capability as a needs_validation blocker, or give "
+        "rejected when the source refutes the trace."
+    )
+
+
+def _record_shape(fingerprint: str) -> str:
+    verified = json.dumps({"decision": "verified", "fingerprint": fingerprint})
+    return (
+        "Return exactly one JSON object and no surrounding prose, with no code fence, either:\n"
+        f"{verified}\n"
+        '{"decision": "replace", "reason": "...", "record": {...}}\n'
+        "A replacement record matches its confirmed, needs_validation or rejected schema branch "
+        f"and keeps the fingerprint {json.dumps(fingerprint)} for the same root cause."
+    )
+
+
+def _candidate_misfit(
+    reply: str, fingerprint: str, ledger: LedgerTools, agent_id: str
+) -> str | None:
+    """Why the reply of a candidate verifier is not one muninn can use: it is not of the shape, or
+    the ledger would refuse its record. A reply about another fingerprint is left to the summary."""
+    read = _read(reply, ReplyKind.CANDIDATE_VERIFIER)
+    if isinstance(read, str):
+        return read
+    if read.verdict.fingerprint != fingerprint:
+        return None
+    return ledger.reply_problem(reply, agent_id)
+
+
+def _record_misfit(reply: str, fingerprint: str, ledger: LedgerTools, agent_id: str) -> str | None:
+    read = _read(reply, ReplyKind.RECORD_VERIFIER)
+    return read if isinstance(read, str) else None
 
 
 @dataclass(frozen=True, slots=True)
 class _Tool:
+    """A verifier tool: its name, the role and ID prefix of its verifiers, the text for no target,
+    the text that gives a verifier the shape of its reply for a target's fingerprint, and the
+    function that says why a reply of that shape cannot be used, given the reply, the target's
+    fingerprint, the ledger and the verifier's ID."""
+
     name: str
     role: SubagentRole
     prefix: str
     nothing: str
+    shape: Callable[[str], str]
+    misfit: Callable[[str, str, LedgerTools, str], str | None]
 
 
 _CANDIDATES = _Tool(
@@ -377,12 +438,16 @@ _CANDIDATES = _Tool(
     "general",
     CANDIDATE_VERIFIER,
     "no fingerprint that a unit lists is without a record, so no verifier started",
+    _candidate_shape,
+    _candidate_misfit,
 )
 _RECORDS = _Tool(
     "verify_records",
     "research",
     RECORD_VERIFIER,
     "no record has the verdict needs_validation or confirmed, so no verifier started",
+    _record_shape,
+    _record_misfit,
 )
 
 
@@ -467,8 +532,10 @@ class Verifiers:
             "each target, runs them together, and returns one summary with a line for each: the "
             "fingerprint, the verifier's agent_id, its decision, whether muninn applied its reply "
             "or why not, and the path of its reply. muninn adds each target's own material to the "
-            "prompt, decides no verdict, and refuses a reply that is not one JSON value after two "
-            "send-backs."
+            "prompt, with the shape of the reply the verifier must give, so the prompt need not "
+            "state it. muninn decides no verdict. A reply that is not one JSON value of that "
+            "shape, or whose record muninn could not save, goes back to its verifier with the "
+            "reason, up to two times, and is reported when it is still wrong."
         )
         return [
             reply_tool(
@@ -503,7 +570,7 @@ class Verifiers:
         attached = self._subagents.attach(attachments or [])
         ids = self._ids(tool.prefix, len(targets))
         ran = self._start_all(
-            tool.role,
+            tool,
             [(target, agent_id) for target, agent_id in zip(targets, ids, strict=True)],
             prompt + attached.text,
         )
@@ -524,7 +591,7 @@ class Verifiers:
         return ids
 
     def _start_all(
-        self, role: SubagentRole, jobs: Sequence[tuple[Target, str]], shared: str
+        self, tool: _Tool, jobs: Sequence[tuple[Target, str]], shared: str
     ) -> list[_Ran]:
         """Run the verifiers of `jobs` together, and return them in the order given. An error
         that is not a failed model call, such as the budget or a usage limit, lets the others
@@ -534,10 +601,16 @@ class Verifiers:
 
         def work(job: tuple[Target, str]) -> _Ran | None:
             target, agent_id = job
+            fingerprint = target.fingerprint
+            shape = tool.shape(fingerprint)
+            check = ReplyCheck(
+                shape, lambda reply: tool.misfit(reply, fingerprint, self._ledger, agent_id)
+            )
+            message = (
+                f"{shared}\n\n{target.material}\n\nmuninn adds the shape of your reply:\n{shape}"
+            )
             try:
-                started = self._subagents.start_verifier(
-                    role, f"{shared}\n\n{target.material}", agent_id
-                )
+                started = self._subagents.start_verifier(tool.role, message, agent_id, check)
             except BaseException as error:  # noqa: BLE001
                 with lock:
                     errors.append(error)

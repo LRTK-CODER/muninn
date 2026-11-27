@@ -850,9 +850,9 @@ def test_two_calls_of_a_verifier_tool_in_one_reply_get_verifiers_with_their_own_
     both_chosen = threading.Barrier(2, timeout=5)
     original = _Subagents.start_verifier
 
-    def start_together(self: _Subagents, role: Any, message: str, agent_id: str) -> Any:
+    def start_together(self: _Subagents, role: Any, message: str, agent_id: str, check: Any) -> Any:
         both_chosen.wait()
-        return original(self, role, message, agent_id)
+        return original(self, role, message, agent_id, check)
 
     monkeypatch.setattr(_Subagents, "start_verifier", start_together)
     scripted(env)
