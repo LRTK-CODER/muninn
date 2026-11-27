@@ -68,3 +68,16 @@ def test_a_path_runs_to_the_next_delimiter_and_keeps_its_literal_characters() ->
 
 def test_trailing_sentence_punctuation_is_not_part_of_the_path() -> None:
     assert count_named_endpoints("GET /users.\nGET /users:\nGET /users/") == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- `GET`, `POST` `/users`",
+        "- **GET**, **POST** /users",
+        "- **GET**/**POST** `/users`",
+        "- `GET` / `POST`: /users",
+    ],
+)
+def test_methods_formatted_one_by_one_name_one_endpoint_each(text: str) -> None:
+    assert count_named_endpoints(text) == 2, text
