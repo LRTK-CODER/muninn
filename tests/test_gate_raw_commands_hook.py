@@ -584,3 +584,15 @@ def test_the_hook_is_registered_for_the_tools_it_judges_and_the_earlier_entry_st
     ]
     assert settings["enabledPlugins"]["pstack@cursor-plugins"] is True
     assert "Read(./benchmarks/dev/**)" in settings["permissions"]["deny"]
+
+
+@pytest.mark.parametrize("command", RAW_COMMANDS[POST])
+def test_the_refusal_for_a_post_says_how_the_text_and_its_evidence_are_given(
+    command: str,
+) -> None:
+    result = bash(command)
+
+    assert result.returncode == BLOCKED, command
+    assert "--body-file <message file>" in result.stderr, command
+    assert "--source <evidence file>" in result.stderr, command
+    assert "same gh arguments" not in result.stderr, command
