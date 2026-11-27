@@ -9,7 +9,7 @@ from devgates.post import PostRefusedError
 from devgates.round_flow import FlowError
 from devgates.round_integrity import files_of_rule, hash_file, resolve
 from devgates.round_model import Manifest, Verdict, make_slots
-from devgates.round_post import post_comment, post_text, rule_block, same_text, sha256_text
+from devgates.round_post import post_comment, post_text, rule_settings, same_text, sha256_text
 from devgates.round_read import read_round
 from devgates.round_start import RunLookup, start_round
 from devgates.round_store import (
@@ -55,7 +55,7 @@ def freeze(rule_file: Path, sources: Sequence[Path] = ()) -> Manifest:
         rule.issue,
         rule_file,
         [*(resolve(name) for name in files), *sources],
-        {"the ```round block of the rule": rule_block(text)},
+        {"the settings of the ```round block": rule_settings(text)},
     )
     if not same_text(text, comment.body):
         raise RefusedError(

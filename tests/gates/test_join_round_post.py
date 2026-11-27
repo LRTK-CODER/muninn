@@ -100,6 +100,21 @@ def test_a_measured_number_in_a_text_field_of_the_round_block_is_not_declared(
     assert not world.round_directory.exists(), "nothing was stored"
 
 
+def test_the_settings_of_the_round_block_are_declared_as_they_are_spelled(
+    world: World, fake_gh: FakeGh
+) -> None:
+    path = world.write_rule()
+    spelled = path.read_text().replace("ceiling_usd: 10", "ceiling_usd: 12.50")
+    spelled = spelled.replace("- 0.05\n", "- 0.050\n").replace("- '1'", "- '0.50'")
+    assert "12.50" in spelled and "0.050" in spelled and "0.50" in spelled
+    path.write_text(spelled)
+    world.gh_posts(RULE_URL)
+    world.comment_says(spelled)
+
+    assert main(["freeze", str(path)]) == 0
+    assert len(comment_calls(fake_gh)) == 1
+
+
 def read_round(world: World) -> None:
     world.freeze()
     assert world.start() == 0

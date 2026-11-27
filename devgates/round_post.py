@@ -5,11 +5,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from devgates.gh import GhError, gh
 from devgates.post import post
 from devgates.rule import BLOCK
 
 COMMENT_URL = re.compile(r"issuecomment-(\d+)")
+RUN_SETTINGS = ("command", "rounds", "parallel", "may_fail")
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,10 +52,37 @@ def fetch_comment(comment_id: int) -> Comment:
         raise GhError(f"gh api printed an unexpected comment: {error}") from error
 
 
-def rule_block(text: str) -> str:
-    """The ```round block of a rule file. Its numbers are set by the rule, not measured."""
+def _spelled(node: yaml.Node | None) -> list[str]:
+    """Every scalar under the node, as it is written in the file."""
+    if isinstance(node, yaml.ScalarNode):
+        return [str(node.value)]
+    if isinstance(node, yaml.SequenceNode):
+        return [text for item in node.value for text in _spelled(item)]
+    return []
+
+
+def rule_settings(text: str) -> str:
+    """What a rule sets, as it is spelled in its ```round block: the arguments of runs.command,
+    runs.rounds, runs.parallel, runs.may_fail, ceiling_usd and the number of each line of pass,
+    fail and floors. Those numbers are set by the rule, not measured. A sentence of the block
+    (act, no_floor) is not a setting and needs a source like the prose around it."""
     found = BLOCK.findall(text)
-    return found[0] if len(found) == 1 else ""
+    root = yaml.compose(found[0], Loader=yaml.SafeLoader) if len(found) == 1 else None
+    if not isinstance(root, yaml.MappingNode):
+        return ""
+    fields = {key.value: value for key, value in root.value if isinstance(key, yaml.ScalarNode)}
+    settings: list[str] = []
+    runs = fields.get("runs")
+    if isinstance(runs, yaml.MappingNode):
+        for key, value in runs.value:
+            if isinstance(key, yaml.ScalarNode) and key.value in RUN_SETTINGS:
+                settings += _spelled(value)
+    settings += _spelled(fields.get("ceiling_usd"))
+    for name in ("pass", "fail", "floors"):
+        lines = fields.get(name)
+        if isinstance(lines, yaml.SequenceNode):
+            settings += [_spelled(line)[-1] for line in lines.value if _spelled(line)]
+    return "\n".join(settings)
 
 
 def post_text(
