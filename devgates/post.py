@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,18 +12,59 @@ BODY_FILE_HINT = (
 )
 
 
-POSTING = frozenset(
+@dataclass(frozen=True, slots=True)
+class _Command:
+    """The short flags of a gh command as `gh <noun> <verb> --help` lists them: the ones that take
+    a value and the ones that do not."""
+
+    values: str
+    switches: str
+
+
+COMMANDS = {
+    ("issue", "create"): _Command("abFlmpRTt", "e"),
+    ("issue", "comment"): _Command("bFR", "ew"),
+    ("issue", "edit"): _Command("bFmRt", ""),
+    ("pr", "create"): _Command("aBbFHlmpRrTt", "defw"),
+    ("pr", "comment"): _Command("bFR", "ew"),
+    ("pr", "edit"): _Command("BbFmRt", ""),
+    ("pr", "review"): _Command("bFR", "acr"),
+}
+
+LONG_VALUES = frozenset(
     {
-        ("issue", "create"),
-        ("issue", "comment"),
-        ("issue", "edit"),
-        ("pr", "create"),
-        ("pr", "comment"),
-        ("pr", "edit"),
-        ("pr", "review"),
+        "assignee",
+        "base",
+        "blocked-by",
+        "blocking",
+        "body",
+        "body-file",
+        "head",
+        "label",
+        "milestone",
+        "parent",
+        "project",
+        "recover",
+        "reviewer",
+        "repo",
+        "template",
+        "title",
+        "type",
+    }
+    | {
+        f"{prefix}-{name}"
+        for prefix in ("add", "remove")
+        for name in (
+            "assignee",
+            "blocked-by",
+            "blocking",
+            "label",
+            "project",
+            "reviewer",
+            "sub-issue",
+        )
     }
 )
-
 
 EDITS = frozenset({("issue", "edit"), ("pr", "edit")})
 
@@ -79,14 +120,33 @@ def _refusal(unsourced: list[Finding], *, sources_given: bool) -> str:
     return "\n".join(lines)
 
 
-def _split(argument: str) -> tuple[str, str | None]:
-    """A flag and the value stuck to it in `--flag=value` or `-Fvalue`, if any."""
-    if argument.startswith("--"):
-        flag, equals, value = argument.partition("=")
-        return (flag, value) if equals else (argument, None)
-    if len(argument) > 2 and argument[:2] in ("-F", "-t", "-b"):
-        return argument[:2], argument[2:]
-    return argument, None
+def _flags(arguments: Sequence[str]) -> Iterator[tuple[str, str | None]]:
+    """Each flag of a posting command as gh reads it, with its value when it takes one. A short
+    flag that is not alone, such as the cluster -cF, is refused because gh may read it in more than
+    one way."""
+    command = COMMANDS[(arguments[0], arguments[1])]
+    remaining = iter(arguments[2:])
+    for argument in remaining:
+        if argument.startswith("--") and len(argument) > 2:
+            name, equals, attached = argument.partition("=")
+            if equals:
+                yield name, attached
+            else:
+                yield name, next(remaining, None) if name[2:] in LONG_VALUES else None
+        elif argument.startswith("-") and len(argument) > 1:
+            letter, rest = argument[1], argument[2:]
+            if letter in command.values:
+                if not rest:
+                    yield f"-{letter}", next(remaining, None)
+                else:
+                    yield f"-{letter}", rest[1:] if rest.startswith("=") else rest
+            elif letter in command.switches and not rest:
+                yield f"-{letter}", None
+            else:
+                raise PostRefusedError(
+                    f"refused: the gate cannot read the short flags {argument} for sure. "
+                    f"{BODY_FILE_HINT}"
+                )
 
 
 UNREADABLE_FLAGS = frozenset(
@@ -114,11 +174,11 @@ def _refuse_text_the_check_cannot_read(flag: str) -> PostRefusedError:
 
 
 def _require_posting(arguments: Sequence[str]) -> None:
-    if tuple(arguments[:2]) not in POSTING:
+    if tuple(arguments[:2]) not in COMMANDS:
         shown = " ".join(arguments[:2]) or "(nothing)"
         raise PostRefusedError(
             f"refused: gh {shown} is not one of the commands that post a text "
-            f"({', '.join(' '.join(command) for command in sorted(POSTING))}). "
+            f"({', '.join(' '.join(command) for command in sorted(COMMANDS))}). "
             "A merge goes through python -m devgates.merge."
         )
 
@@ -142,13 +202,10 @@ def _documents(arguments: Sequence[str]) -> _Documents:
     _require_posting(arguments)
     bodies: list[str] = []
     title: str | None = None
-    remaining = iter(arguments)
-    for argument in remaining:
-        flag, value = _split(argument)
+    for flag, value in _flags(arguments):
         if flag in UNREADABLE_FLAGS or flag.startswith("--fill"):
             raise _refuse_text_the_check_cannot_read(flag)
         if flag in ("--body-file", "-F", "--title", "-t"):
-            value = value if value is not None else next(remaining, None)
             if value is None:
                 raise PostRefusedError(f"refused: {flag} has no value. {BODY_FILE_HINT}")
             if flag in ("--body-file", "-F"):
