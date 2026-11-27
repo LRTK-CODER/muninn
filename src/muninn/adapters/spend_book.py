@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from muninn.core.errors import SpendBookError
 from muninn.core.spend import Payer, ProviderSpend
 
 SCHEMA = """
@@ -33,18 +34,25 @@ def _now() -> str:
 
 class LocalSpendBook:
     """The spending book at `<home>/spend.db`. Every operation opens its own connection, so the
-    threads of one command and several commands at once can use it."""
+    threads of one command and several commands at once can use it. The file is first touched by
+    the first operation, so a run that never charges an API never needs it."""
 
     def __init__(self, home: Path) -> None:
         self._path = home / "spend.db"
-        home.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            conn.executescript(SCHEMA)
+        self._ready = False
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._path, timeout=BUSY_SECONDS)) as conn, conn:
-            yield conn
+        try:
+            if not self._ready:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self._path, timeout=BUSY_SECONDS)) as conn, conn:
+                if not self._ready:
+                    conn.executescript(SCHEMA)
+                    self._ready = True
+                yield conn
+        except (sqlite3.Error, OSError) as error:
+            raise SpendBookError(f"cannot use the spending book {self._path}: {error}") from error
 
     def cap(self, provider: str) -> float | None:
         with self._connect() as conn:
