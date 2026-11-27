@@ -32,7 +32,7 @@ from muninn.core.errors import (
     ToolUnavailableError,
     UsageLimitError,
 )
-from muninn.core.flow import AuditNode
+from muninn.core.flow import AuditNode, ModelSpec
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
 from muninn.core.results import (
@@ -552,7 +552,13 @@ class _Meter:
 
     def open_subagent(self, name: str, number: int, model: SubagentModel) -> Transcript:
         with self._lock:
-            transcript = self._conversations[MAIN].subagent(number, model.price, model.chat.usage)
+            transcript = self._conversations[MAIN].subagent(
+                number,
+                model.price,
+                model.chat.usage,
+                ModelSpec.parse(model.spec).provider,
+                model.chat.billing,
+            )
             self._conversations[name] = transcript
             return transcript
 

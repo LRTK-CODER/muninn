@@ -55,6 +55,14 @@ class BudgetReachedError(Exception):
     pass
 
 
+class SpendCapReachedError(BudgetReachedError):
+    pass
+
+
+class SpendBookError(Exception):
+    pass
+
+
 class ModelCallError(Exception):
     pass
 

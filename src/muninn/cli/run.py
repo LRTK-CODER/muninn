@@ -17,6 +17,7 @@ from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.paths import muninn_home, user_tools_dir
 from muninn.adapters.prices import load_prices
 from muninn.adapters.run_store import LocalRunStore
+from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli.audit_output import (
     audit_without_findings,
     export_output_folder,
@@ -429,6 +430,7 @@ def open_engine(
             tool_runner=DockerToolRunner(on_pull=_announce_pull),
             prices=prices,
             budget=budget,
+            spend_book=LocalSpendBook(muninn_home()),
             agent_engine=LangChainAgentEngine(),
             skill_scripts=NodeSkillScripts,
         )
