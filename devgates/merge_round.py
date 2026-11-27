@@ -1,7 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from devgates.merge_git import exists_at, has_ref, merge_base_of_commits, patch_id_outside_documents
+from devgates.merge_git import exists_at, has_ref, same_code
 from devgates.merge_model import ChangedFile, RoundFact
 from devgates.merge_records import RecordError
 from devgates.paths import gates_home
@@ -36,7 +36,7 @@ def _frozen(manifest: Manifest) -> datetime:
         ) from error
 
 
-def newest_round_fact(repo: Path, base_oid: str, branch: str) -> RoundFact | None:
+def newest_round_fact(repo: Path, base_oid: str, head: str, branch: str) -> RoundFact | None:
     """The newest round whose rule names the branch in merge_gate: by frozen_at, which has whole
     seconds, and within the same second by the id of the rule comment, which GitHub counts up."""
     manifests = [
@@ -51,17 +51,15 @@ def newest_round_fact(repo: Path, base_oid: str, branch: str) -> RoundFact | Non
     directory, manifest = max(naming, key=lambda found: (_frozen(found[1]), found[1].comment_id))
     verdict = _read_verdict(directory)
     commit = manifest.commit
-    patch_id = None
+    same = None
     if commit is not None and has_ref(repo, commit):
-        patch_id = patch_id_outside_documents(
-            repo, merge_base_of_commits(repo, base_oid, commit), commit
-        )
+        same = same_code(repo, base_oid, commit, head)
     return RoundFact(
         name=manifest.name,
         frozen_at=manifest.frozen_at,
         verdict=verdict.result if verdict else None,
         commit=commit,
-        commit_patch_id=patch_id,
+        same_code=same,
     )
 
 

@@ -99,7 +99,7 @@ def review_again_rule(facts: MergeFacts) -> Refusal | None:
     if not review_needed(facts):
         return None
     only = reviewed(facts)
-    if len(only) == 1 and only[0].patch_id != facts.head_patch_id and not stand_ins(facts):
+    if len(only) == 1 and only[0].number in facts.other_code_reviews and not stand_ins(facts):
         return Refusal(
             "review_again",
             f"the diff outside documents changed after the only review (record {only[0].number})",
@@ -167,7 +167,7 @@ def round_verdict_rule(facts: MergeFacts) -> Refusal | None:
             "a pass",
             "do not merge; the owner may merge on GitHub without the verdict",
         )
-    if found.commit is None or found.commit_patch_id is None:
+    if found.commit is None or found.same_code is None:
         return Refusal(
             "round_verdict",
             f"round {found.name} passed, but its measured commit "
@@ -175,7 +175,7 @@ def round_verdict_rule(facts: MergeFacts) -> Refusal | None:
             "the code is the code that was measured",
             "fetch the measured commit, or freeze a new round on the code of this branch",
         )
-    if found.commit_patch_id != facts.head_patch_id:
+    if not found.same_code:
         return Refusal(
             "round_verdict",
             f"the code outside documents changed after round {found.name} measured "

@@ -36,14 +36,13 @@ def checks(*exit_codes: int, commit: str = HEAD) -> ChecksRecord:
 def review(
     number: int,
     outcome: ReviewOutcome = "reviewed",
-    patch_id: str = "p1",
     reason: str = "",
 ) -> ReviewRecord:
     return ReviewRecord(
         number=number,
         branch="feat/x",
         head=HEAD,
-        patch_id=patch_id,
+        patch_id="p1",
         at="2026-11-27T20:00:00+00:00",
         exit_code=0 if outcome == "reviewed" else 1,
         first_line="OpenAI Codex v0.167.0",
@@ -58,7 +57,6 @@ def facts(**changes: object) -> MergeFacts:
         branch="feat/x",
         head=HEAD,
         files=(ChangedFile("src/muninn/core/a.py", 10, 2),),
-        head_patch_id="p1",
         checks=checks(0, 0, 0, 0, 0),
         reviews=(),
         only_tests_commits=(),
@@ -204,7 +202,7 @@ def test_a_review_present_lets_a_flow_change_through() -> None:
 
 
 def test_review_refuses_a_second_time_when_the_diff_changed_after_the_only_review() -> None:
-    subject = facts(files=flow_change(), reviews=(review(1),), head_patch_id="p2")
+    subject = facts(files=flow_change(), reviews=(review(1),), other_code_reviews=frozenset({1}))
 
     refused = decide(subject)
 
@@ -215,8 +213,8 @@ def test_review_refuses_a_second_time_when_the_diff_changed_after_the_only_revie
 def test_two_reviews_need_nothing_more_whatever_the_diff_became() -> None:
     subject = facts(
         files=flow_change(),
-        reviews=(review(1), review(2, patch_id="p2")),
-        head_patch_id="p3",
+        reviews=(review(1), review(2)),
+        other_code_reviews=frozenset({1, 2}),
     )
 
     assert decide(subject) == []
@@ -226,14 +224,14 @@ def test_a_failed_second_try_does_not_count_as_the_second_review() -> None:
     subject = facts(
         files=flow_change(),
         reviews=(review(1), review(2, outcome="failed", reason="login failed")),
-        head_patch_id="p2",
+        other_code_reviews=frozenset({1}),
     )
 
     assert rules_refused(subject) == {"review_again"}
 
 
 def test_a_review_needed_no_longer_asks_for_a_second_one_when_the_diff_is_the_same() -> None:
-    assert decide(facts(files=flow_change(), reviews=(review(1),), head_patch_id="p1")) == []
+    assert decide(facts(files=flow_change(), reviews=(review(1),))) == []
 
 
 def test_a_usage_limit_record_stands_in_and_the_notice_names_the_reason() -> None:
@@ -250,7 +248,7 @@ def test_a_usage_limit_after_one_review_stands_in_for_the_second() -> None:
     subject = facts(
         files=flow_change(),
         reviews=(review(1), review(2, outcome="usage_limit", reason="usage limit")),
-        head_patch_id="p2",
+        other_code_reviews=frozenset({1}),
     )
 
     assert decide(subject) == []
@@ -261,7 +259,7 @@ def test_a_usage_limit_before_the_review_that_ran_does_not_stand_in_for_a_second
     subject = facts(
         files=flow_change(),
         reviews=(review(1, outcome="usage_limit", reason="usage limit"), review(2)),
-        head_patch_id="p2",
+        other_code_reviews=frozenset({2}),
     )
 
     assert rules_refused(subject) == {"review_again"}

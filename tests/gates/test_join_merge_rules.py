@@ -11,7 +11,7 @@ def round_fact(**changes: object) -> RoundFact:
         frozen_at="2026-11-27T06:00:00Z",
         verdict="pass",
         commit="c" * 40,
-        commit_patch_id="p1",
+        same_code=True,
     )
     return replace(base, **changes)  # type: ignore[arg-type]
 
@@ -65,21 +65,21 @@ def test_a_round_with_no_stored_verdict_refuses_and_says_to_read_it() -> None:
 def test_a_pass_whose_measured_code_differs_from_the_head_refuses_and_says_the_code_changed() -> (
     None
 ):
-    [reason] = refused_by(with_round(commit_patch_id="other"), "round_verdict")
+    [reason] = refused_by(with_round(same_code=False), "round_verdict")
 
     assert "probe-314" in reason
     assert "changed after" in reason
 
 
 def test_a_pass_whose_measured_commit_cannot_be_found_refuses() -> None:
-    [reason] = refused_by(with_round(commit_patch_id=None), "round_verdict")
+    [reason] = refused_by(with_round(same_code=None), "round_verdict")
 
     assert "probe-314" in reason
     assert "measured commit" in reason
 
 
 def test_a_pass_with_no_measured_commit_refuses() -> None:
-    assert refused_by(with_round(commit=None, commit_patch_id=None), "round_verdict")
+    assert refused_by(with_round(commit=None, same_code=None), "round_verdict")
 
 
 def test_a_change_to_an_existing_flow_with_no_round_for_the_branch_is_refused() -> None:

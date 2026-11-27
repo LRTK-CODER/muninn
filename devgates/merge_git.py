@@ -117,3 +117,26 @@ def patch_id_outside_documents(repo: Path, base_commit: str, head: str) -> str:
     diff = git(repo, "diff", "--no-renames", "--no-ext-diff", base_commit, head, "--", *paths)
     printed = git(repo, "patch-id", "--verbatim", stdin=diff).split()
     return printed[0] if printed else EMPTY_PATCH_ID
+
+
+def same_code(repo: Path, base_oid: str, earlier: str, head: str) -> bool:
+    """Whether the code outside documents of two commits is the same. A patch id leaves out where a
+    hunk stands, so while both commits start from the same merge base the trees of the changed
+    paths are compared. The patch id is the test only when a rebase moved the merge base."""
+    earlier_base = merge_base_of_commits(repo, base_oid, earlier)
+    head_base = merge_base_of_commits(repo, base_oid, head)
+    if earlier_base != head_base:
+        return patch_id_outside_documents(repo, earlier_base, earlier) == (
+            patch_id_outside_documents(repo, head_base, head)
+        )
+    paths = sorted(
+        {
+            f":(top,literal){file.path}"
+            for commit in (earlier, head)
+            for file in changed_files(repo, earlier_base, commit)
+            if not is_document(file.path)
+        }
+    )
+    if not paths:
+        return True
+    return git(repo, "diff", "--name-only", "--no-renames", earlier, head, "--", *paths) == ""
