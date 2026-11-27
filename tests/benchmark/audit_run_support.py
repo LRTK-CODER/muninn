@@ -26,7 +26,7 @@ START = datetime(2026, 11, 27, 0, 10, 39, tzinfo=UTC)
 RUN_ID = "20261127-001039-a825"
 OTHER_RUN_ID = "20261127-003735-9f59"
 
-FLOW_JSON = {
+FLOW_JSON: dict[str, Any] = {
     "name": "audit",
     "model": "openai:gpt-6-luna",
     "nodes": [
@@ -119,7 +119,7 @@ def record_audit_run(
     flow: dict[str, Any] = FLOW_JSON,
 ) -> str:
     if project not in {known.name for known in store.list_projects()}:
-        create_project(store, root, project)
+        create_project(store, root / project, project)
     store.create_run(
         Run(
             id=run_id,

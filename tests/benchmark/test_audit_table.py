@@ -1,0 +1,237 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from audit_fixtures import ALL_REFS
+from benchmark.audit_run_support import (
+    OTHER_RUN_ID,
+    RUN_ID,
+    Sub,
+    deferred_unit,
+    record_audit_run,
+)
+from benchmarks.audit.cli import main
+from muninn.adapters.run_store import LocalRunStore
+from muninn.core.models import NodeRun, NodeStatus
+
+FIRST_TABLE = """\
+| | demo | shynet |
+|---|---|---|
+| run | `20261127-001039-a825` | `20261127-003735-9f59` |
+| time | 14.7 min | 15.0 min |
+| `needs_validation` records | 2 | 2 |
+| model calls of the main agent | 3 | 5 |
+| sub-agents | 8 | 2 |
+| cost | $0.29 (api) | $0.26 (api) |
+| units deferred for the limit | 2 | 1 |
+| end | `incomplete` | `incomplete` |
+"""
+
+SECOND_TABLE = """\
+| | demo | shynet |
+|---|---|---|
+| candidate validation | 2 verifiers in 1.8 min | 1 verifier in 1.0 min |
+| record verification | 2 verifiers in 0.8 min | none |
+"""
+
+
+@pytest.fixture
+def store(muninn_home: Path) -> LocalRunStore:
+    return LocalRunStore(muninn_home)
+
+
+@pytest.fixture
+def two_runs(store: LocalRunStore, tmp_path: Path) -> None:
+    record_audit_run(store, tmp_path)
+    record_audit_run(
+        store,
+        tmp_path,
+        run_id=OTHER_RUN_ID,
+        project="shynet",
+        model_calls=5,
+        conversation_seconds=900,
+        node_cost=0.26,
+        subs=(Sub("candidate-verifier-1", 100, 160), Sub("hunter-a", 10, 50)),
+        ledger=[deferred_unit("unit-1", ALL_REFS[0], "hunting_time_over")],
+    )
+
+
+def write_answer(
+    folder: Path, *, reference: str, pairs: int, unpaired_a: int, unpaired_b: int
+) -> Path:
+    folder.mkdir(parents=True)
+    (folder / "assignment.json").write_text(json.dumps({"reference": reference}), encoding="utf-8")
+    answer = {
+        "pairs": [{"a": f"A{n}", "b": f"B{n}", "reason": "same"} for n in range(1, pairs + 1)],
+        "unpaired_a": [f"A{n}" for n in range(pairs + 1, pairs + unpaired_a + 1)],
+        "unpaired_b": [f"B{n}" for n in range(pairs + 1, pairs + unpaired_b + 1)],
+    }
+    path = folder / "answer.txt"
+    path.write_text(f"```json\n{json.dumps(answer, indent=1)}\n```\n", encoding="utf-8")
+    return path
+
+
+def test_table_prints_one_column_for_each_run_and_then_what_the_verifier_tools_did(
+    two_runs: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["table", RUN_ID, OTHER_RUN_ID]) == 0
+
+    assert capsys.readouterr().out == FIRST_TABLE + "\n" + SECOND_TABLE
+
+
+def test_table_fills_the_matcher_rows_only_for_the_run_that_has_an_answer(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=2, unpaired_b=1)
+
+    assert main(["table", RUN_ID, OTHER_RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "| leads matched | 1 of 3 | n/a |" in lines
+    assert "| records that match no lead | 1 | n/a |" in lines
+    assert (
+        lines.index("| leads matched | 1 of 3 | n/a |")
+        == lines.index("| time | 14.7 min | 15.0 min |") + 1
+    )
+
+
+def test_table_reads_the_leads_from_list_b_when_the_reference_is_list_b(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = write_answer(tmp_path / "match", reference="B", pairs=1, unpaired_a=1, unpaired_b=4)
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 0
+
+    out = capsys.readouterr().out
+    assert "| leads matched | 1 of 5 |" in out
+    assert "| records that match no lead | 1 |" in out
+
+
+def test_table_leaves_the_matcher_rows_out_without_an_answer(
+    two_runs: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["table", RUN_ID]) == 0
+
+    out = capsys.readouterr().out
+    assert "leads matched" not in out
+    assert "match no lead" not in out
+
+
+def test_table_refuses_an_answer_that_does_not_list_the_records_of_the_run(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=3)
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"error: the answer lists 4 records of this run, and run {RUN_ID} has 2 needs_validation "
+        "records\n"
+    )
+
+
+def test_table_refuses_an_answer_file_with_no_assignment_beside_it(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=1)
+    (answer.parent / "assignment.json").unlink()
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+def test_table_refuses_an_answer_that_holds_no_json(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=1)
+    answer.write_text("I could not pair these.\n", encoding="utf-8")
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    assert (
+        capsys.readouterr().err
+        == f"error: {answer} holds no JSON object that is a matcher answer\n"
+    )
+
+
+def test_table_refuses_a_match_for_a_run_it_does_not_print(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=1)
+
+    assert main(["table", RUN_ID, "--match", f"{OTHER_RUN_ID}={answer}"]) == 1
+
+    assert (
+        capsys.readouterr().err
+        == f"error: --match names run {OTHER_RUN_ID}, which is not in the table\n"
+    )
+
+
+def test_table_says_n_a_for_a_run_with_no_result_and_no_ledger(
+    store: LocalRunStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path, result=None)
+    (store.node_output(RUN_ID, "audit") or tmp_path).joinpath("coverage-ledger.json").unlink()
+
+    assert main(["table", RUN_ID]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "| `needs_validation` records | n/a |" in lines
+    assert "| units deferred for the limit | n/a |" in lines
+    assert "| end | no result |" in lines
+
+
+@pytest.mark.parametrize(
+    "arguments", [["table", "20261127-999999-ffff"], ["facts", "20261127-999999-ffff"]]
+)
+def test_an_unknown_run_id_exits_1_with_one_line(
+    store: LocalRunStore, arguments: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(arguments) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "error: run 20261127-999999-ffff does not exist\n"
+
+
+def test_a_run_with_no_audit_node_exits_1_with_one_line(
+    store: LocalRunStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path)
+    store.save_node_run(
+        NodeRun(
+            run_id=RUN_ID, node_id="audit", position=0, kind="agent", status=NodeStatus.SUCCEEDED
+        )
+    )
+
+    assert main(["table", RUN_ID]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", f"error: run {RUN_ID} has no audit node\n")
+
+
+def test_facts_prints_the_record_of_the_run_as_json(
+    two_runs: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["facts", RUN_ID]) == 0
+
+    facts: dict[str, Any] = json.loads(capsys.readouterr().out)
+    assert facts["project"] == "demo"
+    assert facts["run_id"] == RUN_ID
+    assert facts["options"] == {
+        "model": "openai:gpt-6-luna",
+        "bookkeeping": "muninn",
+        "hunting_minutes": 10.0,
+        "max_subagents": 8,
+        "critic_rounds": 2,
+    }
+    assert facts["records"] == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
+    assert facts["cost"] == "$0.29 (api)"
+    assert facts["deferred_units"] == 2
+    assert facts["candidate_verifiers"] == {"verifiers": 2, "seconds": 107.0}
+    assert facts["phases"][0] == {"name": "reconnaissance", "starts_at": 18.0, "ends_at": 71.0}
