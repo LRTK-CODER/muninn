@@ -573,3 +573,18 @@ def test_giving_the_result_again_after_a_chat_gives_no_short_list_issue(env: Env
 
     assert answer.issues == []
     assert len(answer.result["endpoints"]) == 3
+
+
+def test_a_tie_of_issues_keeps_the_endpoints_answer_with_more_entries(env: Env) -> None:
+    endpoints_flow(env, 12)
+    seen = script(env, "ENDPOINTS", {"endpoints": []}, routes_listed(9))
+
+    run_id = run(env)
+
+    assert len(seen) == 3
+    assert env.store.read_node_result(run_id, "endpoints") == {
+        "schema": "endpoints/2",
+        **routes_listed(9),
+    }
+    [issue] = env.store.read_node_issues(run_id, "endpoints")
+    assert "names 12 endpoints" in issue["message"]
