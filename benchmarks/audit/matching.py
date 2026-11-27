@@ -42,6 +42,15 @@ def read_matching(answer_file: Path, run: AuditRun) -> Matching:
     is the reference. The answer must list every needs_validation record of the run."""
     answer = _answer(answer_file)
     reference = _reference(answer_file.parent / ASSIGNMENT_FILE)
+    named = [
+        *(pair.a for pair in answer.pairs),
+        *(pair.b for pair in answer.pairs),
+        *answer.unpaired_a,
+        *answer.unpaired_b,
+    ]
+    twice = sorted({note for note in named if named.count(note) > 1})
+    if twice:
+        raise AuditRunError(f"the answer names note {twice[0]} more than once")
     matched = len(answer.pairs)
     if reference == "A":
         leads, records = matched + len(answer.unpaired_a), matched + len(answer.unpaired_b)

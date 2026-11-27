@@ -130,9 +130,7 @@ def read_audit_run(store: LocalRunStore, run_id: str) -> AuditRun:
         model_calls=sum(1 for message in messages if message["role"] == "assistant"),
         cost=run_cost_text(store, run_id),
         deferred_units=_deferred_units(store.node_output(run_id, node_id)),
-        refused_hunters=None
-        if output is None or output.hunting is None
-        else output.hunting.refused_hunters,
+        refused_hunters=_refused(output),
         candidate_verifiers=_verifier_use(subagents, CANDIDATE_VERIFIER),
         record_verifiers=_verifier_use(subagents, RECORD_VERIFIER),
         phases=_phases(spans),
