@@ -36,15 +36,24 @@ def _frozen(manifest: Manifest) -> datetime:
         ) from error
 
 
+def _round_directories() -> list[Path]:
+    """A folder that is not there means no rounds. One that cannot be listed is an error, because
+    `glob` would give nothing for it and a round that decided fail would be left out."""
+    rounds = gates_home() / "rounds"
+    try:
+        if not rounds.exists():
+            return []
+        return sorted(path for path in rounds.iterdir() if (path / "manifest.json").is_file())
+    except OSError as error:
+        raise RecordError(
+            f"the folder of the rounds {rounds} cannot be listed: {error!r}"
+        ) from error
+
+
 def newest_round_fact(repo: Path, base_oid: str, head: str, branch: str) -> RoundFact | None:
     """The newest round whose rule names the branch in merge_gate: by frozen_at, which has whole
     seconds, and within the same second by the id of the rule comment, which GitHub counts up."""
-    manifests = [
-        (directory, _read_manifest(directory))
-        for directory in sorted(
-            path.parent for path in (gates_home() / "rounds").glob("*/manifest.json")
-        )
-    ]
+    manifests = [(directory, _read_manifest(directory)) for directory in _round_directories()]
     naming = [found for found in manifests if found[1].rule.merge_branch == branch]
     if not naming:
         return None
