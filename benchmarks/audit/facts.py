@@ -11,7 +11,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.common import run_cost_text
 from muninn.core.errors import RunNotFoundError
 from muninn.core.flow import AuditNode, Flow
-from muninn.core.models import SubagentRun
+from muninn.core.models import SubagentRun, SubagentStatus
 from muninn.core.results import AuditOutput
 from muninn.flow.hunting import is_deferred_for_the_limit
 
@@ -19,6 +19,7 @@ LEDGER_FILE = "coverage-ledger.json"
 FINDINGS_FILE = "findings.json"
 CANDIDATE_VERIFIER = "candidate-verifier"
 RECORD_VERIFIER = "record-verifier"
+NOT_STARTED = "the sub-agent did not start"
 
 KINDS = (
     ("recon", re.compile(r"^recon")),
@@ -201,7 +202,14 @@ def _spans(subagents: list[SubagentRun], zero: datetime | None) -> list[tuple[st
             ((sub.finished_at or sub.started_at) - zero).total_seconds(),
         )
         for sub in subagents
+        if not _was_refused(sub)
     ]
+
+
+def _was_refused(sub: SubagentRun) -> bool:
+    """muninn saves a hunter that reached a free slot after the hunting time as a failed record
+    whose times are the moment of the refusal."""
+    return sub.status is SubagentStatus.FAILED and (sub.error or "").startswith(NOT_STARTED)
 
 
 def _phases(spans: list[tuple[str, float, float]]) -> tuple[PhaseTime, ...]:
