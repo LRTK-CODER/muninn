@@ -11,9 +11,10 @@ from devgates.gh import GhError, gh
 from devgates.merge_git import (
     GitError,
     changed_files,
+    fetch_base,
     git,
     has_ref,
-    merge_base,
+    merge_base_of_commits,
     patch_id_outside_documents,
     toplevel,
 )
@@ -23,7 +24,7 @@ from devgates.merge_rules import decide, notices
 from devgates.paths import gates_home
 
 UV_VARIABLE = "DEVGATES_UV"
-PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName"
+PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName,baseRefOid"
 PYTEST_FAILED_EXIT_CODES = (1, 2)
 ALLOWED_EXTRA_ARGUMENTS = ("--delete-branch", "-d")
 
@@ -35,6 +36,7 @@ class PullRequest:
     branch: str
     head: str
     base: str
+    base_oid: str
 
 
 def read_pull_request(reference: str) -> PullRequest:
@@ -45,6 +47,7 @@ def read_pull_request(reference: str) -> PullRequest:
         branch=raw["headRefName"],
         head=raw["headRefOid"],
         base=raw["baseRefName"],
+        base_oid=raw["baseRefOid"],
     )
 
 
@@ -54,6 +57,17 @@ def ensure_head(repo: Path, pull_request: PullRequest) -> None:
     git(repo, "fetch", "origin", f"pull/{pull_request.number}/head")
     if not has_ref(repo, pull_request.head):
         raise GitError(f"the head commit {pull_request.head[:12]} is not in this repository")
+
+
+def ensure_base(repo: Path, pull_request: PullRequest) -> None:
+    if has_ref(repo, pull_request.base_oid):
+        return
+    fetch_base(repo, pull_request.base)
+    if not has_ref(repo, pull_request.base_oid):
+        raise GitError(
+            f"the base commit {pull_request.base_oid[:12]} of {pull_request.base} is not in this "
+            "repository and `git fetch origin` did not bring it"
+        )
 
 
 def is_test_file(path: str) -> bool:
@@ -120,7 +134,8 @@ def only_tests_facts(
 
 def build_facts(repo: Path, pull_request: PullRequest) -> MergeFacts:
     ensure_head(repo, pull_request)
-    base_commit = merge_base(repo, pull_request.base, pull_request.head)
+    ensure_base(repo, pull_request)
+    base_commit = merge_base_of_commits(repo, pull_request.base_oid, pull_request.head)
     return MergeFacts(
         title=pull_request.title,
         branch=pull_request.branch,

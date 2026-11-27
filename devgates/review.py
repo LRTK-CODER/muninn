@@ -8,6 +8,7 @@ from pathlib import Path
 from devgates.merge_git import (
     GitError,
     current_branch,
+    fetch_base,
     head_commit,
     is_clean,
     merge_base,
@@ -108,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
                 "reviewed. Commit or stash them, then run `uv run python -m devgates.review`."
             )
         head = head_commit(folder)
+        fetch_base(folder, base)
         patch_id = patch_id_outside_documents(folder, merge_base(folder, base, head), head)
     except GitError as error:
         return refuse(str(error))

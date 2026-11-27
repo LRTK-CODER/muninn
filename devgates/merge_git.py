@@ -58,8 +58,20 @@ def resolve_base(repo: Path, base: str) -> str:
     return remote if has_ref(repo, remote) else base
 
 
+def fetch_base(repo: Path, base: str) -> None:
+    """Bring the remote's copy of the base up to date. With no remote the local branch is used."""
+    try:
+        git(repo, "fetch", "--quiet", "origin", base)
+    except GitError:
+        return
+
+
 def merge_base(repo: Path, base: str, head: str) -> str:
     return git(repo, "merge-base", resolve_base(repo, base), head).strip()
+
+
+def merge_base_of_commits(repo: Path, base_commit: str, head: str) -> str:
+    return git(repo, "merge-base", base_commit, head).strip()
 
 
 def changed_files(repo: Path, base_commit: str, head: str) -> tuple[ChangedFile, ...]:
