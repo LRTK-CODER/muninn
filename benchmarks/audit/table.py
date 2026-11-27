@@ -44,11 +44,18 @@ def render_tables(runs: Sequence[AuditRun], matches: Mapping[str, Matching]) -> 
 
 def _table(runs: Sequence[AuditRun], rows: Sequence[tuple[str, Callable[[AuditRun], str]]]) -> str:
     lines = [
-        "| | " + " | ".join(run.project for run in runs) + " |",
+        "| | " + " | ".join(_cell(run.project) for run in runs) + " |",
         "|---" * (len(runs) + 1) + "|",
     ]
-    lines += [f"| {name} | " + " | ".join(cell(run) for run in runs) + " |" for name, cell in rows]
+    lines += [
+        f"| {_cell(name)} | " + " | ".join(_cell(cell(run)) for run in runs) + " |"
+        for name, cell in rows
+    ]
     return "\n".join(lines) + "\n"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|")
 
 
 def _needs_validation(run: AuditRun) -> int | None:
