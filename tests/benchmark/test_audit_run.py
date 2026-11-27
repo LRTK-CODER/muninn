@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 from audit_fixtures import ALL_REFS
 from benchmark.audit_run_support import (
     DEFAULT_RESULT,
+    DEFAULT_SUBS,
     FLOW_JSON,
     OTHER_RUN_ID,
     RUN_ID,
@@ -163,6 +164,25 @@ def test_a_verifier_that_never_finished_counts_but_does_not_stretch_the_minutes(
 
     assert run.candidate_verifiers == VerifierUse(verifiers=2, seconds=60)
     assert run.record_verifiers is None
+
+
+def test_a_hunter_that_was_refused_for_the_time_is_in_no_phase_and_does_not_shorten_the_tail(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    subs = (*DEFAULT_SUBS, Sub("hunter-late", 850, 850, refused=True))
+    record_audit_run(store, tmp_path, subs=subs)
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert run.subagents == 9
+    assert PhaseTime("hunt", 131, 302) in run.phases
+    assert [phase.name for phase in run.phases] == [
+        "reconnaissance",
+        "hunt",
+        "candidate validation",
+        "record verification",
+    ]
+    assert run.after_last_subagent_seconds == 75
 
 
 def test_a_sub_agent_without_an_id_is_in_no_verifier_row_and_in_the_count(

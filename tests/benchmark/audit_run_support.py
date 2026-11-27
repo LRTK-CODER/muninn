@@ -45,6 +45,9 @@ FLOW_JSON: dict[str, Any] = {
 }
 
 
+REFUSED_ERROR = "the sub-agent did not start: the hunting time ended while it waited for a slot"
+
+
 def at(seconds: float) -> datetime:
     return START + timedelta(seconds=seconds)
 
@@ -54,6 +57,7 @@ class Sub:
     agent_id: str | None
     start: float
     end: float | None
+    refused: bool = False
 
 
 DEFAULT_SUBS = (
@@ -156,9 +160,10 @@ def record_audit_run(
                 role="general",
                 model="openai:gpt-6-luna",
                 billing=sub_billing,
-                status=SubagentStatus.DONE,
+                status=SubagentStatus.FAILED if sub.refused else SubagentStatus.DONE,
                 started_at=at(sub.start),
                 finished_at=None if sub.end is None else at(sub.end),
+                error=REFUSED_ERROR if sub.refused else None,
                 agent_id=sub.agent_id,
             ),
         )
