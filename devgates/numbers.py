@@ -8,7 +8,7 @@ Kind = Literal["decimal", "percent", "dollars", "ratio"]
 _INTEGERS = re.compile(r"\d+")
 
 _GROUPED = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
-_SIGN = r"(?:(?<![^\s(\[{=`\"'*|])[-\u2212])?"
+_SIGN = r"(?:(?<![^\s(\[{=`\"'*|,])[-\u2212])?"
 
 _NUMBER = re.compile(
     "|".join(
