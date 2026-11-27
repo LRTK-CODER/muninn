@@ -181,13 +181,7 @@ def advance(  # noqa: PLR0913
         for waited in range(1, MAX_RESUMES + 1):
             if run.status is not RunStatus.STOPPED or run.stop_reason == INTERRUPTED:
                 break
-            capped = capped_provider(run.stop_reason)
-            if capped is not None:
-                typer.echo(
-                    f"{name}: {run.stop_reason}. The scan stops here. Raise the cap with "
-                    f"`muninn spend cap {capped} <dollars>` and scan again.",
-                    err=True,
-                )
+            if _stopped_by_cap(name, run):
                 break
             typer.echo(
                 f"{name}: usage limit, waiting {WAIT_SECONDS // 60} minutes "
@@ -205,10 +199,23 @@ def advance(  # noqa: PLR0913
                     name, _result(run) if after is ScanAction.DONE else SKIPS[after], run.id, action
                 )
             run = _resume(store, provider, run.id)
+        else:
+            _stopped_by_cap(name, run)
     except (FlowLoadError, RunNotFoundError, RunNotResumableError) as error:
         typer.echo(f"{name}: {error}", err=True)
         return CaseScan(name, ScanResult.FAILED, previous, action)
     return CaseScan(name, _result(run), run.id, action)
+
+
+def _stopped_by_cap(name: str, run: Run) -> bool:
+    capped = capped_provider(run.stop_reason) if run.status is RunStatus.STOPPED else None
+    if capped is not None:
+        typer.echo(
+            f"{name}: {run.stop_reason}. The scan stops here. Raise the cap with "
+            f"`muninn spend cap {capped} <dollars>` and scan again.",
+            err=True,
+        )
+    return capped is not None
 
 
 def base_runs(setup: ScanSetup, name: str) -> list[Run]:
