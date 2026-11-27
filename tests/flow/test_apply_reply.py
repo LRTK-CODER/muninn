@@ -852,3 +852,19 @@ def test_a_validator_that_cannot_run_ends_the_node_also_when_a_reply_is_only_che
 
     with pytest.raises(ToolUnavailableError, match="node is gone"):
         broken.ledger_tools.reply_problem(json.dumps(reply), "verifier-1")
+
+
+@needs_node
+def test_a_candidate_reply_whose_trace_and_evidence_are_not_lists_is_refused_with_a_reason(
+    bench: Bench,
+) -> None:
+    hunted(bench)
+    ledger, findings = bench.raw(LEDGER), bench.raw(FINDINGS)
+    record = {**needs_validation_record(FIRST), "trace": True, "evidence": "none"}
+    bench.keep("verifier-1", candidate_verdict("needs_validation", record))
+
+    refused = bench.call("apply_reply", agent_id="verifier-1")
+
+    assert refused.startswith("error:"), refused
+    assert "TypeError" not in refused
+    assert (bench.raw(LEDGER), bench.raw(FINDINGS)) == (ledger, findings)

@@ -31,6 +31,7 @@ from test_verifier_tools import (
     scripted,
     start,
     summary_lines,
+    verdict_record,
     verdict_text,
     verify,
     verify_records,
@@ -380,3 +381,35 @@ def test_a_sub_agent_that_spawn_subagent_starts_gets_no_shape_and_no_send_back(
     mine = verifier_record(run, env, "checker")
     assert (mine.send_backs, mine.model_calls) == (0, 1)
     assert tool_outputs(env.requests("main")[3].messages)[-1].text == '"verified"'
+
+
+def not_lists(fingerprint: str) -> str:
+    record = {**verdict_record(fingerprint), "trace": True, "evidence": "none"}
+    return json.dumps(candidate_verdict("needs_validation", record))
+
+
+def test_a_candidate_reply_whose_trace_is_not_a_list_goes_back_and_the_others_are_applied(
+    env: Env,
+) -> None:
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        if fingerprint == FIRST:
+            return fixed_after(not_lists("FINGERPRINT"))(messages, fingerprint)
+        return text(verdict_text(fingerprint))
+
+    scripted(env, verifier=answer)
+
+    run = start(env, *hunted(), verify())
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, sent_back] = verifier_of(env, "general", FIRST)
+    assert "muninn checked your reply, and it cannot be used" in sent_back
+    assert SHAPE_OF_A_CANDIDATE_VERIFIER in sent_back
+    [mine] = [
+        sub
+        for sub in env.store.list_subagents(run.id, "audit")
+        if (sub.agent_id or "").startswith("candidate-verifier") and sub.send_backs
+    ]
+    assert (mine.send_backs, mine.model_calls) == (1, 2)
+    lines = summary_lines(reply_to(env, 3))
+    assert [lines[fingerprint][3] for fingerprint in (FIRST, SECOND, THIRD)] == ["applied"] * 3
+    assert sorted(records_of(env, run)) == sorted([FIRST, SECOND, THIRD])
