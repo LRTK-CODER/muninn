@@ -54,3 +54,58 @@ def test_the_guard_decides_from_the_cap_and_the_total_of_one_read(
     assert book.cap("openai") == 100.0
     assert book.spent("openai") == 1.5
     guard.check()
+
+
+@pytest.fixture
+def tables_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Names every table that a statement prepared from now on reads.
+
+    SQLite asks its authorizer for each table a statement reads when the statement is prepared, so
+    a table that no prepared statement names was not read."""
+    real_connect = sqlite3.connect
+    read: list[str] = []
+
+    def record(action: int, table: str | None, *_: object) -> int:
+        if action == sqlite3.SQLITE_READ and table is not None:
+            read.append(table)
+        return sqlite3.SQLITE_OK
+
+    class Connection(sqlite3.Connection):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.set_authorizer(record)
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = real_connect(*args, **{**kwargs, "factory": Connection})
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    return read
+
+
+def test_the_guard_does_not_add_up_the_lines_of_a_provider_with_no_cap(
+    muninn_home: Path, tables_read: list[str]
+) -> None:
+    book = LocalSpendBook(muninn_home)
+    book.add(PAYER, 1.5)
+    guard = Allowance(book=book).paid_by(PAYER)
+    tables_read.clear()
+
+    guard.check()
+
+    assert "caps" in tables_read, "the guard looks the cap up"
+    assert "spend" not in tables_read, "the lines are not read when there is no cap"
+
+
+def test_the_guard_adds_up_the_lines_of_a_provider_with_a_cap(
+    muninn_home: Path, tables_read: list[str]
+) -> None:
+    book = LocalSpendBook(muninn_home)
+    book.set_cap("openai", 100.0)
+    book.add(PAYER, 1.5)
+    guard = Allowance(book=book).paid_by(PAYER)
+    tables_read.clear()
+
+    guard.check()
+
+    assert "spend" in tables_read, "with a cap the lines are what the cap is compared with"
