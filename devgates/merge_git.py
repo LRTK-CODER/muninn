@@ -98,5 +98,5 @@ def patch_id_outside_documents(repo: Path, base_commit: str, head: str) -> str:
     if not paths:
         return EMPTY_PATCH_ID
     diff = git(repo, "diff", "--no-renames", "--no-ext-diff", base_commit, head, "--", *paths)
-    printed = git(repo, "patch-id", "--stable", stdin=diff).split()
+    printed = git(repo, "patch-id", "--verbatim", stdin=diff).split()
     return printed[0] if printed else EMPTY_PATCH_ID
