@@ -1,4 +1,5 @@
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -114,3 +115,29 @@ def locate(text: str) -> list[Located]:
 
 def measured(text: str) -> list[Measured]:
     return [place.number for place in locate(text)]
+
+
+@dataclass(frozen=True, slots=True)
+class Origin:
+    source: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class Traced:
+    number: Measured
+    line: int
+    origin: Origin | None
+
+
+def trace(body: str, sources: Mapping[str, str]) -> list[Traced]:
+    """Each measured number of the body with the first source line that holds it, or None."""
+    held: dict[Measured, Origin] = {}
+    for name, text in sources.items():
+        for place in locate(text):
+            held.setdefault(place.number, Origin(name, place.line))
+    return [Traced(place.number, place.line, held.get(place.number)) for place in locate(body)]
+
+
+def unsourced(body: str, sources: Mapping[str, str]) -> list[Measured]:
+    return [item.number for item in trace(body, sources) if item.origin is None]
