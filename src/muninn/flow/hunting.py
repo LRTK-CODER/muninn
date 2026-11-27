@@ -90,12 +90,14 @@ class HuntingTime:
         with self._lock:
             return agent_id in self._late
 
-    def result(self) -> HuntingLimit:
+    def result(self, deferred_units: int) -> HuntingLimit:
+        """What the limit did. `deferred_units` is the number of units the ledger defers for the
+        limit at the end, whoever deferred them: muninn or the main agent."""
         with self._lock:
             return HuntingLimit(
                 minutes=self.minutes,
                 reached=self._is_over(),
-                deferred_units=self._deferred,
+                deferred_units=deferred_units,
                 refused_hunters=self._refused,
             )
 
@@ -117,6 +119,15 @@ def deferred_by_the_limit(unit: Unit) -> Unit:
     return deferred
 
 
+def is_deferred_for_the_limit(unit: Unit) -> bool:
+    """Whether the unit is deferred with a reason that begins with the limit's: muninn writes the
+    reason alone, and a main agent that defers a unit itself may add words after it."""
+    return unit.get("status") == "deferred" and any(
+        isinstance(reason, str) and reason.startswith(HUNTING_TIME_OVER)
+        for reason in unit.get("unresolved") or []
+    )
+
+
 HUNTING_NOTICE = """
 
 This audit has a hunting time of {minutes} minutes, counted from the start of the audit. \
@@ -130,7 +141,7 @@ that is in_progress too.
 after the time was over, and still applies the reply of a sub-agent that started before it and the \
 replies of verifiers.
 - muninn does not run its final coverage critic. It still sends back the other open work.
-The result of the audit says that the limit was reached and how many units muninn deferred."""
+The result of the audit says that the limit was reached and how many units are deferred for it."""
 
 
 def hunting_notice(minutes: float) -> str:

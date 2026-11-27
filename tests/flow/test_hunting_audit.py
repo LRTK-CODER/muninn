@@ -497,6 +497,33 @@ def test_the_result_holds_the_limit_whether_it_was_reached_and_what_it_stopped(
 
 
 @needs_node
+def test_the_result_counts_a_unit_that_the_main_agent_deferred_for_the_limit_itself(
+    env: Env, clock: Clock
+) -> None:
+    first_two = [new_unit_arguments(refs) for refs in ALL_REFS[:2]]
+    late = new_unit_arguments(
+        ALL_REFS[2],
+        status="deferred",
+        unresolved=[f"{HUNTING_TIME_OVER}: a critic named it after the limit"],
+    )
+    env.script.sub = hunter_sub
+    env.script.main = [
+        lambda messages: calls(("add_units", {"units": first_two})),
+        hunting("hunter-1", "0,1", ["u1", "u2"]),
+        after_the_limit(clock, lambda messages: calls(("add_units", {"units": [late]}))),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert [unit["status"] for unit in ledger_of_run(env, run).values()].count("deferred") == 1
+    limit = result_of(env, run).hunting
+    assert limit is not None
+    assert limit.deferred_units == 1
+
+
+@needs_node
 def test_the_result_of_a_limit_that_was_not_reached_says_so(env: Env, clock: Clock) -> None:
     env.script.main = [seeded_three, stops_open]
 

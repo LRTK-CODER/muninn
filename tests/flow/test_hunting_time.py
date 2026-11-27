@@ -80,7 +80,7 @@ def test_the_result_holds_the_limit_whether_it_was_reached_and_the_counts() -> N
     clock = Clock()
     hunting = HuntingTime(10, clock)
 
-    assert hunting.result() == HuntingLimit(
+    assert hunting.result(deferred_units=0) == HuntingLimit(
         minutes=10, reached=False, deferred_units=0, refused_hunters=0
     )
 
@@ -91,8 +91,8 @@ def test_the_result_holds_the_limit_whether_it_was_reached_and_the_counts() -> N
     hunting.refuse_hunter()
 
     assert hunting.over()
-    assert hunting.result() == HuntingLimit(
-        minutes=10, reached=True, deferred_units=5, refused_hunters=2
+    assert hunting.result(deferred_units=7) == HuntingLimit(
+        minutes=10, reached=True, deferred_units=7, refused_hunters=2
     )
     assert hunting.deferred_units == 5
 
@@ -102,7 +102,7 @@ def test_the_result_says_reached_when_the_clock_passed_the_limit_with_no_questio
     hunting = HuntingTime(1, clock)
     clock.pass_minutes(5)
 
-    assert hunting.result().reached
+    assert hunting.result(deferred_units=0).reached
 
 
 def test_threads_that_count_together_lose_no_count() -> None:
@@ -119,5 +119,7 @@ def test_threads_that_count_together_lose_no_count() -> None:
     for thread in threads:
         thread.join()
 
-    result = hunting.result()
-    assert (result.refused_hunters, result.deferred_units) == (4000, 4000)
+    assert (hunting.result(deferred_units=0).refused_hunters, hunting.deferred_units) == (
+        4000,
+        4000,
+    )
