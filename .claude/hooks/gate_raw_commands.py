@@ -490,25 +490,33 @@ def ansi_quote_end(text: str, start: int) -> int:
     return len(text)
 
 
-def substitution(text: str, start: int) -> tuple[str, int] | None:
-    """The `$(...)` or backtick substitution at `start` with its comments cut, and its end."""
+def substitution(text: str, start: int, found: list[str]) -> tuple[str, int] | None:
+    """The `$(...)` or backtick substitution at `start` with its comments cut, and its end. The
+    text it runs is added to `found`."""
     if text.startswith("$(", start):
-        inner, end = scan_shell(text, start + 2, ")")
+        inner, end = scan_shell(text, start + 2, ")", [])
+        found.append(inner)
         return f"$({inner})", end
     if text[start] == "`":
         end = backtick_end(text, start)
+        closed = end - 1 > start and text[end - 1] == "`"
+        found.append(text[start + 1 : end - closed].replace("\\`", "`"))
         return text[start:end], end
     return None
 
 
-def double_quote(text: str, start: int) -> tuple[str, int]:
+def double_quote(text: str, start: int, found: list[str]) -> tuple[str, int]:
     """The double-quoted word at `start` with the comments cut out of its substitutions, and the
     index after it."""
     out = ['"']
     index = start + 1
     while index < len(text):
         char = text[index]
-        piece = (text[index : index + 2], index + 2) if char == "\\" else substitution(text, index)
+        piece = (
+            (text[index : index + 2], index + 2)
+            if char == "\\"
+            else substitution(text, index, found)
+        )
         if piece:
             out.append(piece[0])
             index = piece[1]
@@ -520,7 +528,7 @@ def double_quote(text: str, start: int) -> tuple[str, int]:
     return "".join(out), len(text)
 
 
-def quoted(text: str, start: int) -> tuple[str, int] | None:
+def quoted(text: str, start: int, found: list[str]) -> tuple[str, int] | None:
     """The backslash pair, quoted word or substitution at `start`, and the index after it."""
     char = text[start]
     if char == "\\":
@@ -529,26 +537,27 @@ def quoted(text: str, start: int) -> tuple[str, int] | None:
         end = text.find("'", start + 1) + 1 or len(text)
         return text[start:end], end
     if char == '"':
-        return double_quote(text, start)
+        return double_quote(text, start, found)
     if text.startswith("$'", start):
         end = ansi_quote_end(text, start)
         return text[start:end], end
-    return substitution(text, start)
+    return substitution(text, start, found)
 
 
-def scan_shell(text: str, start: int = 0, close: str = "") -> tuple[str, int]:
+def scan_shell(text: str, start: int, close: str, found: list[str]) -> tuple[str, int]:
     """The shell text from `start` with its comments cut out, and the index after `close`.
 
     A `#` at the start of a word, outside quotes, begins a comment that runs to the end of the
     line. Single quotes, double quotes, `$'...'`, `$(...)`, backticks and a backslash are walked
-    over, so a `#` or a quote inside them does not count.
+    over, so a `#` or a quote inside them does not count. The text of each substitution outside
+    single quotes is added to `found`.
     """
     out: list[str] = []
     index = start
     depth = 0
     while index < len(text):
         char = text[index]
-        piece = quoted(text, index)
+        piece = quoted(text, index, found)
         if piece:
             out.append(piece[0])
             index = piece[1]
@@ -621,7 +630,12 @@ def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0
         found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1)
         if found:
             return found
-    text, _ = scan_shell(text)
+    substitutions: list[str] = []
+    text, _ = scan_shell(text, 0, "", substitutions)
+    for inner in substitutions:
+        found = judge_text(inner, cwd, follow_files=follow_files, depth=depth + 1)
+        if found:
+            return found
     try:
         commands = list(simple_commands(text, cwd))
     except ValueError:
