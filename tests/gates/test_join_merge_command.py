@@ -193,3 +193,21 @@ def test_a_flow_folder_added_by_the_pull_request_needs_no_round(scenario: Scenar
     assert scenario.review() == 0
 
     assert scenario.merge() == 0
+
+
+def test_a_change_to_a_flow_that_main_gained_after_the_branch_was_cut_is_refused(
+    scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.repo.commit("feat: prompt", {"src/muninn/flows/audit/task.md": "look\n"})
+    scenario.repo.checkout("main")
+    scenario.repo.commit("feat: flow", {"src/muninn/flows/audit/flow.yaml": "name: audit\n"})
+    scenario.repo.checkout("feat/x")
+    scenario.pass_checks()
+    assert scenario.review() == 0
+
+    code = scenario.merge()
+
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "refused [flow_needs_round]" in err
+    assert scenario.merge_calls == []
