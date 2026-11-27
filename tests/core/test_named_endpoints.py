@@ -89,3 +89,42 @@ def test_the_path_label_of_the_two_line_form_is_read_in_any_case(label: str) -> 
         f"- GET\n  {label}: /users\n- POST\n  {label}: /users\n- DELETE\n  {label}: /users/{{id}}"
     )
     assert count_named_endpoints(text) == 3, text
+
+
+def table(header: str, *rows: str, edge: str = "|") -> str:
+    cells = [header, "|".join("---" for _ in header.split("|")), *rows]
+    return "\n".join(f"{edge}{line}{edge}" for line in cells)
+
+
+@pytest.mark.parametrize("edge", ["|", ""])
+def test_a_table_row_counts_with_or_without_its_outer_pipes(edge: str) -> None:
+    rows = [f"/a{number} | GET | Lists a{number}" for number in range(1, 11)]
+    assert count_named_endpoints(table("Path | Method | Description", *rows, edge=edge)) == 10
+
+
+def test_a_row_without_a_header_is_read_by_the_shape_of_its_cells() -> None:
+    shapes = [f"/b{number} | POST | Adds" for number in range(1, 4)]
+    assert count_named_endpoints("\n".join(shapes)) == 3
+
+
+@pytest.mark.parametrize("edge", ["|", ""])
+def test_the_columns_a_header_names_are_read_whatever_else_a_row_holds(edge: str) -> None:
+    rows = [
+        f"/src/routes.py | GET | /users/v{number} | calls POST /old/{number}"
+        for number in range(10)
+    ]
+    header = "File | Method | Path | Notes"
+    assert count_named_endpoints(table(header, *rows, edge=edge)) == 10
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [("Methods", "Route"), ("verb", "Endpoint"), ("METHOD", "URL")]
+)
+def test_a_header_names_the_method_and_path_columns_in_other_words(method: str, path: str) -> None:
+    rows = ["GET, POST | /users", "DELETE | `/users/{id}`"]
+    assert count_named_endpoints(table(f"{method} | {path}", *rows)) == 3
+
+
+def test_a_header_only_holds_for_the_rows_below_it() -> None:
+    text = table("File | Method | Path", "/src/a.py | GET | /a") + "\n\nGET /b\n/c | POST"
+    assert count_named_endpoints(text) == 3
