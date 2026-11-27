@@ -7,14 +7,17 @@ Kind = Literal["decimal", "percent", "dollars", "ratio"]
 
 _INTEGERS = re.compile(r"\d+")
 
+_SIGN = r"(?:(?<![^\s(\[{=`\"'*|])[-\u2212])?"
+
 _NUMBER = re.compile(
-    r"""
-    (?P<dollars>\$\d{1,3}(?:,\d{3})+(?:\.\d+)?|\$\d+(?:\.\d+)?)
-    |(?P<percent>(?<![\w.])\d+(?:\.\d+)?%)
-    |(?P<ratio>(?<![\w./])\d+(?:/|[ \t]+(?:out[ \t]+of|of)[ \t]+)\d+(?![\w.]?\d|/\d))
-    |(?P<decimal>(?<![\w.])(?:\d{1,3}(?:,\d{3})*\.\d+|\d+\.\d+)(?!\d|\.\d))
-    """,
-    re.VERBOSE,
+    "|".join(
+        [
+            rf"(?P<dollars>{_SIGN}\$(?:\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)?))",
+            rf"(?P<percent>{_SIGN}(?<![\w.])\d+(?:\.\d+)?%)",
+            r"(?P<ratio>(?<![\w./])\d+(?:/|[ \t]+(?:out[ \t]+of|of)[ \t]+)\d+(?![\w.]?\d|/\d))",
+            rf"(?P<decimal>{_SIGN}(?<![\w.])(?:\d{{1,3}}(?:,\d{{3}})*\.\d+|\d+\.\d+)(?!\d|\.\d))",
+        ]
+    )
 )
 
 
@@ -83,7 +86,7 @@ class Measured:
         if self.kind == "ratio":
             numerator, denominator = _INTEGERS.findall(self.text)
             return ("ratio", f"{int(numerator)}/{int(denominator)}")
-        return (self.kind, self.text.replace(",", ""))
+        return (self.kind, self.text.replace(",", "").replace("\u2212", "-"))
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Measured) and self.key == other.key
