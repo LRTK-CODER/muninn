@@ -83,6 +83,18 @@ FLOW_CODEX = (
 )
 FLOW_API = "name: api\nmodel: openai:gpt-6-luna\nnodes:\n  - id: a\n    model: openai:gpt-6-luna\n"
 USAGE = "codex usage: 5h 0% (resets 23:54) · 7d {percent}% (resets 11-30 16:29)\n"
+
+
+def usage_line(five: int | None = 0, week: int | None = 20) -> str:
+    """What `muninn auth status` prints for the Codex login. A window left out is not shown."""
+    windows = []
+    if five is not None:
+        windows.append(f"5h {five}% (resets 23:54)")
+    if week is not None:
+        windows.append(f"7d {week}% (resets 11-30 16:29)")
+    return "codex usage: " + " · ".join(windows) + "\n" if windows else "codex login: ok\n"
+
+
 RULE_URL = "https://github.com/o/r/issues/314#issuecomment-777"
 RESULT_URL = "https://github.com/o/r/issues/314#issuecomment-888"
 
