@@ -356,7 +356,11 @@ def test_unreadable_input_does_not_block_and_says_so() -> None:
 def test_the_hook_is_registered_for_the_tools_it_judges() -> None:
     settings = json.loads((REPOSITORY / ".claude" / "settings.json").read_text())
 
-    [entry] = settings["hooks"]["PreToolUse"]
+    [entry] = [
+        entry
+        for entry in settings["hooks"]["PreToolUse"]
+        if "block_benchmark_data.py" in entry["hooks"][0]["command"]
+    ]
 
     assert set(entry["matcher"].split("|")) == {"Read", "Grep", "Glob", "Bash"}
     assert "block_benchmark_data.py" in entry["hooks"][0]["command"]
