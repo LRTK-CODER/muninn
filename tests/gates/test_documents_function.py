@@ -1,4 +1,5 @@
 import pytest
+
 from devgates.documents import is_document
 
 

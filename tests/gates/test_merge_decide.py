@@ -1,6 +1,8 @@
 import shlex
 from dataclasses import replace
 
+import pytest
+
 from devgates import checks as checks_module
 from devgates.merge_model import (
     ChangedFile,
@@ -311,6 +313,21 @@ def test_a_fix_with_no_commit_of_only_tests_is_refused() -> None:
     refused = decide(facts(title="fix(core): stop the crash"))
 
     assert [refusal.rule for refusal in refused] == ["failing_test"]
+
+
+@pytest.mark.parametrize(
+    "title", ["fix: stop it", "fix(core): stop it", "fix!: stop it", "fix(core)!: stop it"]
+)
+def test_a_title_of_the_type_fix_is_a_fix(title: str) -> None:
+    assert [refusal.rule for refusal in decide(facts(title=title))] == ["failing_test"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["fixture cleanup", "fixes the thing", "feat: fix the thing", "docs(fix): note", "prefix: x"],
+)
+def test_a_title_that_does_not_have_the_type_fix_is_not_a_fix(title: str) -> None:
+    assert decide(facts(title=title)) == []
 
 
 def test_a_fix_whose_test_commit_passes_at_that_commit_is_refused() -> None:
