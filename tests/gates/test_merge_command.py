@@ -26,6 +26,16 @@ sys.exit(subprocess.run(command).returncode)
 """
 
 
+RECORDING_UV = """#!{python}
+import sys
+from pathlib import Path
+
+with (Path(__file__).parent / "calls.txt").open("a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+sys.exit(1)
+"""
+
+
 class Scenario:
     """A repository with `main` and the branch `feat/x`, a fake gh and a fake codex."""
 
@@ -77,6 +87,14 @@ class Scenario:
 
     def flow_commit(self) -> None:
         self.repo.commit("feat: flow", {"src/muninn/flows/audit/flow.yaml": lines(146)})
+
+    def use_recording_uv(self, tmp_path: Path) -> Path:
+        program = tmp_path / "recording-uv" / "uv"
+        program.parent.mkdir()
+        program.write_text(RECORDING_UV.format(python=sys.executable))
+        program.chmod(program.stat().st_mode | stat.S_IXUSR)
+        self.monkeypatch.setenv(merge.UV_VARIABLE, str(program))
+        return program.parent / "calls.txt"
 
     def use_real_pytest_through_fake_uv(self, tmp_path: Path) -> None:
         program = tmp_path / "fake-uv" / "uv"
@@ -575,3 +593,45 @@ def test_a_review_still_counts_after_a_rebase_changed_the_commit_dates(
     scenario.pass_checks()
 
     assert scenario.merge() == 0
+
+
+def test_a_fix_with_no_record_of_the_checks_runs_none_of_its_code(
+    tmp_path: Path, scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.title = "fix: x"
+    calls = scenario.use_recording_uv(tmp_path)
+    scenario.repo.commit("test: cover it", {"tests/test_a.py": "def test_a():\n    assert False\n"})
+    scenario.repo.commit("fix: stop it", {"src/muninn/core/a.py": lines(3)})
+
+    assert scenario.merge() != 0
+    assert "refused [checks]" in capsys.readouterr().err
+    assert not calls.exists(), "uv was not run"
+    assert scenario.repo.git("worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_a_fix_that_needs_a_review_and_has_none_runs_none_of_its_code(
+    tmp_path: Path, scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.title = "fix: x"
+    calls = scenario.use_recording_uv(tmp_path)
+    scenario.repo.commit("test: cover it", {"tests/test_a.py": "def test_a():\n    assert False\n"})
+    scenario.repo.commit("fix: flow", {"src/muninn/flows/audit/flow.yaml": lines(146)})
+    scenario.pass_checks()
+
+    assert scenario.merge() != 0
+    assert "refused [review_present]" in capsys.readouterr().err
+    assert not calls.exists(), "uv was not run"
+
+
+def test_a_fix_that_passes_the_other_rules_has_its_tests_run(
+    tmp_path: Path, scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.title = "fix: x"
+    calls = scenario.use_recording_uv(tmp_path)
+    scenario.repo.commit("test: cover it", {"tests/test_a.py": "def test_a():\n    assert False\n"})
+    scenario.repo.commit("fix: stop it", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    scenario.merge()
+
+    assert calls.exists(), "uv was run once the other rules passed"
