@@ -1,4 +1,3 @@
-import os
 import re
 import signal
 import subprocess
@@ -24,6 +23,8 @@ from devgates.round_store import (
     RefusedError,
     RoundPaths,
     load_manifest,
+    process_is_alive,
+    round_lock,
     save_manifest,
     write_atomically,
 )
@@ -120,16 +121,6 @@ def run_ids_in(*texts: str) -> tuple[str, ...]:
     return tuple(found)
 
 
-def process_is_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 @dataclass(slots=True)
 class _Live:
     slot: Slot
@@ -153,31 +144,29 @@ def start_round(
     poll_seconds: float = 0.05,
 ) -> StartResult:
     paths = RoundPaths(name)
-    manifest = load_manifest(paths)
-    if paths.verdict.is_file():
-        raise RefusedError(
-            f"Round {name} has a verdict already, so no run is started under it. "
-            f"Read it with: python -m devgates.round read {name}."
-        )
-    problems = check_integrity(manifest)
-    if problems:
-        raise RefusedError(
-            f"Round {name} cannot start, because its rule is no longer the frozen one:\n"
-            + "\n".join(f"- {problem}" for problem in problems)
-        )
-    commit = _commit_or_refuse(manifest, checkout)
-    status = _status_or_refuse(checkout)
-    providers = _check_caps(manifest, checkout, status)
-    _acquire_lock(paths)
-    try:
+    load_manifest(paths)
+    with round_lock(paths, "started"):
+        manifest = load_manifest(paths)
+        if paths.verdict.is_file():
+            raise RefusedError(
+                f"Round {name} has a verdict already, so no run is started under it. "
+                f"Read it with: python -m devgates.round read {name}."
+            )
+        problems = check_integrity(manifest)
+        if problems:
+            raise RefusedError(
+                f"Round {name} cannot start, because its rule is no longer the frozen one:\n"
+                + "\n".join(f"- {problem}" for problem in problems)
+            )
+        commit = _commit_or_refuse(manifest, checkout)
+        status = _status_or_refuse(checkout)
+        providers = _check_caps(manifest, checkout, status)
         if manifest.commit is None:
             manifest = replace(manifest, commit=commit)
             save_manifest(paths, manifest)
         manifest = _recover_running(paths, manifest)
         setup = _Setup(paths, checkout, lookup or StoreLookup(), providers, poll_seconds)
         return _Round(setup, manifest).run()
-    finally:
-        paths.lock.unlink(missing_ok=True)
 
 
 def _commit_or_refuse(manifest: Manifest, checkout: Path) -> str:
@@ -219,14 +208,6 @@ def _check_caps(
                     f"no spending cap. The user sets one: muninn spend cap {provider} <dollars>."
                 )
     return providers
-
-
-def _acquire_lock(paths: RoundPaths) -> None:
-    if paths.lock.is_file():
-        holder = paths.lock.read_text(encoding="utf-8").strip()
-        if holder.isdigit() and int(holder) != os.getpid() and process_is_alive(int(holder)):
-            raise RefusedError(f"Round {paths.name} is being started by process {holder} already.")
-    write_atomically(paths.lock, str(os.getpid()))
 
 
 def _recover_running(paths: RoundPaths, manifest: Manifest) -> Manifest:

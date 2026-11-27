@@ -1,3 +1,6 @@
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,3 +99,88 @@ def describe_verdict(verdict: Verdict) -> str:
     lines += [f"- {reason}" for reason in verdict.reasons]
     lines += [f"{metric} = {value}" for metric, value in verdict.metrics.items()]
     return "\n".join(lines)
+
+
+def process_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _holder(path: Path) -> tuple[int, str] | None:
+    try:
+        words = path.read_text(encoding="utf-8").split()
+    except OSError:
+        return None
+    if len(words) == 2 and words[0].isdigit():
+        return int(words[0]), words[1]
+    return None
+
+
+def _live_holder(path: Path) -> tuple[int, str] | None:
+    holder = _holder(path)
+    if holder is not None and holder[0] != os.getpid() and process_is_alive(holder[0]):
+        return holder
+    return None
+
+
+def _take(paths: RoundPaths, doing: str) -> None:
+    """Make the lock file by linking a complete file to its name: the link fails when the lock
+    exists, and a lock that exists always holds its owner."""
+    mine = paths.lock.with_name(f"start.lock.{os.getpid()}")
+    write_atomically(mine, f"{os.getpid()} {doing}")
+    try:
+        os.link(mine, paths.lock)
+    finally:
+        mine.unlink(missing_ok=True)
+
+
+def _refuse_held(paths: RoundPaths, holder: tuple[int, str]) -> RefusedError:
+    pid, doing = holder
+    return RefusedError(
+        f"Round {paths.name} is being {doing} by process {pid} already. "
+        f"Wait for it to end. python -m devgates.round status {paths.name} shows where it is."
+    )
+
+
+def _break_stale(paths: RoundPaths) -> None:
+    """Move a lock whose owner is gone out of the way. If the lock turns out to be a live one that
+    another process made meanwhile, put it back and refuse."""
+    broken = paths.lock.with_name(f"start.lock.stale-{os.getpid()}")
+    try:
+        paths.lock.replace(broken)
+    except FileNotFoundError:
+        return
+    live = _live_holder(broken)
+    if live is not None:
+        with suppress(FileExistsError):
+            os.link(broken, paths.lock)
+        broken.unlink(missing_ok=True)
+        raise _refuse_held(paths, live)
+    broken.unlink(missing_ok=True)
+
+
+@contextmanager
+def round_lock(paths: RoundPaths, doing: str) -> Iterator[None]:
+    """One command at a time decides things about a round. `doing` is "started" or "read"."""
+    for _ in range(5):
+        try:
+            _take(paths, doing)
+        except FileExistsError:
+            live = _live_holder(paths.lock)
+            if live is not None:
+                raise _refuse_held(paths, live) from None
+            _break_stale(paths)
+            continue
+        break
+    else:
+        raise RefusedError(f"Round {paths.name} could not be locked. Try again.")
+    try:
+        yield
+    finally:
+        if _holder(paths.lock) == (os.getpid(), doing):
+            paths.lock.unlink(missing_ok=True)

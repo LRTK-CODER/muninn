@@ -10,6 +10,7 @@ from devgates.round_store import (
     RoundPaths,
     load_manifest,
     load_verdict,
+    round_lock,
     save_verdict,
     write_atomically,
 )
@@ -56,10 +57,19 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
     """The verdict of a round and whether it is stored. A verdict that is stored is read back and
     never decided again. A round with unfinished slots is not stored, since it can still go on."""
     paths = RoundPaths(name)
-    manifest = load_manifest(paths)
+    load_manifest(paths)
     stored = load_verdict(paths)
     if stored is not None:
         return stored, True
+    with round_lock(paths, "read"):
+        stored = load_verdict(paths)
+        if stored is not None:
+            return stored, True
+        return _decide(paths, lookup)
+
+
+def _decide(paths: RoundPaths, lookup: RunLookup | None) -> tuple[Verdict, bool]:
+    manifest = load_manifest(paths)
     integrity = tuple(check_integrity(manifest))
     unfinished = tuple(
         slot.id for slot in manifest.slots if slot.state in (SlotState.PENDING, SlotState.RUNNING)
