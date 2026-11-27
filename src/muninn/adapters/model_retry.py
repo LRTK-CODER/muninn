@@ -10,17 +10,15 @@ import openai
 from langchain_core.exceptions import ContextOverflowError
 
 from muninn.core.errors import ModelCallError, UsageLimitError
+from muninn.flow.failed_calls import may_have_been_billed
 from muninn.flow.ports import CallSource, ModelCalls, RetryNotice
 
 RETRY_WAITS = (5.0, 10.0, 20.0, 40.0, 60.0)
 RETRIED_STATUSES = frozenset({408, 409, 429})
 FIRST_SERVER_ERROR = 500
-GATEWAY_TIMEOUT = 504
 QUOTA_USED_UP_CODE = "insufficient_quota"
 TRANSIENT_RESPONSE_CODES = frozenset({"server_error", "rate_limit_exceeded"})
 _CONNECTION_ERRORS = (httpx.TransportError, openai.APIConnectionError, anthropic.APIConnectionError)
-_NEVER_SENT = frozenset({"ConnectError", "ConnectTimeout", "PoolTimeout"})
-_HTTP_LIBRARIES = frozenset({"httpx", "httpx2"})
 
 
 class ResponseFailedError(Exception):
@@ -67,39 +65,6 @@ def wait_at_least(error: Exception, longest_wait: float) -> float | None:
     if delay is None:
         return 0.0
     return delay if delay <= longest_wait else None
-
-
-def may_have_been_billed(error: Exception) -> bool:
-    """Whether the provider may have processed the request of a failed call. A failure the provider
-    reported itself (an HTTP status other than a gateway timeout, or a failed response that
-    carries the provider's code), one the provider refused as too long, one that happened before
-    the request was sent, and one with no provider error behind it did not cost anything."""
-    cause = error.__cause__
-    if (
-        cause is None
-        or not isinstance(error, ModelCallError | UsageLimitError)
-        or isinstance(cause, ContextOverflowError)
-    ):
-        return False
-    status = getattr(cause, "status_code", None)
-    if status is not None:
-        return bool(status == GATEWAY_TIMEOUT)
-    if isinstance(getattr(cause, "code", None), str):
-        return False
-    while cause is not None:
-        if _failed_to_connect(cause):
-            return False
-        cause = cause.__cause__
-    return True
-
-
-def _failed_to_connect(error: BaseException) -> bool:
-    # The OpenAI and Anthropic SDKs raise the errors of `httpx2`, which are not subclasses of the
-    # `httpx` errors, so the classes are matched by name.
-    return any(
-        kind.__module__.split(".")[0] in _HTTP_LIBRARIES and kind.__name__ in _NEVER_SENT
-        for kind in type(error).__mro__
-    )
 
 
 def _is_transient_without_status(cause: BaseException) -> bool:
