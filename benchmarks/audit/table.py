@@ -70,4 +70,6 @@ def _verifiers(use: VerifierUse | None) -> str:
     if use is None:
         return "none"
     noun = "verifier" if use.verifiers == 1 else "verifiers"
+    if use.seconds is None:
+        return f"{use.verifiers} {noun}, none finished"
     return f"{use.verifiers} {noun} in {minutes_text(use.seconds)} min"

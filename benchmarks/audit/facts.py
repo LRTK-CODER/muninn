@@ -59,10 +59,10 @@ class RecordCounts:
 @dataclass(frozen=True, slots=True)
 class VerifierUse:
     """What one verifier tool started: how many sub-agents, and the seconds from the first start to
-    the last end."""
+    the last end of a verifier that finished, None when none did."""
 
     verifiers: int
-    seconds: float
+    seconds: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,5 +226,5 @@ def _verifier_use(subagents: list[SubagentRun], prefix: str) -> VerifierUse | No
     if not started:
         return None
     first = min(sub.started_at for sub in started)
-    last = max(sub.finished_at or sub.started_at for sub in started)
-    return VerifierUse(len(started), (last - first).total_seconds())
+    ends = [sub.finished_at for sub in started if sub.finished_at is not None]
+    return VerifierUse(len(started), (max(ends) - first).total_seconds() if ends else None)
