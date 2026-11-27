@@ -20,6 +20,9 @@ FINDINGS_FILE = "findings.json"
 CANDIDATE_VERIFIER = "candidate-verifier"
 RECORD_VERIFIER = "record-verifier"
 NOT_STARTED = "the sub-agent did not start"
+VERIFIER_TOOLS = {"verify_candidates": CANDIDATE_VERIFIER, "verify_records": RECORD_VERIFIER}
+SPAWN_TOOL = "spawn_subagent"
+CUT_MARKERS = ("left out, no action needed", "more lines left out")
 
 KINDS = (
     ("recon", re.compile(r"^recon")),
@@ -119,6 +122,7 @@ def read_audit_run(store: LocalRunStore, run_id: str) -> AuditRun:
     seconds = (moments[-1] - moments[0]).total_seconds() if moments else 0.0
     subagents = store.list_subagents(run_id, node_id)
     spans = _spans(subagents, zero)
+    started_by_tools = _started_by_tools(messages, subagents)
     return AuditRun(
         project=run.project,
         run_id=run_id,
@@ -132,8 +136,8 @@ def read_audit_run(store: LocalRunStore, run_id: str) -> AuditRun:
         cost=run_cost_text(store, run_id),
         deferred_units=_deferred_units(store.node_output(run_id, node_id)),
         refused_hunters=_refused(output),
-        candidate_verifiers=_verifier_use(subagents, CANDIDATE_VERIFIER),
-        record_verifiers=_verifier_use(subagents, RECORD_VERIFIER),
+        candidate_verifiers=_verifier_use(started_by_tools[CANDIDATE_VERIFIER]),
+        record_verifiers=_verifier_use(started_by_tools[RECORD_VERIFIER]),
         phases=_phases(spans),
         after_last_subagent_seconds=(
             seconds - max(end for _, _, end in spans) if spans else seconds
@@ -221,8 +225,53 @@ def _phases(spans: list[tuple[str, float, float]]) -> tuple[PhaseTime, ...]:
     return tuple(phases)
 
 
-def _verifier_use(subagents: list[SubagentRun], prefix: str) -> VerifierUse | None:
-    started = [sub for sub in subagents if (sub.agent_id or "").startswith(prefix)]
+def _tool_calls(messages: list[dict[str, Any]]) -> list[tuple[dict[str, Any], datetime]]:
+    return [
+        (call, datetime.fromisoformat(message["at"]))
+        for message in messages
+        if message["role"] == "assistant"
+        for call in message.get("tool_calls") or []
+    ]
+
+
+def _started_by_tools(
+    messages: list[dict[str, Any]], subagents: list[SubagentRun]
+) -> dict[str, list[SubagentRun]]:
+    """The sub-agents that each verifier tool started. The stored answer of a call of the tool names
+    the agent ID of each verifier it ran. When muninn cut lines out of an answer, the verifiers of
+    those lines are the sub-agents of the tool's ID prefix that started between the call and its
+    answer, leaving out the ones that spawn_subagent started."""
+    calls = {call["id"]: (call["name"], at) for call, at in _tool_calls(messages)}
+    spawned = {
+        (call.get("args") or {}).get("agent_id")
+        for call, _ in _tool_calls(messages)
+        if call["name"] == SPAWN_TOOL
+    }
+    found: dict[str, set[str]] = {CANDIDATE_VERIFIER: set(), RECORD_VERIFIER: set()}
+    for message in messages:
+        name, opened = calls.get(message.get("tool_call_id"), ("", None))
+        prefix = VERIFIER_TOOLS.get(name)
+        if prefix is None or opened is None:
+            continue
+        content = str(message["content"])
+        named = re.findall(rf"^.* \| ({re.escape(prefix)}-[^\s|]+) \|", content, re.MULTILINE)
+        found[prefix].update(named)
+        if any(marker in content for marker in CUT_MARKERS):
+            closed = datetime.fromisoformat(message["at"])
+            found[prefix].update(
+                sub.agent_id
+                for sub in subagents
+                if sub.agent_id
+                and sub.agent_id.startswith(f"{prefix}-")
+                and sub.agent_id not in spawned
+                and opened <= sub.started_at <= closed
+            )
+    return {
+        prefix: [sub for sub in subagents if sub.agent_id in ids] for prefix, ids in found.items()
+    }
+
+
+def _verifier_use(started: list[SubagentRun]) -> VerifierUse | None:
     if not started:
         return None
     first = min(sub.started_at for sub in started)
