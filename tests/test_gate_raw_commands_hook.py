@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -640,3 +642,49 @@ def test_a_write_to_the_milestone_endpoints_is_let_through(command: str) -> None
     result = bash(command)
 
     assert result.returncode == 0, f"{command}: {result.stderr}"
+
+
+def uv_run_options_with_a_value() -> list[str]:
+    uv = shutil.which("uv") or "uv"
+    helps = [
+        subprocess.run(  # noqa: S603
+            [uv, *arguments, "--help"], capture_output=True, text=True, check=True
+        ).stdout
+        for arguments in (["run"], [])
+    ]
+    found: set[str] = set()
+    for line in "\n".join(helps).splitlines():
+        match = re.match(r"\s+(?:(-[A-Za-z]), )?(--[a-z0-9-]+) <", line)
+        if match:
+            found.update(name for name in match.groups() if name)
+    return sorted(found)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="no uv")
+def test_every_option_of_uv_run_that_takes_a_value_is_skipped_with_its_value() -> None:
+    options = uv_run_options_with_a_value()
+
+    assert {"--directory", "-w", "--no-group"} <= set(options)
+    missed = [
+        option
+        for option in options
+        if bash(f"uv run {option} value gh pr merge 5").returncode != BLOCKED
+    ]
+    assert not missed, missed
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run -w rich muninn run start vampi --budget 1",
+        "uv run -w rich -- gh pr merge 5",
+        "uv run --no-group dev gh pr merge 5",
+        "uv run --no-extra docs muninn spend cap 30",
+        "uv run -C key=value gh issue comment 5 -b x",
+        "uv run --exclude-newer-package rich=2026-01-01 gh pr merge 5",
+        "uv run --allow-insecure-host example.org gh pr merge 5",
+        "uv run -w a --no-group b -p 3.12 nohup gh pr merge 5",
+    ],
+)
+def test_a_short_option_of_uv_run_and_a_group_option_take_their_value(command: str) -> None:
+    assert bash(command).returncode == BLOCKED, command
