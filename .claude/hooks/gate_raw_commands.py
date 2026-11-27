@@ -97,10 +97,21 @@ def skip_options(words: Sequence[str], with_value: frozenset[str]) -> list[str]:
     return list(words[index:])
 
 
-def uv_command(words: Sequence[str]) -> list[str] | None:
-    """What `uv ...` runs, or None when it is not `uv run`."""
+def moved_to(words: Sequence[str], index: int, cwd: str) -> str:
+    """The folder after the option at `index`, which is `--directory` when it moves it."""
+    word = words[index]
+    if word == "--directory" and index + 1 < len(words):
+        return os.path.normpath(Path(cwd) / Path(words[index + 1]).expanduser())
+    if word.startswith("--directory="):
+        return os.path.normpath(Path(cwd) / Path(word.partition("=")[2]).expanduser())
+    return cwd
+
+
+def uv_command(words: Sequence[str], cwd: str) -> tuple[list[str], str] | None:
+    """What `uv ...` runs and the folder it runs in, or None when it is not `uv run`."""
     index = 0
     while index < len(words) and words[index].startswith("-"):
+        cwd = moved_to(words, index, cwd)
         index += 2 if words[index] in _UV_VALUES else 1
     if index >= len(words) or words[index] != "run":
         return None
@@ -109,13 +120,14 @@ def uv_command(words: Sequence[str]) -> list[str] | None:
     while index < len(rest):
         word = rest[index]
         if word == "--":
-            return rest[index + 1 :]
+            return rest[index + 1 :], cwd
         if word in ("-m", "--module"):
-            return ["python", "-m", *rest[index + 1 :]]
+            return ["python", "-m", *rest[index + 1 :]], cwd
         if not word.startswith("-"):
             break
+        cwd = moved_to(rest, index, cwd)
         index += 2 if word in _UV_VALUES else 1
-    return rest[index:]
+    return rest[index:], cwd
 
 
 def python_module(words: Sequence[str]) -> list[str]:
@@ -133,8 +145,9 @@ def python_module(words: Sequence[str]) -> list[str]:
     return list(words)
 
 
-def strip_prefix(argv: Sequence[str]) -> list[str]:
-    """The real program of a simple command and its words, with what stands in front removed."""
+def strip_prefix(argv: Sequence[str], cwd: str) -> tuple[list[str], str]:
+    """The real program of a simple command and its words, with what stands in front removed,
+    and the folder it runs in."""
     words = list(argv)
     while words:
         head = words[0]
@@ -143,18 +156,18 @@ def strip_prefix(argv: Sequence[str]) -> list[str]:
             words = words[1:]
         elif name in _PREFIX_VALUES:
             if name == "command" and any(word in _LOOKUP_FLAGS for word in words[1:2]):
-                return []
+                return [], cwd
             words = skip_options(words[1:], _PREFIX_VALUES[name])
         elif name in _TIMEOUTS:
             words = skip_options(words[1:], _TIMEOUT_VALUES)[1:]
         elif name == "uv":
-            inner = uv_command(words[1:])
+            inner = uv_command(words[1:], cwd)
             if inner is None:
-                return words
-            words = inner
+                return words, cwd
+            words, cwd = inner
         else:
-            return python_module(words)
-    return []
+            return python_module(words), cwd
+    return [], cwd
 
 
 def positionals_after(
@@ -364,7 +377,7 @@ TABLE: tuple[RawCommand, ...] = (
 
 def refusal(argv: Sequence[str]) -> Refusal | None:
     """The refusal for one simple command, or None when it may run."""
-    return table_refusal(strip_prefix(argv))
+    return table_refusal(strip_prefix(argv, ".")[0])
 
 
 def table_refusal(words: Sequence[str]) -> Refusal | None:
@@ -506,7 +519,8 @@ def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0
     except ValueError:
         commands = [(argv, cwd) for argv in boundary_commands(text)]
     for argv, where in commands:
-        found = judge_words(strip_prefix(argv), where, follow_files=follow_files, depth=depth)
+        words, directory = strip_prefix(argv, where)
+        found = judge_words(words, directory, follow_files=follow_files, depth=depth)
         if found:
             return found
     return None
