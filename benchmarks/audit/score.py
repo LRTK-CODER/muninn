@@ -87,9 +87,11 @@ class PlaceCounts:
 
     @property
     def f3(self) -> float | None:
-        recall, precision = self.recall, self.precision
-        if recall is None or precision is None or 9 * precision + recall == 0:
+        if self.answers == 0 and self.right + self.wrong == 0:
             return None
+        recall, precision = self.recall, self.precision
+        if self.right == 0 or recall is None or precision is None:
+            return 0.0
         return 10 * precision * recall / (9 * precision + recall)
 
     @property
