@@ -202,6 +202,14 @@ def carries_comment(args: list[str]) -> bool:
     return has_option(args, ("-c", "--comment"))
 
 
+def is_milestone_endpoint(path: str) -> bool:
+    """`repos/<owner>/<repo>/milestones` or `repos/<owner>/<repo>/milestones/<number>`."""
+    segments = path.partition("?")[0].strip("/").split("/")
+    if len(segments) not in (4, 5) or segments[0] != "repos" or segments[3] != "milestones":
+        return False
+    return all(segments[1:3]) and (len(segments) == 4 or segments[4].isdecimal())
+
+
 def writes_through_api(args: list[str]) -> bool:
     path = ""
     method = ""
@@ -230,7 +238,7 @@ def writes_through_api(args: list[str]) -> bool:
             path = arg
         index += step
     written = field or method.upper() not in ("", "GET")
-    return written and "/milestones" not in path
+    return written and not is_milestone_endpoint(path)
 
 
 def _refusal(program: str, shown: str, why: str, instead: str) -> Refusal:
