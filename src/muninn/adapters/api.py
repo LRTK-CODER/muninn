@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -65,6 +66,16 @@ def _failed_response(error: ValueError) -> ResponseFailedError | None:
     return ResponseFailedError(error.args[0].code, error.args[0].message)
 
 
+def _raise_if_unreadable(error: Exception) -> None:
+    """Raise a core error when the provider answered and the reply could not be read, so the call
+    may have been billed. LangChain's OpenAI model attaches the HTTP response to any error that
+    comes after the reply arrived. Its Anthropic model attaches nothing, so a JSON decode error is
+    told by its class. An error with neither came from before the request was sent."""
+    if getattr(error, "response", None) is None and not isinstance(error, json.JSONDecodeError):
+        return
+    raise ModelCallError(f"API call failed: the reply could not be read ({error})") from error
+
+
 class ApiChatAnthropic(ChatAnthropic):
     """ChatAnthropic with provider errors mapped to core errors."""
 
@@ -75,12 +86,18 @@ class ApiChatAnthropic(ChatAnthropic):
             return super()._generate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
+        except Exception as error:
+            _raise_if_unreadable(error)
+            raise
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
         try:
             return await super()._agenerate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
+        except Exception as error:
+            _raise_if_unreadable(error)
+            raise
 
 
 class ApiChatOpenAI(ChatOpenAI):
@@ -93,17 +110,20 @@ class ApiChatOpenAI(ChatOpenAI):
             return super()._generate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
-        except ValueError as error:
-            failed = _failed_response(error)
-            if failed is None:
-                raise
-            raise ModelCallError(f"API call failed: {failed}") from failed
+        except Exception as error:
+            if isinstance(error, ValueError) and (failed := _failed_response(error)) is not None:
+                raise ModelCallError(f"API call failed: {failed}") from failed
+            _raise_if_unreadable(error)
+            raise
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
         try:
             return await super()._agenerate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
+        except Exception as error:
+            _raise_if_unreadable(error)
+            raise
 
 
 def _anthropic(name: str, key: str, base_url: str | None) -> BaseChatModel:
