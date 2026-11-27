@@ -58,6 +58,16 @@ class LocalSpendBook:
             ).fetchone()
         return float(row[0])
 
+    def provider_spend(self, provider: str) -> ProviderSpend:
+        with self._connect() as conn:
+            cap, spent, unknown = conn.execute(
+                "SELECT (SELECT usd FROM caps WHERE provider = ?), "
+                "COALESCE(SUM(usd), 0.0), COALESCE(SUM(usd IS NULL), 0) "
+                "FROM spend WHERE provider = ?",
+                (provider, provider),
+            ).fetchone()
+        return ProviderSpend(None if cap is None else float(cap), float(spent), int(unknown))
+
     def add(self, payer: Payer, usd: float | None) -> None:
         with self._connect() as conn:
             conn.execute(
