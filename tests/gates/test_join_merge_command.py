@@ -211,3 +211,20 @@ def test_a_change_to_a_flow_that_main_gained_after_the_branch_was_cut_is_refused
     assert code != 0
     assert "refused [flow_needs_round]" in err
     assert scenario.merge_calls == []
+
+
+def break_verdict(gates_home: Path, name: str) -> None:
+    (gates_home / "rounds" / name / "verdict.json").write_text("{not json")
+
+
+def test_an_unreadable_verdict_of_a_round_of_another_branch_does_not_stop_the_merge(
+    scenario: Scenario, gates_home: Path
+) -> None:
+    measured = commit_code(scenario)
+    scenario.pass_checks()
+    a_round("mine", measured, "pass")
+    store_round("other", branch="feat/y", commit=None, verdict="none")
+    break_verdict(gates_home, "other")
+
+    assert scenario.merge() == 0
+    assert len(scenario.merge_calls) == 1
