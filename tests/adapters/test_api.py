@@ -370,6 +370,19 @@ def test_a_200_reply_of_the_wrong_shape_from_openai_is_a_model_call_error_that_m
     assert may_have_been_billed(caught.value), "the provider answered, so the call may be billed"
 
 
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_a_response_the_api_answered_as_failed_keeps_the_providers_code_and_costs_nothing(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(openai_failed_reply("server_error", "The server had an error"))
+
+    with pytest.raises(ModelCallError, match="The server had an error") as caught:
+        way("openai", server)
+
+    assert getattr(caught.value.__cause__, "code", None) == "server_error"
+    assert not may_have_been_billed(caught.value), "a failed response carries the provider's code"
+
+
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
 def test_an_error_with_no_reply_behind_it_passes_the_adapter_unchanged(
     name: str, server: FakeApi
