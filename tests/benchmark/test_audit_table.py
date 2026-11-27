@@ -210,6 +210,18 @@ def test_table_says_n_a_for_a_run_with_no_result_and_no_ledger(
     assert "| end | no result |" in lines
 
 
+def test_a_ledger_that_cannot_be_read_does_not_stop_the_table_of_the_other_runs(
+    two_runs: None, store: LocalRunStore, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (store.node_output(RUN_ID, "audit") or Path("missing")).joinpath(
+        "coverage-ledger.json"
+    ).write_text("{not json", encoding="utf-8")
+
+    assert main(["table", RUN_ID, OTHER_RUN_ID]) == 0
+
+    assert "| units deferred for the limit | n/a | 1 |" in capsys.readouterr().out.splitlines()
+
+
 @pytest.mark.parametrize(
     "arguments", [["table", "20261127-999999-ffff"], ["facts", "20261127-999999-ffff"]]
 )

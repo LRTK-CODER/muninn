@@ -90,6 +90,31 @@ def test_a_run_without_a_ledger_file_has_no_count_of_deferred_units(
     assert read_audit_run(store, RUN_ID).deferred_units is None
 
 
+@pytest.mark.parametrize(
+    "ledger_text",
+    ["{not json", '{"units": []}', "[1, 2]", '[{"status": "deferred", "unresolved": 5}]', ""],
+    ids=[
+        "not json",
+        "an object",
+        "entries that are not objects",
+        "unresolved is a number",
+        "empty",
+    ],
+)
+def test_a_ledger_that_cannot_be_read_has_no_count_of_deferred_units(
+    store: LocalRunStore, tmp_path: Path, ledger_text: str
+) -> None:
+    record_audit_run(store, tmp_path)
+    (store.node_output(RUN_ID, "audit") or tmp_path / "missing").joinpath(
+        "coverage-ledger.json"
+    ).write_text(ledger_text, encoding="utf-8")
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert run.deferred_units is None
+    assert run.model_calls == 3, "the rest of the run is still read"
+
+
 def test_the_cost_is_the_text_that_run_show_prints(store: LocalRunStore, tmp_path: Path) -> None:
     record_audit_run(store, tmp_path, node_cost=0.2861)
 
