@@ -8,7 +8,7 @@ from devgates.muninn import MuninnError
 from devgates.round_flow import FlowError
 from devgates.round_integrity import files_of_rule, hash_file
 from devgates.round_model import Manifest, Verdict, make_slots
-from devgates.round_post import post_comment, same_text, sha256_text
+from devgates.round_post import post_comment, post_text, same_text, sha256_text
 from devgates.round_read import read_round
 from devgates.round_start import RunLookup, start_round
 from devgates.round_store import (
@@ -117,9 +117,9 @@ def post_result(name: str, notes_file: Path | None) -> str:
     read_text = paths.read_text.read_text(encoding="utf-8") if paths.read_text.is_file() else ""
     notes = notes_file.read_text(encoding="utf-8") if notes_file is not None else None
     write_atomically(paths.result, result_body(manifest, verdict, read_text, notes))
-    comment = post_comment(manifest.issue, paths.result)
-    write_atomically(paths.posted, comment.url + "\n")
-    return comment.url
+    printed = post_text(manifest.issue, paths.result).strip() or "gh printed no URL"
+    write_atomically(paths.posted, printed + "\n")
+    return printed
 
 
 def status_text(name: str) -> str:

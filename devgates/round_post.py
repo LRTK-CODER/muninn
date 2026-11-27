@@ -46,9 +46,14 @@ def fetch_comment(comment_id: int) -> Comment:
         raise GhError(f"gh api printed an unexpected comment: {error}") from error
 
 
+def post_text(issue: int, body_file: Path) -> str:
+    """Every text of the gates that goes to an issue goes through here, and only here. It gives
+    what gh printed, which is the URL of the comment."""
+    return gh("issue", "comment", str(issue), "--body-file", str(body_file))
+
+
 def post_comment(issue: int, body_file: Path) -> Comment:
-    """Every text of the gates that goes to an issue goes through here, and only here."""
-    printed = gh("issue", "comment", str(issue), "--body-file", str(body_file))
+    printed = post_text(issue, body_file)
     found = COMMENT_URL.search(printed)
     if found is None:
         raise GhError(f"gh issue comment did not print the URL of the comment: {printed.strip()!r}")
