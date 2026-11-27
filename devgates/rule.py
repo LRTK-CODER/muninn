@@ -276,16 +276,18 @@ class _Reader:
             self.problems.append(f"--budget must be a number above 0, not {given!r}.")
 
     def _check_label(self, command: tuple[str, ...], label: str | None) -> None:
+        verb = " ".join(command[:2])
         if label is None:
             self.problems.append(
-                f"runs.command `{' '.join(command[:2])}` needs runs.label, "
+                f"runs.command `{verb}` needs runs.label, "
                 "so that the runs of this round can be told apart."
             )
             return
-        given = option_value(command, "--label")
+        option = label_option(command)
+        given = option_value(command, option)
         if given is not None and given != label:
             self.problems.append(
-                f"--label {given!r} in runs.command differs from runs.label {label!r}."
+                f"{option} {given!r} in runs.command differs from runs.label {label!r}."
             )
 
     def _ceiling(self, value: object) -> float | None:
@@ -359,6 +361,11 @@ def option_value(arguments: tuple[str, ...] | list[str], option: str) -> str | N
         if argument.startswith(option + "="):
             return argument[len(option) + 1 :]
     return None
+
+
+def label_option(arguments: tuple[str, ...] | list[str]) -> str:
+    """The option that names the new runs: --as for `bench rerun`, whose --label is the source."""
+    return "--as" if tuple(arguments[:2]) == ("bench", "rerun") else "--label"
 
 
 def option_count(arguments: tuple[str, ...] | list[str], option: str) -> int:

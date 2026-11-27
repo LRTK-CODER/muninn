@@ -6,7 +6,15 @@ from typing import Any, Literal
 
 import yaml
 
-from devgates.rule import BENCH_COMMANDS, Problems, RoundRule, fill, option_value, rule_from_data
+from devgates.rule import (
+    BENCH_COMMANDS,
+    Problems,
+    RoundRule,
+    fill,
+    label_option,
+    option_value,
+    rule_from_data,
+)
 
 
 class SlotState(StrEnum):
@@ -81,8 +89,9 @@ def make_slots(rule: RoundRule) -> tuple[Slot, ...]:
             arguments = tuple(fill(argument, app, number) for argument in rule.command)
             label = fill(rule.label, app, number) if rule.label is not None else None
             is_bench = tuple(arguments[:2]) in BENCH_COMMANDS
-            if is_bench and label is not None and option_value(arguments, "--label") is None:
-                arguments = (*arguments, "--label", label)
+            option = label_option(arguments)
+            if is_bench and label is not None and option_value(arguments, option) is None:
+                arguments = (*arguments, option, label)
             suffix = "" if app is None else "-" + re.sub(r"[^A-Za-z0-9_.-]", "-", app)
             slots.append(Slot(id=f"r{number}{suffix}", arguments=arguments, label=label))
     return tuple(slots)
