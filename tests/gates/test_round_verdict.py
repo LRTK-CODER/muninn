@@ -13,7 +13,7 @@ from devgates.round_model import (
     manifest_to_json,
 )
 from devgates.round_verdict import Evidence, ReaderOutput, decide, parse_reader_output
-from devgates.rule import Line, RoundRule, parse_rule
+from devgates.rule import Line, Operator, RoundRule, parse_rule
 from gates.test_rule_parse import EXAMPLE
 
 FROZEN = datetime(2026, 11, 27, 6, 0, 0, tzinfo=UTC)
@@ -85,10 +85,33 @@ def test_an_app_below_its_floor_fails_even_when_the_pass_line_holds() -> None:
     assert any("'vampi'" in reason and "f3_delta > -0.1" in reason for reason in verdict.reasons)
 
 
-def test_an_app_exactly_on_its_floor_does_not_hold_the_floor() -> None:
+def test_an_app_exactly_on_its_floor_is_no_verdict() -> None:
     apps = {"vampi": {"f3_delta": -0.10}, "crm-saas": {"f3_delta": 0.3}}
 
-    assert decide(rule(), evidence(reader=reader(per_app=apps))).result == "fail"
+    verdict = decide(rule(), evidence(reader=reader(per_app=apps)))
+
+    assert verdict.result == "none"
+    assert any("'vampi'" in reason and "floor" in reason for reason in verdict.reasons)
+
+
+@pytest.mark.parametrize(
+    ("operator", "below", "equal", "above"),
+    [(">", -0.2, -0.1, 0.0), ("<", 0.7, 0.5, 0.3)],
+)
+def test_a_floor_fails_below_is_no_verdict_on_the_line_and_is_passed_above(
+    operator: Operator, below: float, equal: float, above: float
+) -> None:
+    floor = rule(floors=(Line("f3_delta", operator, equal),))
+
+    def result(vampi: float, crm: float) -> str:
+        apps = {"vampi": {"f3_delta": vampi}, "crm-saas": {"f3_delta": crm}}
+        return decide(floor, evidence(reader=reader(per_app=apps))).result
+
+    assert result(below, above) == "fail"
+    assert result(equal, above) == "none"
+    assert result(above, above) == "pass"
+    assert result(equal, below) == "fail", "an app below the floor fails whatever the others are"
+    assert result(above, equal) == "none"
 
 
 def test_a_rule_without_fail_lines_never_fails_by_lines() -> None:
