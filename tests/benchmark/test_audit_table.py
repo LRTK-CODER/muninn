@@ -70,21 +70,6 @@ def two_runs(store: LocalRunStore, tmp_path: Path) -> None:
     )
 
 
-def write_answer(
-    folder: Path, *, reference: str, pairs: int, unpaired_a: int, unpaired_b: int
-) -> Path:
-    folder.mkdir(parents=True)
-    (folder / "assignment.json").write_text(json.dumps({"reference": reference}), encoding="utf-8")
-    answer = {
-        "pairs": [{"a": f"A{n}", "b": f"B{n}", "reason": "same"} for n in range(1, pairs + 1)],
-        "unpaired_a": [f"A{n}" for n in range(pairs + 1, pairs + unpaired_a + 1)],
-        "unpaired_b": [f"B{n}" for n in range(pairs + 1, pairs + unpaired_b + 1)],
-    }
-    path = folder / "answer.txt"
-    path.write_text(f"```json\n{json.dumps(answer, indent=1)}\n```\n", encoding="utf-8")
-    return path
-
-
 def run_findings(store: LocalRunStore, run_id: str) -> Path:
     return (store.node_output(run_id, "audit") or Path("missing")) / "findings.json"
 
@@ -131,9 +116,20 @@ def test_table_prints_one_column_for_each_run_and_then_what_the_verifier_tools_d
 
 
 def test_table_fills_the_matcher_rows_only_for_the_run_that_has_an_answer(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=2, unpaired_b=1)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=2,
+        unpaired_run=1,
+    )
 
     assert main(["table", RUN_ID, OTHER_RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 0
 
@@ -147,9 +143,20 @@ def test_table_fills_the_matcher_rows_only_for_the_run_that_has_an_answer(
 
 
 def test_table_reads_the_leads_from_list_b_when_the_reference_is_list_b(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    answer = write_answer(tmp_path / "match", reference="B", pairs=1, unpaired_a=1, unpaired_b=4)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="B",
+        pairs=1,
+        unpaired_reference=4,
+        unpaired_run=1,
+    )
 
     assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 0
 
@@ -168,35 +175,24 @@ def test_table_leaves_the_matcher_rows_out_without_an_answer(
     assert "match no lead" not in out
 
 
-def test_table_refuses_an_answer_that_does_not_list_the_records_of_the_run(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_table_refuses_an_answer_that_puts_one_note_in_two_pairs(
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=3)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=2,
+        unpaired_reference=0,
+        unpaired_run=0,
+    )
+    edit_answer(answer, lambda content: content["pairs"][1].update(a="A1"))
 
     assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        f"error: the answer lists 4 records of this run, and run {RUN_ID} has 2 needs_validation "
-        "records\n"
-    )
-
-
-def test_table_refuses_an_answer_that_puts_one_note_in_two_pairs(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    folder = tmp_path / "match"
-    folder.mkdir()
-    (folder / "assignment.json").write_text(json.dumps({"reference": "A"}), encoding="utf-8")
-    answer = {
-        "pairs": [{"a": "A1", "b": "B1"}, {"a": "A1", "b": "B2"}],
-        "unpaired_a": [],
-        "unpaired_b": [],
-    }
-    (folder / "answer.txt").write_text(json.dumps(answer), encoding="utf-8")
-
-    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={folder / 'answer.txt'}"]) == 1
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -204,9 +200,20 @@ def test_table_refuses_an_answer_that_puts_one_note_in_two_pairs(
 
 
 def test_table_refuses_an_answer_file_with_no_assignment_beside_it(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=1)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=0,
+        unpaired_run=1,
+    )
     (answer.parent / "assignment.json").unlink()
 
     assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
@@ -214,10 +221,46 @@ def test_table_refuses_an_answer_file_with_no_assignment_beside_it(
     assert capsys.readouterr().err.startswith("error: ")
 
 
-def test_table_refuses_an_answer_that_holds_no_json(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_table_refuses_an_assignment_that_does_not_name_the_findings_files(
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=1)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=0,
+        unpaired_run=1,
+    )
+    assignment = answer.parent / "assignment.json"
+    assignment.write_text(json.dumps({"reference": "A"}), encoding="utf-8")
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    assert capsys.readouterr().err == (
+        f"error: {assignment} does not name the findings file of each list and the reference list\n"
+    )
+
+
+def test_table_refuses_an_answer_that_holds_no_json(
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=0,
+        unpaired_run=1,
+    )
     answer.write_text("I could not pair these.\n", encoding="utf-8")
 
     assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
@@ -229,9 +272,20 @@ def test_table_refuses_an_answer_that_holds_no_json(
 
 
 def test_table_refuses_a_match_for_a_run_it_does_not_print(
-    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    answer = write_answer(tmp_path / "match", reference="A", pairs=1, unpaired_a=0, unpaired_b=1)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=0,
+        unpaired_run=1,
+    )
 
     assert main(["table", RUN_ID, "--match", f"{OTHER_RUN_ID}={answer}"]) == 1
 

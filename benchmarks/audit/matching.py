@@ -4,9 +4,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from benchmarks.audit.facts import AuditRun, AuditRunError
+from benchmarks.audit.facts import AuditRunError
+from benchmarks.audit.match_inputs import notes
 
 ASSIGNMENT_FILE = "assignment.json"
+LETTERS = ("A", "B")
 
 
 class Pair(BaseModel):
@@ -37,34 +39,42 @@ class Matching:
     records_unmatched: int
 
 
-def read_matching(answer_file: Path, run: AuditRun) -> Matching:
-    """The matching an answer file holds. The file beside it, assignment.json, says which list
-    is the reference. The answer must list every needs_validation record of the run."""
+def read_matching(answer_file: Path, run_findings: Path, run_id: str) -> Matching:
+    """The matching an answer file holds. The file beside it, assignment.json, names the findings
+    file of each list and says which list is the reference. The answer must name every note of
+    both lists once, and the list on the side of the run must be the notes of `run_findings`."""
     answer = _answer(answer_file)
-    reference = _reference(answer_file.parent / ASSIGNMENT_FILE)
-    named = [
-        *(pair.a for pair in answer.pairs),
-        *(pair.b for pair in answer.pairs),
-        *answer.unpaired_a,
-        *answer.unpaired_b,
-    ]
-    twice = sorted({note for note in named if named.count(note) > 1})
+    assignment = _assignment(answer_file.parent / ASSIGNMENT_FILE)
+    ids = {letter: _ids(assignment.paths[letter], letter) for letter in LETTERS}
+    side = "B" if assignment.reference == "A" else "A"
+    if notes(run_findings, side) != notes(assignment.paths[side], side):
+        raise AuditRunError(
+            f"the answer was made for other records than the findings.json of run {run_id}: "
+            f"list {side} is {assignment.paths[side]}"
+        )
+    named = {
+        "A": [*(pair.a for pair in answer.pairs), *answer.unpaired_a],
+        "B": [*(pair.b for pair in answer.pairs), *answer.unpaired_b],
+    }
+    every = [*named["A"], *named["B"]]
+    twice = sorted({note for note in every if every.count(note) > 1})
     if twice:
         raise AuditRunError(f"the answer names note {twice[0]} more than once")
+    for letter in LETTERS:
+        extra = next((note for note in named[letter] if note not in ids[letter]), None)
+        if extra is not None:
+            raise AuditRunError(f"the answer names note {extra}, which list {letter} does not have")
+        left_out = next((note for note in ids[letter] if note not in named[letter]), None)
+        if left_out is not None:
+            raise AuditRunError(f"the answer does not name note {left_out}")
     matched = len(answer.pairs)
-    if reference == "A":
-        leads, records = matched + len(answer.unpaired_a), matched + len(answer.unpaired_b)
-        unmatched = len(answer.unpaired_b)
-    else:
-        leads, records = matched + len(answer.unpaired_b), matched + len(answer.unpaired_a)
-        unmatched = len(answer.unpaired_a)
-    expected = None if run.records is None else run.records.needs_validation
-    if records != expected:
-        raise AuditRunError(
-            f"the answer lists {records} records of this run, and run {run.run_id} has "
-            f"{'no result' if expected is None else expected} needs_validation records"
-        )
-    return Matching(leads_matched=matched, leads=leads, records_unmatched=unmatched)
+    unmatched = {"A": len(answer.unpaired_a), "B": len(answer.unpaired_b)}
+    leads = matched + unmatched[assignment.reference]
+    return Matching(leads_matched=matched, leads=leads, records_unmatched=unmatched[side])
+
+
+def _ids(path: Path, letter: str) -> list[str]:
+    return [note["id"] for note in notes(path, letter)]
 
 
 def _answer(path: Path) -> MatcherAnswer:
@@ -79,11 +89,23 @@ def _answer(path: Path) -> MatcherAnswer:
         raise AuditRunError(f"{path} holds no JSON object that is a matcher answer") from error
 
 
-def _reference(path: Path) -> str:
+@dataclass(frozen=True, slots=True)
+class Assignment:
+    reference: str
+    paths: dict[str, Path]
+
+
+def _assignment(path: Path) -> Assignment:
     try:
-        assigned = json.loads(path.read_text(encoding="utf-8"))["reference"]
+        content = json.loads(path.read_text(encoding="utf-8"))
+        reference = content["reference"]
+        paths = {letter: Path(content[letter]) for letter in LETTERS}
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise AuditRunError(f"{path} does not say which list is the reference") from error
-    if assigned not in ("A", "B"):
-        raise AuditRunError(f"{path} does not say which list is the reference")
-    return str(assigned)
+        raise AuditRunError(
+            f"{path} does not name the findings file of each list and the reference list"
+        ) from error
+    if reference not in LETTERS:
+        raise AuditRunError(
+            f"{path} does not name the findings file of each list and the reference list"
+        )
+    return Assignment(reference, paths)
