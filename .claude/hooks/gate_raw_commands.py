@@ -1,0 +1,391 @@
+"""PreToolUse hook: refuse the raw commands that the gates of `devgates` replace.
+
+Claude Code sends the tool call as JSON on stdin. Exit code 2 blocks the call and shows stderr to
+the agent. Any other exit code lets it through, so a hook that cannot read its input, or that
+fails, lets the call through with exit code 1.
+
+The gates (`devgates.round`, `devgates.post`, `devgates.merge`) check a rule and then make the call
+themselves. This hook takes the raw command away, so a slip meets a refusal that names the command
+to use. It reads words, not behaviour: a command built at run time (a variable, a script that
+builds it, a program that is not named as one) gets through. No environment variable turns it off.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import NamedTuple
+
+from block_benchmark_data import _HEREDOC, simple_commands
+
+BLOCKED_EXIT_CODE = 2
+
+
+class Refusal(NamedTuple):
+    text: str
+
+
+class RawCommand(NamedTuple):
+    program: str
+    words: tuple[str, ...]
+    when: Callable[[list[str]], bool] | None
+    refusal: Refusal
+
+
+_ASSIGNMENT = re.compile(r"\w+=")
+_PYTHON = re.compile(r"python[\d.]*")
+_KEYWORDS = frozenset(("do", "then", "else", "elif", "if", "while", "until", "{", "!"))
+
+_SUDO_VALUES = frozenset(("-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"))
+_XARGS_VALUES = frozenset(("-I", "-J", "-n", "-P", "-L", "-s", "-d", "-a", "-E", "-R", "-S"))
+_PREFIX_VALUES: dict[str, frozenset[str]] = {
+    "env": frozenset(("-u", "-C", "-S", "-P", "--unset", "--chdir")),
+    "nohup": frozenset(),
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "exec": frozenset(("-a",)),
+    "time": frozenset(),
+    "nice": frozenset(("-n", "--adjustment")),
+    "sudo": _SUDO_VALUES,
+    "xargs": _XARGS_VALUES,
+}
+_TIMEOUTS = frozenset(("timeout", "gtimeout"))
+_TIMEOUT_VALUES = frozenset(("-s", "-k", "--signal", "--kill-after"))
+_LOOKUP_FLAGS = frozenset(("-v", "-V"))
+_UV_VALUES = frozenset(
+    (
+        *("--directory", "--project", "--package", "--with", "--with-editable"),
+        *("--with-requirements", "--python", "-p", "--env-file", "--group", "--extra"),
+        *("--index", "--default-index", "--config-file", "--cache-dir", "--only-group"),
+        *("--extra-index-url", "--index-url", "-i", "--find-links", "-f", "--exclude-newer"),
+        *("--index-strategy", "--keyring-provider", "--resolution", "--prerelease"),
+        *("--color", "--link-mode", "--upgrade-package", "-P", "--reinstall-package"),
+        *("--refresh-package", "--no-binary-package", "--no-build-package", "--constraints"),
+        *("-c", "--overrides", "--build-constraints", "--python-platform", "--script", "-s"),
+    )
+)
+_GH_VALUES = frozenset(("-R", "--repo"))
+_API_VALUES = frozenset(
+    ("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview")
+)
+_API_FIELDS = frozenset(("-f", "-F", "--field", "--raw-field", "--input"))
+
+
+def basename(word: str) -> str:
+    return word.rsplit("/", 1)[-1]
+
+
+def skip_options(words: Sequence[str], with_value: frozenset[str]) -> list[str]:
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            index += 1
+            break
+        if _ASSIGNMENT.match(word):
+            index += 1
+        elif word.startswith("-") and len(word) > 1:
+            index += 2 if word in with_value else 1
+        else:
+            break
+    return list(words[index:])
+
+
+def uv_command(words: Sequence[str]) -> list[str] | None:
+    """What `uv ...` runs, or None when it is not `uv run`."""
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        index += 2 if words[index] in _UV_VALUES else 1
+    if index >= len(words) or words[index] != "run":
+        return None
+    rest = list(words[index + 1 :])
+    index = 0
+    while index < len(rest):
+        word = rest[index]
+        if word == "--":
+            return rest[index + 1 :]
+        if word in ("-m", "--module"):
+            return ["python", "-m", *rest[index + 1 :]]
+        if not word.startswith("-"):
+            break
+        index += 2 if word in _UV_VALUES else 1
+    return rest[index:]
+
+
+def python_module(words: Sequence[str]) -> list[str]:
+    """`python -m muninn.cli.app run start` is the program `muninn`."""
+    if not words or not _PYTHON.fullmatch(basename(words[0])):
+        return list(words)
+    for index, word in enumerate(words[1:], start=1):
+        if word == "-m" and index + 1 < len(words):
+            module = words[index + 1]
+            if module.split(".")[0] == "muninn":
+                return ["muninn", *words[index + 2 :]]
+            return list(words)
+        if word in ("-c", "-") or not word.startswith("-"):
+            break
+    return list(words)
+
+
+def strip_prefix(argv: Sequence[str]) -> list[str]:
+    """The real program of a simple command and its words, with what stands in front removed."""
+    words = list(argv)
+    while words:
+        head = words[0]
+        name = basename(head)
+        if _ASSIGNMENT.match(head) or head in _KEYWORDS:
+            words = words[1:]
+        elif name in _PREFIX_VALUES:
+            if name == "command" and any(word in _LOOKUP_FLAGS for word in words[1:2]):
+                return []
+            words = skip_options(words[1:], _PREFIX_VALUES[name])
+        elif name in _TIMEOUTS:
+            words = skip_options(words[1:], _TIMEOUT_VALUES)[1:]
+        elif name == "uv":
+            inner = uv_command(words[1:])
+            if inner is None:
+                return words
+            words = inner
+        else:
+            return python_module(words)
+    return []
+
+
+def positionals_after(
+    args: Sequence[str], words: Sequence[str], with_value: frozenset[str]
+) -> list[str] | None:
+    """The options and operands left after the leading words `words`, or None if they differ."""
+    need = list(words)
+    rest: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if not need:
+            rest.extend(args[index:])
+            break
+        if arg.startswith("-") and len(arg) > 1:
+            rest.append(arg)
+            if arg in with_value and index + 1 < len(args):
+                rest.append(args[index + 1])
+                index += 1
+        elif arg == need[0]:
+            need.pop(0)
+        else:
+            return None
+        index += 1
+    return None if need else rest
+
+
+def has_option(args: Sequence[str], names: Sequence[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            return False
+        for name in names:
+            if arg == name:
+                return True
+            if name.startswith("--") and arg.startswith(name + "="):
+                return True
+            if not name.startswith("--") and arg.startswith(name) and len(arg) > len(name):
+                return True
+    return False
+
+
+def carries_text(args: list[str]) -> bool:
+    return has_option(args, ("-b", "--body", "-F", "--body-file", "-t", "--title"))
+
+
+def carries_comment(args: list[str]) -> bool:
+    return has_option(args, ("-c", "--comment"))
+
+
+def writes_through_api(args: list[str]) -> bool:
+    path = ""
+    method = ""
+    field = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        step = 1
+        if arg in ("-X", "--method"):
+            method = args[index + 1] if index + 1 < len(args) else ""
+            step = 2
+        elif arg.startswith("--method="):
+            method = arg[len("--method=") :]
+        elif arg.startswith("-X") and not arg.startswith("--"):
+            method = arg[2:]
+        elif arg in _API_FIELDS:
+            field = True
+            step = 2
+        elif arg.startswith(("--field=", "--raw-field=", "--input=")) or (
+            arg[:2] in ("-f", "-F") and not arg.startswith("--")
+        ):
+            field = True
+        elif arg in _API_VALUES:
+            step = 2
+        elif not arg.startswith("-") and not path:
+            path = arg
+        index += step
+    written = field or method.upper() not in ("", "GET")
+    return written and "/milestones" not in path
+
+
+def _refusal(program: str, shown: str, why: str, instead: str) -> Refusal:
+    return Refusal(f"Blocked: `{program} {shown}` {why}. {instead}")
+
+
+_ROUND = (
+    "Use `uv run python -m devgates.round freeze <rule.md>` and then "
+    "`uv run python -m devgates.round start <name> --checkout <folder>`: a real run is a slot "
+    "of a frozen round (decision 0067)."
+)
+_POST = (
+    "Use `uv run python -m devgates.post --source <file> -- <the same gh arguments>`: it checks "
+    "the numbers of the text against their files and then posts (decision 0067)."
+)
+_CLOSE = (
+    "Post the comment first with `uv run python -m devgates.post --source <file> -- issue "
+    "comment <n> --body-file <file>`, then close with no comment (decision 0067)."
+)
+_MERGE = (
+    "Use `uv run python -m devgates.merge <PR>`: it checks the review and the checks before it "
+    "merges (decision 0067)."
+)
+_API = (
+    "There is no write through `gh api`. A post goes through `uv run python -m devgates.post "
+    "--source <file> -- <gh issue or gh pr command>`, and a merge through "
+    "`uv run python -m devgates.merge <PR>` (decision 0067). Milestones are let through."
+)
+_CAP = "There is no command to use instead: the spending cap is the owner's to set."
+
+
+def _entries(
+    program: str,
+    commands: Sequence[tuple[str, ...]],
+    why: str,
+    instead: str,
+    when: Callable[[list[str]], bool] | None = None,
+) -> list[RawCommand]:
+    return [
+        RawCommand(program, words, when, _refusal(program, " ".join(words), why, instead))
+        for words in commands
+    ]
+
+
+TABLE: tuple[RawCommand, ...] = (
+    *_entries(
+        "muninn",
+        [("run", "start"), ("run", "resume"), ("run", "rerun")],
+        "starts a real run outside a round",
+        _ROUND,
+    ),
+    *_entries("muninn", [("node", "chat")], "spends on a real model outside a round", _ROUND),
+    *_entries(
+        "muninn",
+        [("bench", "scan"), ("bench", "rerun")],
+        "starts real runs outside a round",
+        _ROUND,
+    ),
+    *_entries("muninn", [("spend", "cap"), ("spend", "uncap")], "changes the cap", _CAP),
+    *_entries(
+        "gh",
+        [("issue", "create"), ("issue", "comment")],
+        "posts to GitHub without the check",
+        _POST,
+    ),
+    *_entries(
+        "gh",
+        [("pr", "create"), ("pr", "comment"), ("pr", "review")],
+        "posts to GitHub without the check",
+        _POST,
+    ),
+    *_entries(
+        "gh",
+        [("issue", "edit"), ("pr", "edit")],
+        "carries a text and posts it without the check",
+        _POST,
+        carries_text,
+    ),
+    *_entries(
+        "gh",
+        [("issue", "close"), ("pr", "close"), ("issue", "reopen"), ("pr", "reopen")],
+        "carries a comment and posts it without the check",
+        _CLOSE,
+        carries_comment,
+    ),
+    *_entries("gh", [("pr", "merge")], "merges without the check", _MERGE),
+    *_entries("gh", [("api",)], "writes to GitHub without the check", _API, writes_through_api),
+)
+
+
+def refusal(argv: Sequence[str]) -> Refusal | None:
+    """The refusal for one simple command, or None when it may run."""
+    words = strip_prefix(argv)
+    if not words:
+        return None
+    program = basename(words[0])
+    values = _GH_VALUES if program == "gh" else frozenset()
+    for raw in TABLE:
+        if raw.program != program:
+            continue
+        rest = positionals_after(words[1:], raw.words, values)
+        if rest is not None and (raw.when is None or raw.when(rest)):
+            return raw.refusal
+    return None
+
+
+_SEPARATORS = re.compile(r"\n|;|&&|\|\||\||&")
+
+
+def boundary_commands(text: str) -> Iterator[list[str]]:
+    for part in _SEPARATORS.split(text):
+        yield [word.strip("'\"") for word in part.split()]
+
+
+def without_heredocs(text: str) -> str:
+    return _HEREDOC.sub(lambda found: found.group(1), text)
+
+
+def judge_text(text: str, cwd: str) -> Refusal | None:
+    text = without_heredocs(text)
+    try:
+        commands = [argv for argv, _ in simple_commands(text, cwd)]
+    except ValueError:
+        commands = list(boundary_commands(text))
+    for argv in commands:
+        found = refusal(argv)
+        if found:
+            return found
+    return None
+
+
+def decide(tool: str, arguments: dict[str, object], cwd: str) -> Refusal | None:
+    if tool == "Bash":
+        return judge_text(str(arguments.get("command", "")), cwd)
+    return None
+
+
+def main() -> int:
+    try:
+        call = json.load(sys.stdin)
+        tool = str(call["tool_name"])
+        arguments = call.get("tool_input") or {}
+        cwd = str(call.get("cwd") or Path.cwd())
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+        sys.stderr.write(f"gate_raw_commands: unreadable hook input: {error}\n")
+        return 1
+    try:
+        found = decide(tool, arguments, cwd)
+    except Exception as error:  # noqa: BLE001
+        sys.stderr.write(f"gate_raw_commands: failed, so the call goes through: {error!r}\n")
+        return 1
+    if found:
+        sys.stderr.write(found.text + "\n")
+        return BLOCKED_EXIT_CODE
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
