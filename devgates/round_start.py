@@ -247,7 +247,12 @@ class _Round:
         pending = [slot for slot in self.manifest.slots if slot.state is SlotState.PENDING]
         while True:
             self._reap()
-            while self.stopped is None and pending and len(self.live) < self.manifest.rule.parallel:
+            while (
+                self.stopped is None
+                and pending
+                and len(self.live) < self.manifest.rule.parallel
+                and not self._must_wait_alone(pending[0])
+            ):
                 reason = self._reason_not_to_start(pending[0])
                 if reason is not None:
                     self.stopped = f"Slot {pending[0].id} was not started: {reason}."
@@ -260,6 +265,14 @@ class _Round:
             except KeyboardInterrupt:
                 self._interrupt()
         return self._finish()
+
+    def _must_wait_alone(self, slot: Slot) -> bool:
+        """What a slot without a budget spends is not known while it runs, so it runs alone."""
+        if not self.live:
+            return False
+        return budget_of(slot.arguments) is None or any(
+            live.budget is None for live in self.live.values()
+        )
 
     def _interrupt(self) -> None:
         self.stopped = "The start command was interrupted."
