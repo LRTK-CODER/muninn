@@ -1,5 +1,6 @@
 import json
 import stat
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -230,6 +231,8 @@ class World:
         (self.checkout / "src" / "muninn" / "flows" / "audit" / "flow.yaml").write_text(FLOW_CODEX)
         (self.checkout / "flows").mkdir()
         (self.checkout / "flows" / "api.yaml").write_text(FLOW_API)
+        self.git("init", "-q")
+        self.commit_all("the checkout")
         self.muninn.install()
         self.uv.install()
         self.reader.parent.mkdir()
@@ -240,6 +243,27 @@ class World:
         for app, run in APP_RUNS.items():
             self.muninn.reply("run", "start", app, stdout=f"Run {run}: succeeded\n")
             self.lookup.starts[run] = datetime(2026, 11, 27, 7, 0, tzinfo=UTC)
+
+    def git(self, *arguments: str) -> str:
+        """Run git in the checkout, as a user who has a name and signs nothing."""
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"]
+        quiet = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        done = subprocess.run(
+            ["git", *identity, *quiet, *arguments],
+            cwd=self.checkout,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    def commit_all(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.head()
+
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD")
 
     def environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(MUNINN_VARIABLE, str(self.muninn.program))
