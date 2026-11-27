@@ -1,6 +1,9 @@
 import os
+import sqlite3
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -73,3 +76,25 @@ def _never_reach_real_docker(
 @pytest.fixture
 def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
     return install_fake_docker(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def after_next_read(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], None]], None]:
+    """Arms a hook that runs once, right after the book closes the next connection it opened.
+
+    Another command acts exactly when the guard has finished one read, with no waiting."""
+    real_connect = sqlite3.connect
+    pending: list[Callable[[], None]] = []
+
+    class Connection(sqlite3.Connection):
+        def close(self) -> None:
+            super().close()
+            if pending:
+                pending.pop()()
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = real_connect(*args, **{**kwargs, "factory": Connection})
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    return pending.append

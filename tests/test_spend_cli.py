@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -309,3 +309,17 @@ def test_status_json_keeps_the_amounts_exact(book: LocalSpendBook) -> None:
     assert plain == f"openai: no cap, spent $0.00\nRun {RUN}: $0.00\n", (
         "the plain output keeps its rounding"
     )
+
+
+def test_status_reads_the_providers_and_the_runs_asked_for_in_one_read(
+    book: LocalSpendBook, after_next_read: Callable[[Callable[[], None]], None]
+) -> None:
+    payer = Payer("openai", Billing.API, RUN, "auth")
+    book.add(payer, 0.5)
+
+    after_next_read(lambda: book.add(payer, 0.25))
+    result = spend("status", "--json", "--run", RUN)
+
+    status = json.loads(result.stdout)
+    assert status["providers"]["openai"]["spent_usd"] == status["runs"][RUN] == 0.5
+    assert book.run_spent(RUN) == 0.75, "the reply of the other command was written"

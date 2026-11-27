@@ -19,28 +19,6 @@ def another_command_raises_the_cap_and_a_reply_is_counted(home: Path) -> None:
     other.add(PAYER, 1.5)
 
 
-@pytest.fixture
-def after_next_read(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], None]], None]:
-    """Arms a hook that runs once, right after the book closes the next connection it opened.
-
-    Another command acts exactly when the guard has finished one read, with no waiting."""
-    real_connect = sqlite3.connect
-    pending: list[Callable[[], None]] = []
-
-    class Connection(sqlite3.Connection):
-        def close(self) -> None:
-            super().close()
-            if pending:
-                pending.pop()()
-
-    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        connection: sqlite3.Connection = real_connect(*args, **{**kwargs, "factory": Connection})
-        return connection
-
-    monkeypatch.setattr(sqlite3, "connect", connect)
-    return pending.append
-
-
 def test_the_guard_decides_from_the_cap_and_the_total_of_one_read(
     muninn_home: Path, after_next_read: Callable[[Callable[[], None]], None]
 ) -> None:
