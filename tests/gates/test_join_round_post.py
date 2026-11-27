@@ -77,6 +77,29 @@ def test_a_number_of_the_round_block_is_declared_and_needs_no_source(
     assert len(comment_calls(fake_gh)) == 1
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"act": {"pass": "The baseline scored 0.221.", "fail": "Claude reports.", "none": "None."}},
+        {"floors": [], "no_floor": "No app has a floor, the sink reading was 0.221 on all."},
+    ],
+    ids=["act", "no_floor"],
+)
+def test_a_measured_number_in_a_text_field_of_the_round_block_is_not_declared(
+    world: World, fake_gh: FakeGh, capsys: pytest.CaptureFixture[str], changes: dict[str, object]
+) -> None:
+    path = world.write_rule(**changes)
+    world.gh_posts(RULE_URL)
+    world.comment_says(path.read_text())
+
+    code = main(["freeze", str(path)])
+
+    assert code != 0
+    assert "0.221" in capsys.readouterr().err, "the refusal names the number"
+    assert comment_calls(fake_gh) == [], "nothing was posted"
+    assert not world.round_directory.exists(), "nothing was stored"
+
+
 def read_round(world: World) -> None:
     world.freeze()
     assert world.start() == 0
