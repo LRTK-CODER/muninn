@@ -6,6 +6,7 @@ import pytest
 
 from audit_fixtures import ALL_REFS
 from benchmark.audit_run_support import (
+    DEFAULT_RESULT,
     OTHER_RUN_ID,
     RUN_ID,
     Sub,
@@ -220,6 +221,23 @@ def test_a_ledger_that_cannot_be_read_does_not_stop_the_table_of_the_other_runs(
     assert main(["table", RUN_ID, OTHER_RUN_ID]) == 0
 
     assert "| units deferred for the limit | n/a | 1 |" in capsys.readouterr().out.splitlines()
+
+
+def test_a_pipe_in_a_cell_is_escaped_so_that_it_stays_in_its_cell(
+    store: LocalRunStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = {**DEFAULT_RESULT, "incomplete_reason": "stopped | the next run is not this one"}
+    record_audit_run(store, tmp_path, result=result, project="demo")
+    record_audit_run(store, tmp_path, run_id=OTHER_RUN_ID, project="shynet")
+
+    assert main(["table", RUN_ID, OTHER_RUN_ID]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    reason = next(line for line in lines if line.startswith("| reason |"))
+    assert reason.startswith("| reason | stopped \\| the next run is not this one | ")
+    for line in lines:
+        if line:
+            assert line.replace("\\|", "").count("|") == 4, f"cells of {line!r}"
 
 
 @pytest.mark.parametrize(
