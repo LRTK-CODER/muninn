@@ -1,0 +1,39 @@
+import pytest
+
+from muninn.core.named_endpoints import count_named_endpoints
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "GET /users\nPOST /users\nDELETE /users/{id}",
+        "- GET\n  /users\n- POST\n  /users\n- DELETE\n  `/users/{id}`",
+        "- **GET**\n  `/users`\n- **POST**\n  `/users`\n- **DELETE**\n  `/users/{id}`",
+        "| Method | Path |\n|---|---|\n| GET | /users |\n| POST | `/users` |\n| DELETE | /users/{id} |",
+        "- `GET /users`, `POST /users` and `DELETE /users/{id}`.",
+    ],
+)
+def test_a_pair_is_counted_in_a_list_a_table_and_on_one_line(text: str) -> None:
+    assert count_named_endpoints(text) == 3, text
+
+
+def test_a_pair_named_twice_counts_once() -> None:
+    text = "GET /users/{id}\nlater: GET /users/{user_id} and GET /users/<int:pk>/ again"
+    assert count_named_endpoints(text) == 1
+
+
+def test_the_same_path_with_two_methods_counts_twice() -> None:
+    assert count_named_endpoints("GET /users\nPOST /users") == 2
+
+
+def test_a_text_with_no_pair_counts_zero() -> None:
+    assert count_named_endpoints("Nothing to list here; see /users and GET it.") == 0
+    assert count_named_endpoints("") == 0
+
+
+def test_head_and_options_are_not_counted() -> None:
+    assert count_named_endpoints("HEAD /users\nOPTIONS /users\nGET /users") == 1
+
+
+def test_a_url_with_a_scheme_is_not_a_path() -> None:
+    assert count_named_endpoints("GET https://example.com/users\nPOST http://host/a") == 0
