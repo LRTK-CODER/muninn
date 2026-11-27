@@ -74,8 +74,7 @@ def status(
     """Print, for each provider with a cap or any spending, the cap, the amount spent and what is
     left."""
     book = _book()
-    providers = book.providers()
-    spent_by_run = {run_id: book.run_spent(run_id) for run_id in runs or []}
+    providers, spent_by_run = book.snapshot(runs or [])
     if as_json:
         typer.echo(
             json.dumps(

@@ -38,6 +38,10 @@ class SpendBook(Protocol):
         """The known amounts of the lines of run `run_id` added up."""
         ...
 
+    def snapshot(self, run_ids: Sequence[str]) -> tuple[dict[str, ProviderSpend], dict[str, float]]:
+        """`providers()` and `run_spent()` of each run in `run_ids`, all from one read."""
+        ...
+
 
 class RunStore(Protocol):
     def source_dir(self, project: str) -> Path: ...

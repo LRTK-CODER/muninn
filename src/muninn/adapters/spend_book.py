@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -112,7 +112,14 @@ class LocalSpendBook:
                 )
 
     def providers(self) -> dict[str, ProviderSpend]:
+        return self.snapshot(())[0]
+
+    def run_spent(self, run_id: str) -> float:
+        return self.snapshot((run_id,))[1][run_id]
+
+    def snapshot(self, run_ids: Sequence[str]) -> tuple[dict[str, ProviderSpend], dict[str, float]]:
         with self._connect() as conn:
+            conn.execute("BEGIN")
             caps = dict(conn.execute("SELECT provider, usd FROM caps").fetchall())
             lines = {
                 provider: (float(spent), int(unknown))
@@ -121,14 +128,16 @@ class LocalSpendBook:
                     "FROM spend GROUP BY provider"
                 )
             }
-        return {
+            runs = {
+                run_id: float(
+                    conn.execute(
+                        "SELECT COALESCE(SUM(usd), 0.0) FROM spend WHERE run_id = ?", (run_id,)
+                    ).fetchone()[0]
+                )
+                for run_id in run_ids
+            }
+        providers = {
             provider: ProviderSpend(caps.get(provider), *lines.get(provider, (0.0, 0)))
             for provider in sorted(caps.keys() | lines.keys())
         }
-
-    def run_spent(self, run_id: str) -> float:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(SUM(usd), 0.0) FROM spend WHERE run_id = ?", (run_id,)
-            ).fetchone()
-        return float(row[0])
+        return providers, runs
