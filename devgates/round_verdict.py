@@ -79,9 +79,12 @@ def decide(rule: RoundRule, evidence: Evidence, now: datetime | None = None) -> 
     per_app = reader.per_app if reader else {}
     if reasons or reader is None:
         return Verdict("none", tuple(reasons), metrics, per_app, decided_at)
-    broken = _broken_floors(rule, reader)
+    broken = _floors(rule, reader, on_the_line=False)
     if broken:
         return Verdict("fail", tuple(broken), metrics, per_app, decided_at)
+    touching = _floors(rule, reader, on_the_line=True)
+    if touching:
+        return Verdict("none", tuple(touching), metrics, per_app, decided_at)
     passes = all(line.holds(reader.metrics[line.metric]) for line in rule.pass_lines)
     fails = bool(rule.fail_lines) and all(
         line.holds(reader.metrics[line.metric]) for line in rule.fail_lines
@@ -211,11 +214,19 @@ def _missing_numbers(rule: RoundRule, reader: ReaderOutput) -> list[str]:
     return reasons
 
 
-def _broken_floors(rule: RoundRule, reader: ReaderOutput) -> list[str]:
+def _floors(rule: RoundRule, reader: ReaderOutput, *, on_the_line: bool) -> list[str]:
+    """The floors that an app breaks, or with on_the_line the floors that an app sits exactly on:
+    a value on a floor is no verdict."""
     apps = rule.apps if rule.apps is not None else tuple(reader.per_app)
-    return [
-        f"The app {app!r} breaks the floor {line.text()} with {reader.per_app[app][line.metric]}."
-        for app in apps
-        for line in rule.floors
-        if not line.holds(reader.per_app[app][line.metric])
-    ]
+    reasons: list[str] = []
+    for app in apps:
+        for line in rule.floors:
+            measured = reader.per_app[app][line.metric]
+            if on_the_line and measured == line.value:
+                reasons.append(
+                    f"The app {app!r} is exactly on the floor {line.text()} "
+                    f"with {measured}, which is no verdict."
+                )
+            elif not on_the_line and line.is_broken_by(measured):
+                reasons.append(f"The app {app!r} breaks the floor {line.text()} with {measured}.")
+    return reasons

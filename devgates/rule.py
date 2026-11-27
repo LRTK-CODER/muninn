@@ -24,6 +24,10 @@ class Line:
     def holds(self, measured: float) -> bool:
         return measured > self.value if self.operator == ">" else measured < self.value
 
+    def is_broken_by(self, measured: float) -> bool:
+        """For a floor: the value is on the wrong side of the line, not on it."""
+        return measured < self.value if self.operator == ">" else measured > self.value
+
     def text(self) -> str:
         return f"{self.metric} {self.operator} {self.value}"
 
