@@ -76,6 +76,15 @@ def _raise_if_unreadable(error: Exception) -> None:
     raise ModelCallError(f"API call failed: the reply could not be read ({error})") from error
 
 
+def _raise_if_failed_or_unreadable(error: Exception) -> None:
+    """For the OpenAI model, on both ways of calling it: a response the API answered as failed
+    keeps the provider's code, and any other error after the reply arrived is a reply that could
+    not be read."""
+    if isinstance(error, ValueError) and (failed := _failed_response(error)) is not None:
+        raise ModelCallError(f"API call failed: {failed}") from failed
+    _raise_if_unreadable(error)
+
+
 class ApiChatAnthropic(ChatAnthropic):
     """ChatAnthropic with provider errors mapped to core errors."""
 
@@ -111,9 +120,7 @@ class ApiChatOpenAI(ChatOpenAI):
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
         except Exception as error:
-            if isinstance(error, ValueError) and (failed := _failed_response(error)) is not None:
-                raise ModelCallError(f"API call failed: {failed}") from failed
-            _raise_if_unreadable(error)
+            _raise_if_failed_or_unreadable(error)
             raise
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
@@ -122,7 +129,7 @@ class ApiChatOpenAI(ChatOpenAI):
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
         except Exception as error:
-            _raise_if_unreadable(error)
+            _raise_if_failed_or_unreadable(error)
             raise
 
 
