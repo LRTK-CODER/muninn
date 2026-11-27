@@ -342,6 +342,18 @@ def test_a_fix_whose_test_commit_passes_at_that_commit_is_refused() -> None:
     assert "c" * 12 in refused[0].reason
 
 
+def test_a_fix_whose_tests_could_not_be_run_is_refused_with_the_reason() -> None:
+    commit = OnlyTestsCommit(
+        "c" * 40, ("tests/test_a.py",), fails=False, could_not_run="no cache folder"
+    )
+
+    refused = decide(facts(title="fix: x", only_tests_commits=(commit,)))
+
+    assert [refusal.rule for refusal in refused] == ["failing_test"]
+    assert "could not be run" in refused[0].reason
+    assert "no cache folder" in refused[0].reason
+
+
 def test_a_fix_whose_test_commit_fails_is_let_through() -> None:
     subject = facts(
         title="fix(core): stop the crash",
