@@ -1,0 +1,149 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from devgates.merge_model import ChangedFile, MergeFacts, Refusal, ReviewRecord
+
+REVIEW_LINE_THRESHOLD = 100
+REVIEWED_PATHS = (
+    "src/muninn/flows/",
+    ".claude/hooks/",
+    ".claude/settings.json",
+    "devgates/",
+)
+DOCUMENT_PREFIXES = ("docs/", ".claude/rules/")
+DOCUMENT_SUFFIX = ".md"
+RUN_CHECKS = "run `uv run python -m devgates.checks` in a clean worktree at the head commit"
+RUN_REVIEW = "run `uv run python -m devgates.review` in the worktree of the branch"
+
+
+def is_document(path: str) -> bool:
+    return path.startswith(DOCUMENT_PREFIXES) or path.endswith(DOCUMENT_SUFFIX)
+
+
+def lines_outside_documents(files: tuple[ChangedFile, ...]) -> int:
+    return sum(file.added + file.deleted for file in files if not is_document(file.path))
+
+
+def review_needed(facts: MergeFacts) -> bool:
+    touches = any(file.path.startswith(REVIEWED_PATHS) for file in facts.files)
+    return touches or lines_outside_documents(facts.files) >= REVIEW_LINE_THRESHOLD
+
+
+def reviewed(facts: MergeFacts) -> list[ReviewRecord]:
+    return [record for record in facts.reviews if record.outcome == "reviewed"]
+
+
+def stand_ins(facts: MergeFacts) -> list[ReviewRecord]:
+    """Usage-limit records that came after the last review that ran and after the last failure of
+    the setup. A limit hit before a review that ran stood in for nothing, and a failure after it
+    shows the setup is broken, not only the quota."""
+    last_settled = max(
+        (record.number for record in facts.reviews if record.outcome != "usage_limit"), default=0
+    )
+    return [
+        record
+        for record in facts.reviews
+        if record.outcome == "usage_limit" and record.number > last_settled
+    ]
+
+
+def checks_rule(facts: MergeFacts) -> Refusal | None:
+    record = facts.checks
+    if record is None or record.commit != facts.head:
+        return Refusal(
+            "checks",
+            f"no record of the five checks for the head commit {facts.head[:12]}",
+            RUN_CHECKS,
+        )
+    failed = [result.command for result in record.results if result.exit_code != 0]
+    if not record.results or failed:
+        what = ", ".join(failed) if failed else "no command in the record"
+        return Refusal(
+            "checks", f"the checks did not pass at {facts.head[:12]}: {what}", RUN_CHECKS
+        )
+    return None
+
+
+def review_present_rule(facts: MergeFacts) -> Refusal | None:
+    if review_needed(facts) and not facts.reviews:
+        return Refusal(
+            "review_present",
+            "this diff needs a Codex review and the branch has no record of one",
+            RUN_REVIEW,
+        )
+    return None
+
+
+def review_again_rule(facts: MergeFacts) -> Refusal | None:
+    if not review_needed(facts):
+        return None
+    only = reviewed(facts)
+    if len(only) == 1 and only[0].patch_id != facts.head_patch_id and not stand_ins(facts):
+        return Refusal(
+            "review_again",
+            f"the diff outside documents changed after the only review (record {only[0].number})",
+            f"{RUN_REVIEW}, again",
+        )
+    return None
+
+
+def review_failed_rule(facts: MergeFacts) -> Refusal | None:
+    if not review_needed(facts) or not facts.reviews:
+        return None
+    if reviewed(facts) or stand_ins(facts):
+        return None
+    last = facts.reviews[-1]
+    return Refusal(
+        "review_failed",
+        f"every review of this branch failed and none was stopped by a usage limit: "
+        f"{one_line(last.reason)}",
+        f"fix the setup (the model, the login, the Codex release), then {RUN_REVIEW}",
+    )
+
+
+def failing_test_rule(facts: MergeFacts) -> Refusal | None:
+    if not facts.title.lower().startswith("fix"):
+        return None
+    if not facts.only_tests_commits:
+        return Refusal(
+            "failing_test",
+            "a fix needs a commit that changes only files under tests/ and none exists",
+            "commit the failing test on its own before the commit that fixes it",
+        )
+    if any(commit.fails for commit in facts.only_tests_commits):
+        return None
+    shown = ", ".join(commit.sha[:12] for commit in facts.only_tests_commits)
+    return Refusal(
+        "failing_test",
+        f"the tests changed in the commit(s) of only tests ({shown}) pass when run at that commit",
+        "make the test fail at its own commit, before the fix",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    name: str
+    check: Callable[[MergeFacts], Refusal | None]
+
+
+RULES: tuple[Rule, ...] = (
+    Rule("checks", checks_rule),
+    Rule("review_present", review_present_rule),
+    Rule("review_again", review_again_rule),
+    Rule("review_failed", review_failed_rule),
+    Rule("failing_test", failing_test_rule),
+)
+
+
+def decide(facts: MergeFacts) -> list[Refusal]:
+    return [refusal for rule in RULES if (refusal := rule.check(facts)) is not None]
+
+
+def notices(facts: MergeFacts) -> list[str]:
+    if not review_needed(facts):
+        return []
+    return [f"Codex 리뷰 생략: {one_line(record.reason)}" for record in stand_ins(facts)]
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())
