@@ -254,11 +254,15 @@ def test_the_bookkeeping_is_agent_or_muninn(tmp_path: Path, value: object) -> No
         load_flow(write_flow(tmp_path / "flow", text))
 
 
-def test_the_bundled_flows_do_not_ask_for_muninn_bookkeeping() -> None:
-    for name in bundled_flow_names():
-        flow = load_flow(resolve_flow(name))
-        for node in flow.nodes:
-            assert getattr(node, "bookkeeping", "agent") == "agent"
+def test_only_the_bundled_audit_flow_asks_for_muninn_bookkeeping() -> None:
+    asked = {
+        name
+        for name in bundled_flow_names()
+        for node in load_flow(resolve_flow(name)).nodes
+        if getattr(node, "bookkeeping", "agent") == "muninn"
+    }
+
+    assert asked == {"audit"}
 
 
 def test_the_bundled_audit_flow_runs_the_final_critic_twice_at_most() -> None:
