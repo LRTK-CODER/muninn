@@ -17,8 +17,13 @@ def commit_code(scenario: Scenario, name: str = "a") -> str:
     return scenario.repo.commit("feat: code", {f"src/muninn/core/{name}.py": lines(3)})
 
 
-def a_round(name: str, commit: str, verdict: Result | None, **changes: str) -> None:
-    store_round(name, branch="feat/x", commit=commit, verdict=verdict, **changes)
+def a_round(
+    name: str,
+    commit: str,
+    verdict: Result | None,
+    frozen_at: str = "2026-11-27T06:00:00Z",
+) -> None:
+    store_round(name, branch="feat/x", commit=commit, verdict=verdict, frozen_at=frozen_at)
 
 
 def test_a_round_that_passed_on_the_head_lets_the_merge_through(scenario: Scenario) -> None:
