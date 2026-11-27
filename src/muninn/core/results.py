@@ -77,6 +77,10 @@ class NodeResult(BaseModel):
         """The entries the result holds: the total length of its list fields."""
         return sum(len(value) for value in vars(self).values() if isinstance(value, list))
 
+    def is_fuller_than(self, other: Self) -> bool:
+        """Whether this result is the one to keep over `other` when both have as many issues."""
+        return False
+
     def entry_identity(self, entry: Any) -> Hashable:
         """What makes two entries of a list field the same entry. By default, all of the entry."""
         return json.dumps(to_jsonable_python(entry), sort_keys=True)
@@ -226,6 +230,9 @@ class Endpoints(NodeResult):
     version: ClassVar[int] = 2
 
     endpoints: list[ListedEndpoint]
+
+    def is_fuller_than(self, other: Self) -> bool:
+        return len(self.endpoints) > len(other.endpoints)
 
     def entry_identity(self, entry: ListedEndpoint) -> Hashable:
         return endpoint_key(entry.method, entry.path)

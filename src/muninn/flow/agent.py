@@ -189,7 +189,7 @@ def _answer(  # noqa: PLR0913
             last = parsed
             candidate, note = _merged(parsed, best)
             issues = check_result(candidate, task.earlier, task.source_lines, said)
-            if best is None or len(issues) < len(best[1]):
+            if best is None or _better(candidate, issues, best):
                 best = candidate, issues
             if not issues:
                 break
@@ -296,6 +296,15 @@ def _invoke(ask: Runnable[Any, Any], transcript: Transcript) -> dict[str, Any]:
     answer = cast("dict[str, Any]", ask.invoke(transcript.messages))
     transcript.add("assistant", answer["raw"])
     return answer
+
+
+def _better(
+    candidate: NodeResult, issues: Sequence[Issue], kept: tuple[NodeResult, list[Issue]]
+) -> bool:
+    result, kept_issues = kept
+    if len(issues) != len(kept_issues):
+        return len(issues) < len(kept_issues)
+    return candidate.is_fuller_than(result)
 
 
 def _merged(
