@@ -8,3 +8,5 @@ nodes:
     task: task.md
     critic_rounds: 2
     bookkeeping: muninn
+    max_subagents: 8
+    hunting_minutes: 10

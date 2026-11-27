@@ -35,7 +35,7 @@ from muninn.cli.app import app
 from muninn.cli.audit_output import MAX_REPORT_CHARACTERS
 from muninn.core.flow import BUNDLED_FLOWS
 from muninn.core.models import NodeStatus, Run, RunStatus, SubagentStatus
-from muninn.core.results import RESULT_SCHEMAS, AuditOutput
+from muninn.core.results import RESULT_SCHEMAS, AuditOutput, HuntingLimit
 from muninn.core.skills import skill_path
 from muninn.flow.audit_check import check_audit_output
 from traced_memory import peak_of
@@ -280,6 +280,25 @@ def test_the_bundled_audit_flow_runs_to_an_output_that_passes_the_real_validator
     }
     [node] = store.list_node_runs(run.id)
     assert node.status is NodeStatus.SUCCEEDED
+
+
+@needs_node
+def test_the_bundled_audit_flow_ends_before_its_hunting_limit_and_run_show_says_so(
+    audited: Audited,
+) -> None:
+    saved = audited.store.read_node_result(audited.run.id, "audit")
+    assert saved is not None
+    output = AuditOutput.from_json(saved)
+
+    assert output.hunting == HuntingLimit(
+        minutes=10, reached=False, deferred_units=0, refused_hunters=0
+    )
+    shown = audited.show()
+    assert shown.exit_code == 0, shown.output
+    assert (
+        "Hunting time of audit node audit: limit 10 minutes, not reached, "
+        "0 units deferred, 0 hunters refused"
+    ) in shown.output.splitlines()
 
 
 @needs_node
