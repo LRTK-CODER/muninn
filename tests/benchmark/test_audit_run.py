@@ -166,6 +166,31 @@ def test_a_verifier_that_never_finished_counts_but_does_not_stretch_the_minutes(
     assert run.record_verifiers is None
 
 
+def test_the_minutes_of_a_verifier_tool_end_at_the_last_verifier_that_finished(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    subs = (
+        Sub("candidate-verifier-1", 100, 130),
+        Sub("candidate-verifier-2", 190, None),
+    )
+    record_audit_run(store, tmp_path, subs=subs)
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert run.candidate_verifiers == VerifierUse(verifiers=2, seconds=30)
+
+
+def test_the_minutes_of_a_verifier_tool_are_unknown_when_no_verifier_finished(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    subs = (Sub("record-verifier-1", 100, None), Sub("record-verifier-2", 110, None))
+    record_audit_run(store, tmp_path, subs=subs)
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert run.record_verifiers == VerifierUse(verifiers=2, seconds=None)
+
+
 def test_a_hunter_that_was_refused_for_the_time_is_in_no_phase_and_does_not_shorten_the_tail(
     store: LocalRunStore, tmp_path: Path
 ) -> None:

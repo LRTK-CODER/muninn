@@ -240,6 +240,18 @@ def test_a_pipe_in_a_cell_is_escaped_so_that_it_stays_in_its_cell(
             assert line.replace("\\|", "").count("|") == 4, f"cells of {line!r}"
 
 
+def test_the_table_says_in_words_that_no_verifier_of_a_tool_finished(
+    store: LocalRunStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subs = (Sub("candidate-verifier-1", 100, None), Sub("candidate-verifier-2", 110, None))
+    record_audit_run(store, tmp_path, subs=subs)
+
+    assert main(["table", RUN_ID]) == 0
+
+    out = capsys.readouterr().out.splitlines()
+    assert "| candidate validation | 2 verifiers, none finished |" in out
+
+
 @pytest.mark.parametrize(
     "arguments", [["table", "20261127-999999-ffff"], ["facts", "20261127-999999-ffff"]]
 )
