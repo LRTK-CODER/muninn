@@ -131,6 +131,42 @@ def test_match_inputs_command_exits_1_when_the_reference_cannot_be_read(
     assert capsys.readouterr().err == f"error: cannot read the findings in {missing}\n"
 
 
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        ({"results": []}, "is not a list of records or an object with a findings list"),
+        ({"findings": "none"}, "is not a list of records or an object with a findings list"),
+        ("text", "is not a list of records or an object with a findings list"),
+        ([titled("Lead one"), "not a record"], "has an entry that is not an object"),
+        ({"findings": [3]}, "has an entry that is not an object"),
+    ],
+    ids=[
+        "no findings key",
+        "findings is not a list",
+        "a string",
+        "entry in a list",
+        "entry in object",
+    ],
+)
+def test_match_inputs_command_exits_1_for_a_findings_file_of_an_unsupported_shape(
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: Any,
+    problem: str,
+) -> None:
+    record_audit_run(store, tmp_path)
+    reference = tmp_path / "reference.json"
+    reference.write_text(json.dumps(content), encoding="utf-8")
+    out = tmp_path / "match"
+
+    assert main(["match-inputs", str(reference), RUN_ID, str(out)]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", f"error: the findings in {reference} {problem}\n")
+    assert not out.exists(), "nothing is written for an unusable list"
+
+
 def test_the_module_prints_the_tables_when_run_with_python_dash_m(
     store: LocalRunStore, tmp_path: Path, muninn_home: Path
 ) -> None:
