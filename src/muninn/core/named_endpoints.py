@@ -6,7 +6,7 @@ _NAME = r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)"
 _METHODS = rf"\b{_NAME}\b(?:[\s`*]*[,/][\s`*]*\b{_NAME}\b)*"
 _COUNTED = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _PATH = r"/(?:\{[^{}\s`|]*\}|[^\s`|\"',;)\]}])*"
-_BETWEEN = r"(?:[\s`*|:\-]|path\b)*"
+_BETWEEN = r"(?:[\s`*|:\-]|(?i:path)\b)*"
 _PAIR = re.compile(rf"({_METHODS}){_BETWEEN}(?<=[\s`*|:\-])({_PATH})")
 _METHODS_CELL = re.compile(_METHODS)
 _PATH_CELL = re.compile(_PATH)
