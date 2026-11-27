@@ -25,6 +25,9 @@ POSTING = frozenset(
 )
 
 
+EDITS = frozenset({("issue", "edit"), ("pr", "edit")})
+
+
 class PostRefusedError(Exception):
     pass
 
@@ -53,7 +56,7 @@ class Checked:
 
 @dataclass(frozen=True, slots=True)
 class _Documents:
-    body: Path
+    body: Path | None
     title: str | None
 
 
@@ -93,7 +96,7 @@ def _refuse_body_on_the_command_line(flag: str) -> PostRefusedError:
     )
 
 
-def _documents(arguments: Sequence[str]) -> _Documents:
+def _require_posting(arguments: Sequence[str]) -> None:
     if tuple(arguments[:2]) not in POSTING:
         shown = " ".join(arguments[:2]) or "(nothing)"
         raise PostRefusedError(
@@ -101,6 +104,25 @@ def _documents(arguments: Sequence[str]) -> _Documents:
             f"({', '.join(' '.join(command) for command in sorted(POSTING))}). "
             "A merge goes through python -m devgates.merge."
         )
+
+
+def _one_body_file(bodies: list[str]) -> Path:
+    if not bodies:
+        raise PostRefusedError(f"refused: the gh arguments give no body file. {BODY_FILE_HINT}")
+    if len(bodies) > 1:
+        raise PostRefusedError(
+            f"refused: the gh arguments give {len(bodies)} body files. Give one with "
+            "--body-file <file>."
+        )
+    if bodies[0] == "-":
+        raise PostRefusedError(
+            f"refused: a body read from the standard input cannot be checked. {BODY_FILE_HINT}"
+        )
+    return Path(bodies[0])
+
+
+def _documents(arguments: Sequence[str]) -> _Documents:
+    _require_posting(arguments)
     bodies: list[str] = []
     title: str | None = None
     remaining = iter(arguments)
@@ -116,18 +138,9 @@ def _documents(arguments: Sequence[str]) -> _Documents:
                 bodies.append(value)
             else:
                 title = value
-    if not bodies:
-        raise PostRefusedError(f"refused: the gh arguments give no body file. {BODY_FILE_HINT}")
-    if len(bodies) > 1:
-        raise PostRefusedError(
-            f"refused: the gh arguments give {len(bodies)} body files. Give one with "
-            "--body-file <file>."
-        )
-    if bodies[0] == "-":
-        raise PostRefusedError(
-            f"refused: a body read from the standard input cannot be checked. {BODY_FILE_HINT}"
-        )
-    return _Documents(Path(bodies[0]), title)
+    if not bodies and title is not None and tuple(arguments[:2]) in EDITS:
+        return _Documents(None, title)
+    return _Documents(_one_body_file(bodies), title)
 
 
 def _read(path: Path, what: str) -> str:
@@ -140,16 +153,21 @@ def check(gh_arguments: Sequence[str], sources: Sequence[Path]) -> Checked:
     """Read the body the gh arguments name and the sources, and raise UnsourcedNumbersError when a
     measured number of the body or the title is in none of the sources."""
     documents = _documents(gh_arguments)
-    body_text = _read(documents.body, "the body file")
     held: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    if documents.body is not None:
+        texts[str(documents.body)] = _read(documents.body, "the body file")
     for source in sources:
-        if source.is_file() and source.resolve() == documents.body.resolve():
+        if (
+            documents.body is not None
+            and source.is_file()
+            and source.resolve() == documents.body.resolve()
+        ):
             raise PostRefusedError(
                 f"refused: the source {source} is the body file itself, which holds every "
                 "number of itself. Name the file the numbers come from."
             )
         held[str(source)] = _read(source, "the source file")
-    texts = {str(documents.body): body_text}
     if documents.title is not None:
         texts["title"] = documents.title
     findings = [
