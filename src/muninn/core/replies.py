@@ -259,7 +259,12 @@ def with_source_check(unit: Unit, verifier: str, record: Record) -> Unit:
 
 
 def _files_of(record: Record) -> list[str]:
-    points = [*(record.get("trace") or []), *(record.get("evidence") or [])]
+    points = [
+        point
+        for name in ("trace", "evidence")
+        if isinstance(listed := record.get(name), list)
+        for point in listed
+    ]
     return list(
         dict.fromkeys(
             point["file"]
