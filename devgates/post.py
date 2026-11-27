@@ -171,9 +171,9 @@ def check(gh_arguments: Sequence[str], sources: Sequence[Path]) -> Checked:
     measured number of the body or the title is in none of the sources."""
     documents = _documents(gh_arguments)
     held: dict[str, str] = {}
-    texts: dict[str, str] = {}
+    texts: list[tuple[str, str]] = []
     if documents.body is not None:
-        texts[str(documents.body)] = _read(documents.body, "the body file")
+        texts.append((str(documents.body), _read(documents.body, "the body file")))
     for source in sources:
         if (
             documents.body is not None
@@ -186,10 +186,10 @@ def check(gh_arguments: Sequence[str], sources: Sequence[Path]) -> Checked:
             )
         held[str(source)] = _read(source, "the source file")
     if documents.title is not None:
-        texts["title"] = documents.title
+        texts.append(("--title", documents.title))
     findings = [
         Finding(label, item.number, item.line, text.splitlines()[item.line - 1], item.origin)
-        for label, text in texts.items()
+        for label, text in texts
         for item in trace(text, held)
     ]
     unsourced = [found for found in findings if found.origin is None]
