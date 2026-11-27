@@ -89,10 +89,27 @@ def _split(argument: str) -> tuple[str, str | None]:
     return argument, None
 
 
-def _refuse_body_on_the_command_line(flag: str) -> PostRefusedError:
+UNREADABLE_FLAGS = frozenset(
+    {
+        "--body",
+        "-b",
+        "--fill",
+        "-f",
+        "--editor",
+        "-e",
+        "--web",
+        "-w",
+        "--template",
+        "-T",
+        "--recover",
+    }
+)
+
+
+def _refuse_text_the_check_cannot_read(flag: str) -> PostRefusedError:
     return PostRefusedError(
-        f"refused: {flag} gives the body on the command line or from the commits, "
-        f"and the check can only read a file. {BODY_FILE_HINT}"
+        f"refused: {flag} gives the title or the body on the command line, from the commits, "
+        f"from an editor or from a template, and the check can only read a file. {BODY_FILE_HINT}"
     )
 
 
@@ -128,8 +145,8 @@ def _documents(arguments: Sequence[str]) -> _Documents:
     remaining = iter(arguments)
     for argument in remaining:
         flag, value = _split(argument)
-        if flag in ("--body", "-b") or flag.startswith("--fill"):
-            raise _refuse_body_on_the_command_line(flag)
+        if flag in UNREADABLE_FLAGS or flag.startswith("--fill"):
+            raise _refuse_text_the_check_cannot_read(flag)
         if flag in ("--body-file", "-F", "--title", "-t"):
             value = value if value is not None else next(remaining, None)
             if value is None:
