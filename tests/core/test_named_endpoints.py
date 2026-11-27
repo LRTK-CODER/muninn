@@ -43,3 +43,10 @@ def test_a_url_with_a_scheme_is_not_a_path() -> None:
 def test_prose_between_a_method_and_a_slash_names_no_endpoint() -> None:
     assert count_named_endpoints("GET handlers live in /src/routes.py") == 0
     assert count_named_endpoints("POST requests are routed by /src/app.py\nGET /users") == 1
+
+
+def test_a_table_row_pairs_its_own_method_and_path_in_any_column_order() -> None:
+    rows = "\n".join(f"| /a{number} | GET |" for number in range(1, 11))
+    text = f"| Path | Method |\n|---|---|\n{rows}"
+    assert count_named_endpoints(text) == 10, text
+    assert count_named_endpoints("| GET | /a1 |\n| /a2 | POST |\n| /a3 | `PUT` |") == 3
