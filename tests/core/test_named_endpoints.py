@@ -38,3 +38,8 @@ def test_head_and_options_are_not_counted() -> None:
 
 def test_a_url_with_a_scheme_is_not_a_path() -> None:
     assert count_named_endpoints("GET https://example.com/users\nPOST http://host/a") == 0
+
+
+def test_prose_between_a_method_and_a_slash_names_no_endpoint() -> None:
+    assert count_named_endpoints("GET handlers live in /src/routes.py") == 0
+    assert count_named_endpoints("POST requests are routed by /src/app.py\nGET /users") == 1
