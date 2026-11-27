@@ -98,6 +98,43 @@ def test_an_endpoints_result_without_endpoints_has_one_issue_at_the_list() -> No
     assert check_result(endpoints(listed()), {}, lines) == []
 
 
+def said_pairs(count: int) -> str:
+    return "\n".join(f"- GET /r{number}" for number in range(count))
+
+
+def listed_routes(count: int) -> Endpoints:
+    return endpoints(*(listed("GET", f"/r{number}", parameters=[]) for number in range(count)))
+
+
+def test_a_short_endpoints_list_after_a_message_naming_many_has_one_issue_with_both_numbers() -> None:
+    issues = check_result(listed_routes(3), {}, lines, said_pairs(12))
+
+    assert places(issues) == ["endpoints"]
+    assert "12" in issues[0].message
+    assert "3" in issues[0].message
+    assert "structured answer itself" in issues[0].message
+
+
+@pytest.mark.parametrize(("said", "entries", "issue"), [(12, 10, False), (12, 9, True), (10, 7, True), (9, 1, False)])
+def test_the_short_list_issue_needs_ten_named_pairs_and_under_80_percent_as_many_entries(
+    said: int, entries: int, issue: bool
+) -> None:
+    issues = check_result(listed_routes(entries), {}, lines, said_pairs(said))
+
+    assert (places(issues) == ["endpoints"]) is issue, (said, entries)
+
+
+def test_an_empty_endpoints_list_gets_only_the_empty_issue_after_a_long_message() -> None:
+    [issue] = check_result(endpoints(), {}, lines, said_pairs(12))
+
+    assert "lists no endpoint" in issue.message
+
+
+def test_the_short_list_issue_needs_a_message_to_count() -> None:
+    assert check_result(listed_routes(1), {}, lines) == []
+    assert check_result(listed_routes(1), {}, lines, None) == []
+
+
 @pytest.mark.parametrize("method", ["get", "GET, DELETE", "FETCH", ""])
 def test_a_method_must_be_one_upper_case_http_method(method: str) -> None:
     issues = check_result(endpoints(listed(), listed(method, "/users", parameters=[])), {}, lines)

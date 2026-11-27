@@ -6,6 +6,7 @@ from typing import Any, NamedTuple
 
 from muninn.core.cvss import CvssVectorError, CvssVersion, base_score
 from muninn.core.models import JsonObject
+from muninn.core.named_endpoints import count_named_endpoints
 from muninn.core.results import (
     PLACEHOLDER,
     ControlledEndpoint,
@@ -37,19 +38,47 @@ HTTP_METHODS = frozenset(
 _LITERAL = re.compile(r"/[^{}<>?#\s]*")
 _EXPRESS_PARAMETER = re.compile(r"(?:^|/):[A-Za-z_]")
 
+SHORT_LIST_MIN_NAMED = 10
+SHORT_LIST_SHARE = 0.8
+
 _VECTORS = (("cvss_v3_1", CvssVersion.V3_1), ("cvss_v4_0", CvssVersion.V4_0))
 _REPORT_TEXTS = ("cvss_reason", "impact", "reproduction", "remediation")
 
 
 def check_result(
-    result: NodeResult, earlier: Mapping[str, JsonObject], lines: SourceLines
+    result: NodeResult,
+    earlier: Mapping[str, JsonObject],
+    lines: SourceLines,
+    said: str | None = None,
 ) -> list[Issue]:
     """Check what the result schema cannot: rules across fields, notation, and evidence.
 
-    `lines` gives the line count of a text file in the project source, or None.
+    `lines` gives the line count of a text file in the project source, or None. `said` is the
+    last message the node wrote before it gave the structured answer, or None when there is none.
     """
     check = RESULT_CHECKS.get(result.schema_id())
-    return [] if check is None else check(result, earlier, functools.cache(lines))
+    if check is None:
+        return []
+    issues = check(result, earlier, functools.cache(lines))
+    if isinstance(result, Endpoints) and said is not None:
+        issues += _short_list_issues(result, said)
+    return issues
+
+
+def _short_list_issues(result: Endpoints, said: str) -> list[Issue]:
+    named = count_named_endpoints(said)
+    listed = result.entry_count()
+    if listed == 0 or named < SHORT_LIST_MIN_NAMED or listed >= SHORT_LIST_SHARE * named:
+        return []
+    return [
+        Issue(
+            "endpoints",
+            f"the message you wrote before this answer names {named} endpoints, each with a "
+            f"method and a path, but the result lists {listed}; write every endpoint of that "
+            "message into this structured answer itself, in full, because a list in an earlier "
+            "message does not count",
+        )
+    ]
 
 
 def _check_endpoints(
