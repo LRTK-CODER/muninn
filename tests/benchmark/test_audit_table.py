@@ -16,7 +16,9 @@ from benchmarks.audit.cli import main
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import NodeRun, NodeStatus
 
-FIRST_TABLE = """\
+REASON = "The mandatory 10-minute hunting window expired."
+FIRST_TABLE = (
+    """\
 | | demo | shynet |
 |---|---|---|
 | run | `20261127-001039-a825` | `20261127-003735-9f59` |
@@ -28,6 +30,8 @@ FIRST_TABLE = """\
 | units deferred for the limit | 2 | 1 |
 | end | `incomplete` | `incomplete` |
 """
+    + f"| reason | {REASON} | {REASON} |\n"
+)
 
 SECOND_TABLE = """\
 | | demo | shynet |

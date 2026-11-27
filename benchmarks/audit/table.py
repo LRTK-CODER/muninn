@@ -33,6 +33,7 @@ def render_tables(runs: Sequence[AuditRun], matches: Mapping[str, Matching]) -> 
         ("cost", lambda run: run.cost),
         ("units deferred for the limit", lambda run: _count(run.deferred_units)),
         ("end", lambda run: f"`{run.end}`" if run.end else "no result"),
+        ("reason", lambda run: " ".join(run.reason.split()) if run.reason else "none"),
     ]
     verifier_rows: list[tuple[str, Callable[[AuditRun], str]]] = [
         ("candidate validation", lambda run: _verifiers(run.candidate_verifiers)),
