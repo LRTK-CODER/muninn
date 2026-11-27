@@ -125,7 +125,7 @@ merge_gate:
 | 명령 | 하는 일 |
 |---|---|
 | `freeze <규칙.md> [--source <파일>]...` | 블록을 검사하고, 읽는 스크립트와 `also`와 `baseline_runs` 파일의 해시를 적고, 글을 Issue에 올린다(4.3의 검사를 거친다). 규칙 글 속의 숫자는 블록, 규칙이 가리키는 파일, `--source`로 댄 파일 가운데 어딘가에 있어야 한다. 답으로 받은 코멘트 id, GitHub의 `created_at`, 글의 해시를 `manifest.json`에 적는다. |
-| `start <이름> --checkout <폴더>` | 얼린 것이 없으면 거절한다. Issue의 코멘트가 얼린 뒤에 고쳐졌거나(`updated_at`이 `created_at`과 다르거나 글의 해시가 다르다) 읽는 스크립트가 바뀌었으면 거절한다. 그 checkout의 `muninn spend status --json`이 되지 않거나, API로 도는 Flow인데 그 provider에 상한이 없으면 거절한다. 커밋 안 된 변경이 있는 checkout은 거절하고, 그 checkout의 커밋과 문서 밖 diff의 `git patch-id`를 적는다. 다시 시작할 때 커밋이 다르면 거절한다. 자리마다 `uv run muninn <command>`를 그 checkout에서 띄우고 출력, 시각, 종료 코드, run id를 적는다. 명령은 판이 끝날 때까지 돌므로 `nohup`으로 띄운다. |
+| `start <이름> --checkout <폴더>` | 얼린 것이 없으면 거절한다. Issue의 코멘트가 얼린 뒤에 고쳐졌거나(`updated_at`이 `created_at`과 다르거나 글의 해시가 다르다) 읽는 스크립트가 바뀌었으면 거절한다. 그 checkout의 `muninn spend status --json`이 되지 않거나, API로 도는 Flow인데 그 provider에 상한이 없으면 거절한다. 커밋 안 된 변경이 있는 checkout은 거절하고, 그 checkout의 커밋을 적는다. 문서 밖 diff의 `git patch-id`는 적지 않고, 머지 문이 필요할 때 그 커밋에서 낸다(4.4). 다시 시작할 때 커밋이 다르면 거절한다. 자리마다 `uv run muninn <command>`를 그 checkout에서 띄우고 출력, 시각, 종료 코드, run id를 적는다. 명령은 판이 끝날 때까지 돌므로 `nohup`으로 띄운다. |
 | `read <이름>` | 위의 검사를 다시 한다. 읽는 스크립트를 돌려 숫자를 받고, 블록의 줄로 판정을 내 `verdict.json`에 적는다. 한 번 낸 판정은 바뀌지 않는다. 판정이 난 판에는 실행을 더 띄우지 않는다. |
 | `post <이름> [--notes <글.md>] [--source <파일>]...` | 판정과 읽은 출력으로 결과 글을 만들어 Issue에 올린다(4.3의 검사를 거친다). 근거는 그 판의 규칙, 읽은 출력, 판정과 `--source`로 댄 파일이다. |
 
