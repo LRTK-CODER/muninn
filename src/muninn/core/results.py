@@ -757,7 +757,7 @@ class OpenWorkRounds(BaseModel):
 
 class HuntingLimit(BaseModel):
     """What the hunting time of an audit node did: the limit in minutes, whether the clock reached
-    it, how many units muninn deferred, and how many hunters it refused."""
+    it, how many units the ledger defers for it at the end, and how many hunters muninn refused."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

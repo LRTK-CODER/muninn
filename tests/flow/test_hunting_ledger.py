@@ -83,7 +83,7 @@ def test_a_ledger_tool_call_after_the_limit_defers_every_planned_unit_and_the_le
     assert "3 deferred" in reply
     assert "hunting time" in reply
     limited.passes_the_validators()
-    assert limited.hunting.result().deferred_units == 3
+    assert limited.ledger_tools.deferred_for_the_limit() == 3
 
 
 @needs_node
@@ -183,7 +183,7 @@ def test_add_units_after_the_limit_adds_them_as_deferred_and_says_so(limited: Li
     assert limited.statuses() == ["deferred"] * 2
     assert all(deferred_by_the_limit(unit) for unit in limited.ledger())
     limited.passes_the_validators()
-    assert limited.hunting.result().deferred_units == 2
+    assert limited.ledger_tools.deferred_for_the_limit() == 2
 
 
 @needs_node
@@ -200,7 +200,7 @@ def test_add_units_after_the_limit_keeps_a_unit_that_is_not_hunted_for_another_r
     by_status = {unit["status"]: unit for unit in limited.ledger()}
     assert by_status["out_of_scope"]["unresolved"] == ["Outside the source boundary."]
     assert deferred_by_the_limit(by_status["deferred"])
-    assert limited.hunting.result().deferred_units == 1
+    assert limited.ledger_tools.deferred_for_the_limit() == 1
 
 
 @needs_node
@@ -208,7 +208,7 @@ def test_add_units_before_the_limit_adds_planned_units(limited: Limited) -> None
     limited.call("add_units", units=[new_unit_arguments(UNIT_REFS[0])])
 
     assert limited.statuses() == ["planned"]
-    assert limited.hunting.result().deferred_units == 0
+    assert limited.ledger_tools.deferred_for_the_limit() == 0
 
 
 @needs_node

@@ -49,7 +49,12 @@ from muninn.core.results import plural
 from muninn.flow.audit_check import FINDINGS_FILE, LEDGER_FILE
 from muninn.flow.audit_tools import OUTPUT
 from muninn.flow.folders import Folders, reply_tool
-from muninn.flow.hunting import HUNTING_TIME_OVER, HuntingTime, deferred_by_the_limit
+from muninn.flow.hunting import (
+    HUNTING_TIME_OVER,
+    HuntingTime,
+    deferred_by_the_limit,
+    is_deferred_for_the_limit,
+)
 from muninn.flow.ports import SkillScripts
 from muninn.flow.replies import Replies
 
@@ -169,6 +174,11 @@ class LedgerTools:
         self._change_ledger(make)
         self._hunting.add_deferred(count)
         return count
+
+    def deferred_for_the_limit(self) -> int:
+        """How many units the ledger defers for the hunting limit now, whoever deferred them."""
+        units = self._units(self._read(LEDGER_FILE))
+        return sum(1 for unit in units if is_deferred_for_the_limit(unit))
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:

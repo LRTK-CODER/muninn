@@ -35,7 +35,13 @@ from muninn.core.errors import (
 from muninn.core.flow import AuditNode
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
-from muninn.core.results import AuditOutput, CoverageCritic, OpenWorkRounds, plural
+from muninn.core.results import (
+    AuditOutput,
+    CoverageCritic,
+    HuntingLimit,
+    OpenWorkRounds,
+    plural,
+)
 from muninn.flow.audit_check import (
     OutputState,
     check_audit_output,
@@ -424,9 +430,15 @@ def run_audit(  # noqa: PLR0913
         files=_files(task.output),
         coverage_critic=coverage,
         open_work=open_work,
-        hunting=None if hunting is None else hunting.result(),
+        hunting=_hunting_result(hunting, ledger),
         model_retries=transcript.model_retries,
     )
+
+
+def _hunting_result(hunting: HuntingTime | None, ledger: LedgerTools | None) -> HuntingLimit | None:
+    if hunting is None or ledger is None:
+        return None
+    return hunting.result(ledger.deferred_for_the_limit())
 
 
 def main_tools(
