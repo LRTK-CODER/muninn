@@ -2,9 +2,10 @@ import re
 
 from muninn.core.results import endpoint_key
 
-_PAIR = re.compile(
-    r"\b(GET|POST|PUT|PATCH|DELETE)\b([^/]{0,40}?)(?<=[\s`|(\"'])(/[A-Za-z0-9_\-{}<>:.*/]*)"
-)
+_METHOD = r"(?:GET|POST|PUT|PATCH|DELETE)"
+_PATH = r"/[A-Za-z0-9_\-{}<>:.*/]*"
+_BETWEEN = r"(?:[\s`*|:\-]|path\b)*"
+_PAIR = re.compile(rf"\b({_METHOD})\b{_BETWEEN}(?<=[\s`*|:\-])({_PATH})")
 
 
 def count_named_endpoints(text: str) -> int:
@@ -15,8 +16,5 @@ def count_named_endpoints(text: str) -> int:
     endpoint when `endpoint_key` says so.
     """
     return len(
-        {
-            endpoint_key(method, path.rstrip(".:*/") or "/")
-            for method, _, path in _PAIR.findall(text)
-        }
+        {endpoint_key(method, path.rstrip(".:*/") or "/") for method, path in _PAIR.findall(text)}
     )
