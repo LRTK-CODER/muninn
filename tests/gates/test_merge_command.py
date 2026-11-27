@@ -53,7 +53,7 @@ class Scenario:
     def review(self) -> int:
         return review.main([])
 
-    def merge(self, *extra: str, base_oid: str | None = None) -> int:
+    def merge(self, *extra: str, base_oid: str | None = None, reference: str = "7") -> int:
         replies = self.fake_gh.directory / "replies.json"
         replies.write_text("[]")
         view = {
@@ -66,7 +66,10 @@ class Scenario:
         }
         self.fake_gh.reply("pr", "view", stdout=json.dumps(view))
         self.fake_gh.reply("pr", "merge", stdout="Squashed and merged pull request #7\n")
-        return merge.main(["7", "--", *extra] if extra else ["7"])
+        return merge.main([reference, "--", *extra] if extra else [reference])
+
+    def expected_merge_call(self, *extra: str) -> list[str]:
+        return ["pr", "merge", "7", "--squash", "--match-head-commit", self.repo.head, *extra]
 
     @property
     def merge_calls(self) -> list[list[str]]:
@@ -128,7 +131,7 @@ def test_a_flow_change_with_a_review_is_let_through(scenario: Scenario) -> None:
     assert scenario.review() == 0
 
     assert scenario.merge() == 0
-    assert scenario.merge_calls == [["pr", "merge", "7", "--squash"]]
+    assert scenario.merge_calls == [scenario.expected_merge_call()]
 
 
 def test_a_code_commit_after_the_only_review_is_refused_until_a_second_review_exists(
@@ -313,18 +316,62 @@ def test_a_title_that_is_not_a_fix_runs_no_test(tmp_path: Path, scenario: Scenar
     assert not (tmp_path / "gates-home" / "fail-first").exists()
 
 
-def test_everything_in_place_calls_gh_pr_merge_with_squash_and_the_extra_arguments(
+def test_everything_in_place_calls_gh_pr_merge_with_squash_and_the_head_that_was_checked(
     scenario: Scenario, capsys: pytest.CaptureFixture[str]
 ) -> None:
     scenario.flow_commit()
     scenario.pass_checks()
     scenario.review()
 
-    code = scenario.merge("--delete-branch", "--auto")
+    code = scenario.merge("--delete-branch")
 
     assert code == 0
-    assert scenario.merge_calls == [["pr", "merge", "7", "--squash", "--delete-branch", "--auto"]]
+    assert scenario.merge_calls == [scenario.expected_merge_call("--delete-branch")]
     assert "Squashed and merged pull request #7" in capsys.readouterr().out
+
+
+def test_the_short_form_of_delete_branch_is_let_through(scenario: Scenario) -> None:
+    scenario.repo.commit("feat: small", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    assert scenario.merge("-d") == 0
+    assert scenario.merge_calls == [scenario.expected_merge_call("-d")]
+
+
+def test_the_number_that_gh_returned_is_merged_and_not_the_text_that_was_typed(
+    scenario: Scenario,
+) -> None:
+    scenario.repo.commit("feat: small", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    assert scenario.merge(reference="feat/x") == 0
+    assert scenario.merge_calls == [scenario.expected_merge_call()]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--repo", "other/repository"],
+        ["--auto"],
+        ["--admin"],
+        ["--merge"],
+        ["--rebase"],
+        ["--delete-branch", "--auto"],
+        ["--match-head-commit", "f" * 40],
+    ],
+)
+def test_an_extra_argument_other_than_delete_branch_is_refused_before_anything_is_read(
+    scenario: Scenario, capsys: pytest.CaptureFixture[str], extra: list[str]
+) -> None:
+    scenario.repo.commit("feat: small", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    code = scenario.merge(*extra)
+
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "--delete-branch" in err, "the refusal names the arguments that are allowed"
+    assert scenario.fake_gh.calls == [], "gh received no pr view and no pr merge"
 
 
 def test_only_reading_calls_reach_gh_when_the_merge_is_refused(scenario: Scenario) -> None:
