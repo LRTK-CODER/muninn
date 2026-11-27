@@ -58,3 +58,15 @@ class Repo:
 
 def lines(count: int, tag: str = "x") -> str:
     return "".join(f"{tag} {number}\n" for number in range(count))
+
+
+def git_in(path: Path, *arguments: str) -> str:
+    done = subprocess.run(
+        ["git", *arguments],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=GIT_ENVIRONMENT,
+    )
+    return done.stdout.strip()

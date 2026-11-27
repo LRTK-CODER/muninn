@@ -8,7 +8,7 @@ from devgates import review
 from devgates.merge_git import merge_base, patch_id_outside_documents
 from devgates.merge_records import read_reviews
 from gates.fake_codex import FakeCodex
-from gates.test_merge_repo import Repo, lines
+from gates.test_merge_repo import Repo, git_in, lines
 
 USAGE_LIMIT = "You've hit your usage limit. Try again later."
 MODEL_REFUSED = "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account"
@@ -255,3 +255,28 @@ def test_the_record_is_plain_json(
 
     raw = json.loads((gates_home / "reviews" / "feat__thing" / "1.json").read_text())
     assert {"head", "patch_id", "at", "exit_code", "first_line", "outcome", "reason"} <= set(raw)
+
+
+def test_the_patch_id_is_read_from_the_base_that_origin_has_now(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_fake(tmp_path, monkeypatch, stdout="a review\n")
+    origin = tmp_path / "origin.git"
+    git_in(tmp_path, "init", "--quiet", "--bare", str(origin))
+    repo.git("remote", "add", "origin", str(origin))
+    feature = repo.head
+    repo.checkout("main")
+    older_main = repo.head
+    repo.git("push", "--quiet", "origin", "main")
+    repo.commit("chore: newer main", {"src/other.py": lines(5)})
+    newer_main = repo.head
+    repo.git("push", "--quiet", "origin", "main")
+    repo.git("update-ref", "refs/remotes/origin/main", older_main)
+    repo.checkout("feat/thing")
+    repo.git("rebase", "--quiet", newer_main)
+    assert repo.head != feature, "the branch now holds the newer main"
+
+    review.main([])
+
+    [record] = read_reviews("feat/thing")
+    assert record.patch_id == patch_id_outside_documents(repo.path, newer_main, repo.head)

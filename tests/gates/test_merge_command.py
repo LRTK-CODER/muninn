@@ -11,7 +11,7 @@ from devgates.merge_model import CheckResult, ChecksRecord
 from devgates.merge_records import now, write_checks
 from gates.fake_codex import FakeCodex
 from gates.fake_gh import FakeGh
-from gates.test_merge_repo import Repo, lines
+from gates.test_merge_repo import Repo, git_in, lines
 
 USAGE_LIMIT = "You've hit your usage limit. Try again later."
 MODEL_REFUSED = "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account"
@@ -433,4 +433,51 @@ def test_a_record_of_the_checks_in_the_wrong_shape_is_an_error_and_not_a_pass(
 
     assert scenario.merge() != 0
     assert "not a record of the checks" in capsys.readouterr().err
+    assert scenario.merge_calls == []
+
+
+def test_the_base_is_the_commit_gh_names_and_not_a_stale_local_main(scenario: Scenario) -> None:
+    scenario.repo.commit("feat: newer main", {"src/muninn/flows/audit/flow.yaml": lines(146)})
+    newer_main = scenario.repo.head
+    scenario.repo.commit("feat: small", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    assert scenario.merge(base_oid=newer_main) == 0
+    assert len(scenario.merge_calls) == 1
+
+
+def test_a_base_commit_that_is_not_local_is_fetched_from_origin(
+    tmp_path: Path, scenario: Scenario
+) -> None:
+    origin = tmp_path / "origin.git"
+    git_in(tmp_path, "init", "--quiet", "--bare", str(origin))
+    scenario.repo.git("remote", "add", "origin", str(origin))
+    scenario.repo.commit("feat: newer main", {"src/muninn/flows/audit/flow.yaml": lines(146)})
+    newer_main = scenario.repo.head
+    scenario.repo.git("push", "--quiet", "origin", f"{newer_main}:refs/heads/main")
+    scenario.repo.git("update-ref", "-d", "refs/remotes/origin/main")
+    other = tmp_path / "other"
+    git_in(tmp_path, "clone", "--quiet", str(origin), str(other))
+    (other / "later.txt").write_text("later\n")
+    git_in(other, "add", "--all")
+    git_in(other, "commit", "--quiet", "--message", "chore: later")
+    git_in(other, "push", "--quiet", "origin", "HEAD:main")
+    base = git_in(other, "rev-parse", "HEAD")
+    scenario.repo.commit("feat: small", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    assert scenario.merge(base_oid=base) == 0
+    assert len(scenario.merge_calls) == 1
+
+
+def test_a_base_commit_that_cannot_be_found_is_an_error_and_nothing_is_merged(
+    scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.repo.commit("feat: small", {"src/muninn/core/a.py": lines(3)})
+    scenario.pass_checks()
+
+    code = scenario.merge(base_oid="e" * 40)
+
+    assert code != 0
+    assert "base" in capsys.readouterr().err
     assert scenario.merge_calls == []
