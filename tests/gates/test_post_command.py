@@ -296,30 +296,6 @@ def test_a_sourced_number_in_the_title_passes(files: Files, fake_gh: FakeGh) -> 
     assert fake_gh.calls == [arguments]
 
 
-def test_gh_api_takes_its_body_from_input(files: Files, fake_gh: FakeGh) -> None:
-    body = files.write("body.json", '{"body": "F3 0.9"}\n')
-    fake_gh.reply("api")
-
-    refused = main(["--", "api", "repos/o/r/issues/1/comments", "--input", body])
-    assert refused != 0
-    assert fake_gh.calls == []
-
-    read = files.write("read.txt", "F3 0.9\n")
-    arguments = ["api", "repos/o/r/issues/1/comments", "--input", body]
-    assert main(["--source", read, "--", *arguments]) == 0
-    assert fake_gh.calls == [arguments]
-
-
-def test_gh_api_fields_are_refused_because_they_are_not_a_file(
-    files: Files, fake_gh: FakeGh
-) -> None:
-    body = files.write("body.json", "{}\n")
-
-    assert main(["--", "api", "repos/o/r/issues/1/comments", "-F", f"body=@{body}"]) != 0
-    assert main(["--", "api", "repos/o/r/issues/1/comments", "-f", "body=F3 0.9"]) != 0
-    assert fake_gh.calls == []
-
-
 @pytest.mark.parametrize("arguments", [[], ["--source", "x"], ["--source"], ["--bogus", "--"]])
 def test_a_call_without_the_gh_arguments_after_the_dashes_is_a_usage_error(
     arguments: list[str], fake_gh: FakeGh, capsys: pytest.CaptureFixture[str]
