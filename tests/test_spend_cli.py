@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -294,3 +295,17 @@ def test_cap_does_not_crash_when_another_command_removes_the_cap_first(
     assert result.exit_code == 0, repr(result.exception)
     assert result.stdout.startswith("openai:")
     assert book.cap("openai") is None
+
+
+def test_status_json_keeps_the_amounts_exact(book: LocalSpendBook) -> None:
+    book.add(Payer("openai", Billing.API, RUN, "auth"), 0.0000004)
+
+    result = spend("status", "--json", "--run", RUN)
+
+    status = json.loads(result.stdout)
+    assert status["providers"]["openai"]["spent_usd"] == 0.0000004
+    assert status["runs"] == {RUN: 0.0000004}
+    plain = spend("status", "--run", RUN).stdout
+    assert plain == f"openai: no cap, spent $0.00\nRun {RUN}: $0.00\n", (
+        "the plain output keeps its rounding"
+    )
