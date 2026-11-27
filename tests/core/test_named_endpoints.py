@@ -50,3 +50,11 @@ def test_a_table_row_pairs_its_own_method_and_path_in_any_column_order() -> None
     text = f"| Path | Method |\n|---|---|\n{rows}"
     assert count_named_endpoints(text) == 10, text
     assert count_named_endpoints("| GET | /a1 |\n| /a2 | POST |\n| /a3 | `PUT` |") == 3
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["| GET, POST | /users |", "GET, POST /users", "GET/POST /users", "- `GET, POST /users`"],
+)
+def test_several_methods_for_one_path_name_one_endpoint_each(text: str) -> None:
+    assert count_named_endpoints(text) == 2, text
