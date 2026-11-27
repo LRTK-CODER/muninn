@@ -30,6 +30,7 @@ class Evidence:
     frozen_at: datetime
     failed: Mapping[str, int] = field(default_factory=dict)
     runless: tuple[str, ...] = ()
+    required_runs: tuple[str, ...] = ()
 
 
 def _is_number(value: object) -> bool:
@@ -122,6 +123,7 @@ def _reasons_for_none(rule: RoundRule, evidence: Evidence) -> list[str]:
         return reasons
     if reader is None:
         return reasons
+    reasons += _unused_runs(reader, evidence)
     reasons += _unknown_runs(reader, evidence)
     reasons += _early_runs(evidence)
     reasons += _missing_numbers(rule, reader)
@@ -148,6 +150,14 @@ def _missing_slots(rule: RoundRule, evidence: Evidence) -> list[str]:
     return [
         *missing,
         f"{len(missing)} slots are missing, and runs.may_fail allows {rule.may_fail}.",
+    ]
+
+
+def _unused_runs(reader: ReaderOutput, evidence: Evidence) -> list[str]:
+    return [
+        f"The reader did not use run {run}, which belongs to a slot that is not missing."
+        for run in evidence.required_runs
+        if run not in reader.runs
     ]
 
 

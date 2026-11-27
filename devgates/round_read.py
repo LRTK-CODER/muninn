@@ -89,6 +89,14 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
         lost=lost,
         failed=failed,
         runless=runless,
+        required_runs=tuple(
+            dict.fromkeys(
+                run
+                for slot in manifest.slots
+                if slot.state is SlotState.DONE and slot.exit_code == 0
+                for run in slot.run_ids
+            )
+        ),
         reader=reader,
         round_runs=round_runs,
         baseline_runs=baseline_run_ids(manifest),
