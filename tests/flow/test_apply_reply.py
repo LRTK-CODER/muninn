@@ -868,3 +868,25 @@ def test_a_candidate_reply_whose_trace_and_evidence_are_not_lists_is_refused_wit
     assert refused.startswith("error:"), refused
     assert "TypeError" not in refused
     assert (bench.raw(LEDGER), bench.raw(FINDINGS)) == (ledger, findings)
+
+
+@needs_node
+def test_the_problem_of_a_replacement_is_what_apply_reply_refuses_it_with_and_saves_nothing(
+    bench: Bench,
+) -> None:
+    hunted(bench)
+    bench.keep("verifier-1", candidate_verdict("needs_validation", needs_validation_record(FIRST)))
+    bench.call("apply_reply", agent_id="verifier-1")
+    ledger, findings = bench.raw(LEDGER), bench.raw(FINDINGS)
+    wrong = {"decision": "replace", "reason": "Vague.", "record": {"fingerprint": FIRST}}
+    right = {**wrong, "record": {**needs_validation_record(FIRST), "title": "A better title"}}
+    bench.keep("final-1", wrong)
+    bench.keep("final-2", right)
+
+    problem = bench.ledger_tools.reply_problem(json.dumps(wrong), "final-1")
+    nothing = bench.ledger_tools.reply_problem(json.dumps(right), "final-2")
+
+    assert problem is not None
+    assert nothing is None
+    assert (bench.raw(LEDGER), bench.raw(FINDINGS)) == (ledger, findings)
+    assert bench.call("apply_reply", agent_id="final-1") == f"error: {problem}"

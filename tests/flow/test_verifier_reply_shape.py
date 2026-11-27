@@ -413,3 +413,81 @@ def test_a_candidate_reply_whose_trace_is_not_a_list_goes_back_and_the_others_ar
     lines = summary_lines(reply_to(env, 3))
     assert [lines[fingerprint][3] for fingerprint in (FIRST, SECOND, THIRD)] == ["applied"] * 3
     assert sorted(records_of(env, run)) == sorted([FIRST, SECOND, THIRD])
+
+
+def replace_text(fingerprint: str, **changes: Any) -> str:
+    reply = {
+        "decision": "replace",
+        "reason": "The title is wrong.",
+        "record": {**needs_validation_record(fingerprint), "title": "REPLACED-TITLE"},
+        **changes,
+    }
+    return json.dumps({name: value for name, value in reply.items() if value is not None})
+
+
+@pytest.mark.parametrize(
+    ("wrong", "reason"),
+    [
+        (replace_text("FINGERPRINT", reason=None), "needs a reason"),
+        (replace_text("FINGERPRINT", reason="  "), "needs a reason"),
+        (replace_text("FINGERPRINT", reason=7), "needs a reason"),
+        (
+            replace_text("FINGERPRINT", record={"fingerprint": "FINGERPRINT"}),
+            "does not pass the skill's",
+        ),
+    ],
+    ids=["no reason", "a blank reason", "a reason that is no string", "a record of a fingerprint"],
+)
+def test_a_replacement_that_could_not_be_applied_goes_back_to_its_record_verifier(
+    env: Env, wrong: str, reason: str
+) -> None:
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        if len(human_texts(messages)) == 1:
+            return text(wrong.replace("FINGERPRINT", fingerprint))
+        return replacing(fingerprint)
+
+    scripted(env, record_verifier=answer)
+
+    run = start(env, *recorded(), verify_records(fingerprints=[FIRST]))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, sent_back] = verifier_of(env, "research", FIRST)
+    assert reason in sent_back
+    assert json.dumps({"decision": "verified", "fingerprint": FIRST}) in sent_back
+    assert (verifier_record(run, env, "record-verifier").send_backs) == 1
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == "verify_records: 1 verifier ran: 1 replacement"
+    assert "not applied, replacement: The title is wrong." in summary_lines(reply)[FIRST][3]
+
+
+@pytest.mark.parametrize(
+    ("wrong", "reason"),
+    [
+        (replace_text("FINGERPRINT", reason=None), "needs a reason"),
+        (
+            replace_text("FINGERPRINT", record={"fingerprint": "FINGERPRINT"}),
+            "does not pass the skill's",
+        ),
+    ],
+    ids=["no reason", "a record of a fingerprint"],
+)
+def test_a_replacement_that_stays_wrong_after_two_send_backs_is_not_reported_as_one(
+    env: Env, wrong: str, reason: str
+) -> None:
+    scripted(
+        env,
+        record_verifier=lambda messages, fingerprint: text(
+            wrong.replace("FINGERPRINT", fingerprint)
+        ),
+    )
+
+    run = start(env, *recorded(), verify_records(fingerprints=[FIRST]))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert verifier_record(run, env, "record-verifier").send_backs == 2
+    reply = reply_to(env, 4)
+    assert reply.splitlines()[0] == "verify_records: 1 verifier ran: 1 refused"
+    assert reason in summary_lines(reply)[FIRST][3]
+    assert summary_lines(reply)[FIRST][3].startswith("not applied, refused: ")
+    assert "replacement" not in reply.splitlines()[0]
+    assert f"call verify_records again with only: {FIRST}" in reply

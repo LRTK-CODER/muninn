@@ -414,8 +414,25 @@ def _candidate_misfit(
 
 
 def _record_misfit(reply: str, fingerprint: str, ledger: LedgerTools, agent_id: str) -> str | None:
+    """Why the reply of a record verifier is not one muninn can use: it is not of the shape, or it
+    replaces the record with no reason, or the ledger would refuse the replacement. A reply about
+    another fingerprint is left to the summary."""
     read = _read(reply, ReplyKind.RECORD_VERIFIER)
-    return read if isinstance(read, str) else None
+    if isinstance(read, str):
+        return read
+    if read.verdict.fingerprint != fingerprint:
+        return None
+    return _replacement_problem(read, reply, ledger, agent_id)
+
+
+def _replacement_problem(read: _Read, reply: str, ledger: LedgerTools, agent_id: str) -> str | None:
+    """Why a replace of a record verifier cannot be used: it has no reason, or the ledger would
+    refuse its record in place of the one checked. None for a verified."""
+    if read.verdict.decision != "replace":
+        return None
+    if not read.reason.strip():
+        return "a replace needs a reason that is a non-empty string"
+    return ledger.reply_problem(reply, agent_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -643,8 +660,12 @@ class Verifiers:
         decision, path = read.verdict.decision, self._replies.path_of(agent_id)
         if decision == "verified":
             return Outcome(fingerprint, agent_id, Kind.VERIFIED, decision, path=path)
-        reason = _cut(read.reason) if read.reason else "the verifier gave no reason"
-        return Outcome(fingerprint, agent_id, Kind.REPLACEMENT, decision, reason, path)
+        problem = _replacement_problem(
+            read, self._replies.read(agent_id) or "", self._ledger, agent_id
+        )
+        if problem is not None:
+            return Outcome(fingerprint, agent_id, Kind.REFUSED, decision, _cut(problem), path)
+        return Outcome(fingerprint, agent_id, Kind.REPLACEMENT, decision, _cut(read.reason), path)
 
     def _read_reply(self, ran: _Ran, kind: ReplyKind) -> _Read | Outcome:
         """The kept reply of a verifier read as the verdict of this kind about its own target, or

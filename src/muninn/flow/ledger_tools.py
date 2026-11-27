@@ -314,7 +314,7 @@ class LedgerTools:
             case ReplyKind.CANDIDATE_VERIFIER:
                 return self._apply_candidate(read_verdict(value), agent_id, save=True)
             case ReplyKind.RECORD_VERIFIER:
-                return self._apply_record(read_verdict(value))
+                return self._apply_record(read_verdict(value), save=True)
             case _:
                 raise ValueError(
                     f"the reply of {agent_id} is of no kind muninn applies: a hunter's reply has "
@@ -323,14 +323,18 @@ class LedgerTools:
                 )
 
     def reply_problem(self, text: str, agent_id: str) -> str | None:
-        """Why `apply_reply` would refuse this reply of the candidate verifier `agent_id`, or None
-        when it would apply it. It takes the same path as `apply_reply`, up to the point where it
-        would write, and saves nothing."""
+        """Why `apply_reply` would refuse this reply of the verifier `agent_id`, or None when it
+        would apply it. It takes the same path as `apply_reply`, up to the point where it would
+        write, and saves nothing."""
         try:
             value = json.loads(text, parse_constant=_constant)
-            if reply_kind(value) is not ReplyKind.CANDIDATE_VERIFIER:
-                return "the reply is not a candidate verifier's"
-            self._apply_candidate(read_verdict(value), agent_id, save=False)
+            match reply_kind(value):
+                case ReplyKind.CANDIDATE_VERIFIER:
+                    self._apply_candidate(read_verdict(value), agent_id, save=False)
+                case ReplyKind.RECORD_VERIFIER:
+                    self._apply_record(read_verdict(value), save=False)
+                case _:
+                    return "the reply is not a verifier's"
         except (ValueError, RecursionError) as error:
             return str(error)
         return None
@@ -504,13 +508,13 @@ class LedgerTools:
 
         return self._change_ledger(make, save=save)
 
-    def _apply_record(self, verdict: Verdict) -> str:
+    def _apply_record(self, verdict: Verdict, *, save: bool) -> str:
         if verdict.decision == "verified":
             return f"the record verifier verified the record {verdict.fingerprint}; nothing changed"
         record = verdict.record
         if record is None:
             raise ValueError("the reply has no record to put in place of one")
-        return self._change_records(lambda old: self._written(old, record))
+        return self._change_records(lambda old: self._written(old, record), save=save)
 
     def _written(self, old: list[Record], record: Record) -> tuple[list[Record], str]:
         problems = record_problems(record, self._units(self._read(LEDGER_FILE)))
@@ -726,7 +730,9 @@ class LedgerTools:
             self._folders.rewrite_file(LEDGER_PATH, transform, create=True)
         return reply
 
-    def _change_records(self, make: Callable[[list[Record]], tuple[list[Record], str]]) -> str:
+    def _change_records(
+        self, make: Callable[[list[Record]], tuple[list[Record], str]], *, save: bool = True
+    ) -> str:
         reply = ""
 
         def transform(text: str) -> str:
@@ -734,9 +740,12 @@ class LedgerTools:
             records, reply = make(self._records(text))
             made = _dump(records)
             self._validate(FINDINGS_FILE, made, self._scripts.validate_findings)
+            if not save:
+                raise _UnsavedError
             return made
 
-        self._folders.rewrite_file(FINDINGS_PATH, transform, create=True)
+        with contextlib.suppress(_UnsavedError):
+            self._folders.rewrite_file(FINDINGS_PATH, transform, create=True)
         return reply
 
     def _run(self, name: str, text: str, validate: Callable[[Path], ScriptRun]) -> ScriptRun:
