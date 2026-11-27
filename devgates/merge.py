@@ -23,7 +23,7 @@ from devgates.merge_git import (
 )
 from devgates.merge_model import MergeFacts, OnlyTestsCommit, Refusal
 from devgates.merge_records import RecordError, made_since, read_checks, read_reviews
-from devgates.merge_round import existing_flows_touched, newest_round_fact
+from devgates.merge_round import existing_flows_touched, main_tip, newest_round_fact
 from devgates.merge_rules import decide, is_fix, notices
 from devgates.paths import gates_home
 
@@ -192,7 +192,7 @@ def build_facts(repo: Path, pull_request: PullRequest, base_commit: str) -> Merg
         round=newest_round_fact(
             repo, pull_request.base_oid, pull_request.head, pull_request.branch
         ),
-        existing_flows=existing_flows_touched(repo, pull_request.base_oid, files),
+        existing_flows=existing_flows_touched(repo, main_tip(repo), files),
     )
 
 
