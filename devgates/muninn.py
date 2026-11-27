@@ -8,6 +8,7 @@ from pathlib import Path
 
 MUNINN_VARIABLE = "DEVGATES_MUNINN"
 UV_VARIABLE = "DEVGATES_UV"
+FIVE_HOUR_USAGE = re.compile(r"\b5h\s+(\d+)%")
 WEEK_USAGE = re.compile(r"\b7d\s+(\d+)%")
 
 
@@ -21,6 +22,15 @@ class SpendStatus:
 
     caps: Mapping[str, float | None]
     runs: Mapping[str, float]
+
+
+@dataclass(frozen=True, slots=True)
+class CodexUsage:
+    """The usage of the Codex login in percent. A window that the status line does not show is
+    None."""
+
+    five_hour: int | None
+    week: int | None
 
 
 def uv_program() -> str:
@@ -66,14 +76,14 @@ def spend_status(checkout: Path, run_ids: Sequence[str] = ()) -> SpendStatus:
     return parse_spend_status(run_muninn(arguments, checkout))
 
 
-def week_usage_percent(text: str) -> int | None:
-    found = WEEK_USAGE.search(text)
-    return int(found.group(1)) if found else None
+def codex_usage(text: str) -> CodexUsage:
+    five = FIVE_HOUR_USAGE.search(text)
+    week = WEEK_USAGE.search(text)
+    return CodexUsage(
+        five_hour=int(five.group(1)) if five else None,
+        week=int(week.group(1)) if week else None,
+    )
 
 
-def codex_week_usage(checkout: Path) -> int:
-    text = run_muninn(["auth", "status"], checkout)
-    usage = week_usage_percent(text)
-    if usage is None:
-        raise MuninnError("muninn auth status did not print a 7-day Codex usage.")
-    return usage
+def codex_usage_now(checkout: Path) -> CodexUsage:
+    return codex_usage(run_muninn(["auth", "status"], checkout))

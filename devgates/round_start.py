@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import IO, Protocol
 
 from devgates.muninn import (
+    CodexUsage,
     MuninnError,
     SpendStatus,
-    codex_week_usage,
+    codex_usage_now,
     muninn_command,
     spend_status,
 )
@@ -31,6 +32,7 @@ from muninn.adapters.paths import muninn_home
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.errors import RunNotFoundError
 
+FIVE_HOUR_USAGE_LIMIT = 60
 WEEK_USAGE_LIMIT = 70
 RUN_LINE = re.compile(r"^(?:New run|Run) (\d{8}-\d{6}-[0-9a-f]{4})\b", re.MULTILINE)
 
@@ -94,6 +96,20 @@ def over_ceiling(
             f"starting this slot could pass the ceiling of ${ceiling:.2f}: ${spent:.2f} spent, "
             f"${running_budgets:.2f} promised to the slots now running, ${budget:.2f} for this one"
         )
+    return None
+
+
+def codex_usage_reason(usage: CodexUsage) -> str | None:
+    """Pure: why the Codex login is too busy for another slot, or None."""
+    if usage.five_hour is None and usage.week is None:
+        return (
+            "the status of the Codex login shows neither the 5-hour nor the 7-day usage, "
+            "so its usage is not known"
+        )
+    if usage.five_hour is not None and usage.five_hour > FIVE_HOUR_USAGE_LIMIT:
+        return f"the Codex 5-hour usage is {usage.five_hour}%, over {FIVE_HOUR_USAGE_LIMIT}%"
+    if usage.week is not None and usage.week > WEEK_USAGE_LIMIT:
+        return f"the Codex 7-day usage is {usage.week}%, over {WEEK_USAGE_LIMIT}%"
     return None
 
 
@@ -280,9 +296,7 @@ class _Round:
                 budget_of(slot.arguments),
             )
             if reason is None and SUBSCRIPTION_PROVIDER in self.providers.get(slot.id, ()):
-                usage = codex_week_usage(self.checkout)
-                if usage > WEEK_USAGE_LIMIT:
-                    reason = f"the Codex 7-day usage is {usage}%, over {WEEK_USAGE_LIMIT}%"
+                reason = codex_usage_reason(codex_usage_now(self.checkout))
         except MuninnError as error:
             return f"muninn could not be asked: {error}"
         return reason
