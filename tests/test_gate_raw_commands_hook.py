@@ -596,3 +596,47 @@ def test_the_refusal_for_a_post_says_how_the_text_and_its_evidence_are_given(
     assert "--body-file <message file>" in result.stderr, command
     assert "--source <evidence file>" in result.stderr, command
     assert "same gh arguments" not in result.stderr, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api repos/o/milestones-service/issues/5/comments -f body=x",
+        "gh api repos/o/r/milestones-service -X POST",
+        "gh api repos/o/milestones/issues -f body=x",
+        "gh api repos/milestones/r/issues -f body=x",
+        "gh api repos/o/r/issues/milestones -X POST",
+        "gh api repos/o/r/milestones/3/issues -X POST",
+        "gh api repos/o/r/milestones/abc -X PATCH -f state=closed",
+        "gh api repos/o/r/milestones/3/4 -X PATCH",
+        "gh api milestones -f title=x",
+        "gh api repos/milestones -f title=x",
+        "gh api orgs/o/milestones -f title=x",
+        "gh api repos/o/r/issues -f title=x -H 'X: repos/o/r/milestones'",
+    ],
+)
+def test_a_write_through_gh_api_is_refused_when_the_path_is_not_a_milestone_endpoint(
+    command: str,
+) -> None:
+    result = bash(command)
+
+    assert result.returncode == BLOCKED, command
+    assert POST in result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api repos/o/r/milestones -f title=Gates",
+        "gh api repos/o/r/milestones/3 -X PATCH -f state=closed",
+        "gh api /repos/o/r/milestones/12 --method DELETE",
+        "gh api repos/{owner}/{repo}/milestones -f title=x",
+        "gh api repos/{owner}/{repo}/milestones/12 --method PATCH -f state=closed",
+        "gh api -X POST repos/o/r/milestones -f title=x",
+        "gh api repos/o/r/milestones/ -f title=x",
+    ],
+)
+def test_a_write_to_the_milestone_endpoints_is_let_through(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == 0, f"{command}: {result.stderr}"
