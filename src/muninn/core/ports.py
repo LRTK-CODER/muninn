@@ -11,6 +11,11 @@ class SpendBook(Protocol):
     """What model replies billed to an API cost, shared by every command on this machine, and the
     cap of each provider. An amount of None is a reply whose cost is not known."""
 
+    def capped_spend(self, provider: str) -> tuple[float, float] | None:
+        """The cap of `provider` and the known amounts of its lines added up, read together and
+        only when there is a cap. None when there is none."""
+        ...
+
     def provider_spend(self, provider: str) -> ProviderSpend:
         """The cap and the amounts of `provider`, all from one read."""
         ...

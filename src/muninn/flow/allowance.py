@@ -57,9 +57,9 @@ class PaidAllowance:
         if book is None:
             return
         provider = self.payer.provider
-        standing = book.provider_spend(provider)
-        if standing.cap_usd is not None and reached(standing.cap_usd, standing.spent_usd):
-            raise SpendCapReachedError(cap_reason(provider, standing.cap_usd, standing.spent_usd))
+        standing = book.capped_spend(provider)
+        if standing is not None and reached(*standing):
+            raise SpendCapReachedError(cap_reason(provider, *standing))
 
     def add(self, cost: float | None) -> None:
         self.command.add(cost)
