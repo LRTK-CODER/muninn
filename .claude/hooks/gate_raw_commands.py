@@ -58,14 +58,17 @@ _TIMEOUT_VALUES = frozenset(("-s", "-k", "--signal", "--kill-after"))
 _LOOKUP_FLAGS = frozenset(("-v", "-V"))
 _UV_VALUES = frozenset(
     (
-        *("--directory", "--project", "--package", "--with", "--with-editable"),
-        *("--with-requirements", "--python", "-p", "--env-file", "--group", "--extra"),
-        *("--index", "--default-index", "--config-file", "--cache-dir", "--only-group"),
-        *("--extra-index-url", "--index-url", "-i", "--find-links", "-f", "--exclude-newer"),
-        *("--index-strategy", "--keyring-provider", "--resolution", "--prerelease"),
-        *("--color", "--link-mode", "--upgrade-package", "-P", "--reinstall-package"),
-        *("--refresh-package", "--no-binary-package", "--no-build-package", "--constraints"),
-        *("-c", "--overrides", "--build-constraints", "--python-platform", "--script", "-s"),
+        *("--allow-insecure-host", "--cache-dir", "--color", "--config-file", "--config-setting"),
+        *("--config-settings-package", "--default-index", "--directory", "--env-file"),
+        *("--exclude-newer", "--exclude-newer-package", "--extra", "--extra-index-url"),
+        *("--find-links", "--fork-strategy", "--group", "--index", "--index-strategy"),
+        *("--index-url", "--keyring-provider", "--link-mode", "--no-binary-package"),
+        *("--no-build-isolation-package", "--no-build-package", "--no-editable-package"),
+        *("--no-extra", "--no-group", "--no-sources-package", "--only-group", "--package"),
+        *("--prerelease", "--prerelease-package", "--project", "--python", "--python-platform"),
+        *("--refresh-package", "--reinstall-package", "--resolution", "--upgrade-group"),
+        *("--upgrade-package", "--with", "--with-editable", "--with-requirements"),
+        *("-C", "-P", "-f", "-i", "-p", "-w"),
     )
 )
 _GH_VALUES = frozenset(("-R", "--repo"))
