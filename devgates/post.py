@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -223,9 +223,14 @@ def _read(path: Path, what: str) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def check(gh_arguments: Sequence[str], sources: Sequence[Path]) -> Checked:
+def check(
+    gh_arguments: Sequence[str],
+    sources: Sequence[Path],
+    declared: Mapping[str, str] | None = None,
+) -> Checked:
     """Read the body the gh arguments name and the sources, and raise UnsourcedNumbersError when a
-    measured number of the body or the title is in none of the sources."""
+    measured number of the body or the title is in none of the sources. `declared` maps a name to a
+    text that counts as a source without being a file, such as the rule a round declares."""
     documents = _documents(gh_arguments)
     held: dict[str, str] = {}
     texts: list[tuple[str, str]] = []
@@ -242,6 +247,7 @@ def check(gh_arguments: Sequence[str], sources: Sequence[Path]) -> Checked:
                 "number of itself. Name the file the numbers come from."
             )
         held[str(source)] = _read(source, "the source file")
+    held.update(declared or {})
     if documents.title is not None:
         texts.append(("--title", documents.title))
     findings = [
@@ -251,13 +257,17 @@ def check(gh_arguments: Sequence[str], sources: Sequence[Path]) -> Checked:
     ]
     unsourced = [found for found in findings if found.origin is None]
     if unsourced:
-        raise UnsourcedNumbersError(unsourced, sources_given=bool(sources))
+        raise UnsourcedNumbersError(unsourced, sources_given=bool(held))
     return Checked(findings)
 
 
-def post(gh_arguments: Sequence[str], sources: Sequence[Path]) -> str:
+def post(
+    gh_arguments: Sequence[str],
+    sources: Sequence[Path],
+    declared: Mapping[str, str] | None = None,
+) -> str:
     """Call gh with the arguments after the check passes and return what it printed."""
-    check(gh_arguments, sources)
+    check(gh_arguments, sources, declared)
     return gh(*gh_arguments)
 
 
