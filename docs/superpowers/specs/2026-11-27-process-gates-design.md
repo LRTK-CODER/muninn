@@ -125,24 +125,26 @@ merge_gate:
 | 명령 | 하는 일 |
 |---|---|
 | `freeze <규칙.md>` | 블록을 검사하고, 읽는 스크립트와 `also`와 `baseline_runs` 파일의 해시를 적고, 글을 Issue에 올린다(4.3의 검사를 거친다). 답으로 받은 코멘트 id, GitHub의 `created_at`, 글의 해시를 `manifest.json`에 적는다. |
-| `start <이름> --checkout <폴더>` | 얼린 것이 없으면 거절한다. Issue의 코멘트가 얼린 뒤에 고쳐졌거나(`updated_at`이 `created_at`과 다르거나 글의 해시가 다르다) 읽는 스크립트가 바뀌었으면 거절한다. 그 checkout의 `muninn spend status --json`이 되지 않거나, API로 도는 Flow인데 그 provider에 상한이 없으면 거절한다. 자리마다 `uv run muninn <command>`를 그 checkout에서 띄우고 출력, 시각, 종료 코드, run id를 적는다. 명령은 판이 끝날 때까지 돌므로 `nohup`으로 띄운다. |
+| `start <이름> --checkout <폴더>` | 얼린 것이 없으면 거절한다. Issue의 코멘트가 얼린 뒤에 고쳐졌거나(`updated_at`이 `created_at`과 다르거나 글의 해시가 다르다) 읽는 스크립트가 바뀌었으면 거절한다. 그 checkout의 `muninn spend status --json`이 되지 않거나, API로 도는 Flow인데 그 provider에 상한이 없으면 거절한다. 커밋 안 된 변경이 있는 checkout은 거절하고, 그 checkout의 커밋과 문서 밖 diff의 `git patch-id`를 적는다. 다시 시작할 때 커밋이 다르면 거절한다. 자리마다 `uv run muninn <command>`를 그 checkout에서 띄우고 출력, 시각, 종료 코드, run id를 적는다. 명령은 판이 끝날 때까지 돌므로 `nohup`으로 띄운다. |
 | `read <이름>` | 위의 검사를 다시 한다. 읽는 스크립트를 돌려 숫자를 받고, 블록의 줄로 판정을 내 `verdict.json`에 적는다. 한 번 낸 판정은 바뀌지 않는다. 판정이 난 판에는 실행을 더 띄우지 않는다. |
 | `post <이름> [--notes <글.md>]` | 판정과 읽은 출력으로 결과 글을 만들어 Issue에 올린다(4.3의 검사를 거친다). |
 
-**상한.** 자리를 띄우기 전에 이 판의 실행이 장부에 쓴 합, 돌고 있는 자리들의 `--budget`, 이 자리의 `--budget`을 더한다. `ceiling_usd`를 넘으면 띄우지 않는다. `--budget`이 없는 `bench` 자리는 합이 `ceiling_usd`에 닿았는지만 본다. Codex 로그인으로 도는 Flow는 자리마다 `muninn auth status`의 7일 사용량이 70%를 넘으면 띄우지 않는다.
+**상한.** 자리를 띄우기 전에 이 판의 실행이 장부에 쓴 합, 돌고 있는 자리들의 `--budget`, 이 자리의 `--budget`을 더한다. `ceiling_usd`를 넘으면 띄우지 않는다. `--budget`이 없는 `bench` 자리는 합이 `ceiling_usd`에 닿았는지만 본다. Codex 로그인으로 도는 Flow는 자리마다 `muninn auth status`를 읽고, 5시간 사용량이 60%를 넘거나 7일 사용량이 70%를 넘으면 띄우지 않는다.
 
 **자리.** 자리 하나는 한 번만 돈다. 프로세스가 끝나면 종료 코드가 무엇이든 끝난 자리다. 실패했거나 `--budget`에 멈춘 실행을 다시 띄우거나 이어 돌리지 않는다. 판을 다시 시작하면 끝나지 않은 자리만 돈다. 돌다가 프로세스가 사라진 자리는 잃은 자리로 적고 다시 띄우지 않는다. 판정을 바꾸려고 실행을 다시 하지 않는다는 규칙을 이렇게 지킨다.
+
+종료 코드가 0이 아닌 자리와 잃은 자리는 빠진 자리다. 빠진 자리가 있으면 판정 없음이다. 규칙의 `runs.may_fail`에 적은 수까지만 빠져도 된다. 읽는 스크립트는 빠지지 않은 자리의 실행을 모두 써야 한다. 적어 둔 것보다 적은 실행으로 통과하지 못하게 하기 위해서다.
 
 **읽는 스크립트.** `uv run python <script> <manifest.json>`으로 돈다. 마지막 줄에 JSON 하나를 찍는다: `{"metrics": {...}, "per_app": {"<app>": {...}}, "runs": ["<run id>", ...]}`. 그 앞에 찍은 글은 읽은 출력으로 남는다.
 
 **판정.** 아래 가운데 하나라도 걸리면 판정 없음이고 이유가 적힌다.
 - 규칙 글이나 읽는 스크립트가 얼린 뒤에 바뀌었다.
-- 끝나지 않은 자리가 있다.
+- 끝나지 않은 자리가 있다. 빠진 자리가 `runs.may_fail`보다 많다. 빠지지 않은 자리의 실행 가운데 스크립트가 쓰지 않은 것이 있다.
 - 스크립트가 쓴 실행 가운데 이 판의 실행도 `baseline_runs`의 실행도 아닌 것이 있다.
 - 이 판의 실행 가운데 `started_at`이 얼린 시각보다 이르거나 같은 것이 있다.
 - 줄이 가리키는 숫자가 없다.
 
-걸리지 않으면: 어느 앱이든 `floors`를 어기면 `fail`이다. `pass`의 줄이 모두 서면 `pass`, `fail`의 줄이 모두 서면 `fail`, 나머지는 판정 없음이다.
+걸리지 않으면: 어느 앱이든 `floors`의 선을 넘어 나빠졌으면 `fail`이다. 선과 같은 값인 앱이 있으면 판정 없음이다. 그다음 `pass`의 줄이 모두 서면 `pass`, `fail`의 줄이 모두 서면 `fail`, 나머지는 판정 없음이다.
 
 **판 밖의 실제 실행은 없다.** 실제 실행을 띄우는 길은 `round start` 하나다. 먼저 돌려 보고 규칙을 나중에 적을 길을 남기지 않기 위해서다. 뒤에 얼린 판은 앞 판의 실행을 자기 실행으로 세지 못한다. 견줄 기준선으로 쓰려면 `baseline_runs`에 적어야 하고, 그 사실이 얼린 글에 남는다.
 
@@ -159,7 +161,7 @@ merge_gate:
 
 ### 4.4 머지 (#316)
 
-`uv run python -m devgates.merge <PR>`. 아래를 차례로 보고, 모두 지나가면 `gh pr merge <PR> --squash`를 부른다.
+`uv run python -m devgates.merge <PR>`. 아래를 차례로 보고, 모두 지나가면 `gh pr merge <PR> --squash --match-head-commit <본 커밋>`을 부른다. 보는 사이에 머리가 바뀌면 GitHub이 머지를 거절한다.
 
 1. **검사 다섯 개.** PR의 머리 커밋에 대한 기록이 있고 모두 통과다. 기록은 `uv run python -m devgates.checks`가 그 커밋의 worktree에서 다섯 명령을 돌려 쓴다.
 2. **Codex 리뷰.** 아래에 걸리는 diff는 리뷰 기록이 있어야 한다. 기록은 `uv run python -m devgates.review`가 Codex를 돌려 쓰고, 그때의 diff를 `git patch-id`로 적는다.
@@ -169,7 +171,7 @@ merge_gate:
    - 리뷰 명령은 Orca의 Codex 홈과 그 아래의 가장 새 Codex를 스스로 찾아 쓴다. PATH의 `codex`는 옛 판일 수 있다.
    - Codex가 사용량 한도 때문에 돌지 못했으면 리뷰 명령이 그 사실을 기록으로 남긴다. 머지는 지나가고 `Codex 리뷰 생략: <이유>`를 찍는다. 다른 이유로 돌지 못했으면(모델 거절, 로그인 실패) 머지는 거절된다. 2026-11-24에 옛 판의 Codex가 모델을 거절한 것을 실행 실패로 보고 건너뛴 적이 있다. 건너뛰기는 Claude가 고르지 못한다.
 3. **실패하는 테스트.** 제목이 `fix`로 시작하는 PR에는 `tests/`만 바꾼 커밋이 있어야 하고, 그 커밋에서 바뀐 테스트 파일을 돌리면 실패해야 한다. 명령이 임시 worktree에서 돌려 보고 출력을 남긴다.
-4. **판정.** 어느 판의 `merge_gate.branch`가 이 PR의 브랜치면 그 판의 판정이 `pass`여야 한다. diff가 `main`에 이미 있는 번들 Flow의 폴더(`src/muninn/flows/<이름>/`)를 건드리는데 이 브랜치를 가리키는 판이 없으면 거절한다. 새 Flow 폴더를 더하는 것은 묻지 않는다. 사용자가 판정 없이 넣기로 하면 사용자가 GitHub에서 머지한다.
+4. **판정.** 어느 판의 `merge_gate.branch`가 이 PR의 브랜치면 그 판의 판정이 `pass`여야 하고, 그 판이 잰 커밋의 문서 밖 diff가 PR 머리의 것과 같아야 한다(`git patch-id`). 재고 난 뒤에 코드나 Flow를 고친 PR은 앞의 판정을 물려받지 못한다. diff가 `main`에 이미 있는 번들 Flow의 폴더(`src/muninn/flows/<이름>/`)를 건드리는데 이 브랜치를 가리키는 판이 없으면 거절한다. 새 Flow 폴더를 더하는 것은 묻지 않는다. 사용자가 판정 없이 넣기로 하면 사용자가 GitHub에서 머지한다.
 
 ### 4.5 훅 (#317)
 
@@ -183,9 +185,10 @@ merge_gate:
 |---|---|
 | `muninn run start\|resume\|rerun`, `muninn node chat`, `muninn bench scan\|rerun` | `devgates.round start` |
 | `muninn spend cap\|uncap` | 없음. 사용자의 명령이다. |
-| `gh issue create\|comment`, `gh pr create\|comment\|review`, 글이 든 `gh issue\|pr edit\|close` | `devgates.post` |
+| `gh issue create\|comment`, `gh pr create\|comment\|review`, 글이 든 `gh issue\|pr edit` | `devgates.post` |
+| 글이 든 `gh issue\|pr close\|reopen` | 글은 `devgates.post`로 먼저 올리고, 닫기는 글 없이 부른다. |
 | `gh pr merge` | `devgates.merge` |
-| 쓰는 `gh api`(메서드가 `GET`이 아니거나 필드를 준다). 마일스톤을 만들고 고치는 것은 지나간다. | `devgates.post`, `devgates.merge` |
+| 쓰는 `gh api`(메서드가 `GET`이 아니거나 필드를 준다). 마일스톤을 만들고 고치는 것은 지나간다. | 없음. 글은 `devgates.post`, 머지는 `devgates.merge`가 `gh`의 명령으로 한다. |
 | `.audit/gates/` 아래를 `Write`나 `Edit`로 쓰기 | 없음. `devgates`만 쓴다. |
 
 끄는 환경 변수는 두지 않는다. 훅은 세션이 시작할 때 읽히므로 새 세션부터 듣는다.
