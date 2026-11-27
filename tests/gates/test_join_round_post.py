@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -180,3 +181,19 @@ def test_a_refused_result_can_be_posted_after_the_notes_are_fixed(
 
     assert main(["post", "probe-314", "--notes", str(notes)]) == 0
     assert (world.round_directory / "posted.txt").is_file()
+
+
+def test_a_floor_spelled_with_a_minus_after_a_comma_is_declared_as_it_is_spelled(
+    world: World, fake_gh: FakeGh
+) -> None:
+    path = world.write_rule()
+    text = re.sub(
+        r"floors:\n(?:(?:- |  ).*\n)+", 'floors: [[f3_delta,">",-0.1]]\n', path.read_text()
+    )
+    assert ",-0.1]]" in text
+    path.write_text(text)
+    world.gh_posts(RULE_URL)
+    world.comment_says(text)
+
+    assert main(["freeze", str(path)]) == 0
+    assert len(comment_calls(fake_gh)) == 1
