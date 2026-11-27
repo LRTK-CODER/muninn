@@ -178,6 +178,19 @@ def test_120_lines_of_a_skill_under_src_are_refused_without_a_review(
     assert "refused [review_present]" in capsys.readouterr().err
 
 
+def test_a_change_of_whitespace_after_the_only_review_is_refused(
+    scenario: Scenario, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.flow_commit()
+    scenario.repo.commit("feat: code", {"src/muninn/core/a.py": "value = 'a b'\n"})
+    scenario.review()
+    scenario.repo.commit("fix: code", {"src/muninn/core/a.py": "value = 'ab'\n"})
+    scenario.pass_checks()
+
+    assert scenario.merge() != 0
+    assert "refused [review_again]" in capsys.readouterr().err
+
+
 def test_a_devgates_commit_after_the_only_review_is_refused(scenario: Scenario) -> None:
     scenario.flow_commit()
     scenario.review()
