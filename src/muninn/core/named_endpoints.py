@@ -3,7 +3,7 @@ import re
 from muninn.core.results import endpoint_key
 
 _NAME = r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)"
-_METHODS = rf"\b{_NAME}\b(?:\s*[,/]\s*\b{_NAME}\b)*"
+_METHODS = rf"\b{_NAME}\b(?:[\s`*]*[,/][\s`*]*\b{_NAME}\b)*"
 _COUNTED = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _PATH = r"/(?:\{[^{}\s`|]*\}|[^\s`|\"',;)\]}])*"
 _BETWEEN = r"(?:[\s`*|:\-]|path\b)*"
