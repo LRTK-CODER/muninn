@@ -1,4 +1,5 @@
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from devgates.documents import is_document
@@ -72,6 +73,15 @@ def merge_base(repo: Path, base: str, head: str) -> str:
 
 def merge_base_of_commits(repo: Path, base_commit: str, head: str) -> str:
     return git(repo, "merge-base", base_commit, head).strip()
+
+
+def first_author_date(repo: Path, base_commit: str, head: str) -> datetime | None:
+    """A rebase keeps author dates, so this stays the same when the branch is rebased."""
+    printed = git(
+        repo, "log", "--topo-order", "--reverse", "--format=%aI", f"{base_commit}..{head}"
+    )
+    first = printed.split()
+    return datetime.fromisoformat(first[0]) if first else None
 
 
 def changed_files(repo: Path, base_commit: str, head: str) -> tuple[ChangedFile, ...]:

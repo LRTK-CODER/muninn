@@ -12,6 +12,7 @@ from devgates.merge_git import (
     GitError,
     changed_files,
     fetch_base,
+    first_author_date,
     git,
     has_ref,
     merge_base_of_commits,
@@ -19,7 +20,7 @@ from devgates.merge_git import (
     toplevel,
 )
 from devgates.merge_model import MergeFacts, OnlyTestsCommit
-from devgates.merge_records import RecordError, read_checks, read_reviews
+from devgates.merge_records import RecordError, made_since, read_checks, read_reviews
 from devgates.merge_rules import decide, notices
 from devgates.paths import gates_home
 
@@ -143,7 +144,10 @@ def build_facts(repo: Path, pull_request: PullRequest) -> MergeFacts:
         files=changed_files(repo, base_commit, pull_request.head),
         head_patch_id=patch_id_outside_documents(repo, base_commit, pull_request.head),
         checks=read_checks(pull_request.head),
-        reviews=read_reviews(pull_request.branch),
+        reviews=made_since(
+            read_reviews(pull_request.branch),
+            first_author_date(repo, base_commit, pull_request.head),
+        ),
         only_tests_commits=only_tests_facts(repo, pull_request, base_commit),
     )
 

@@ -73,3 +73,16 @@ def write_review(record: ReviewRecord, output: str) -> Path:
     path = directory / f"{record.number}.json"
     path.write_text(json.dumps(asdict(record), indent=2) + "\n")
     return path
+
+
+def made_since(
+    records: tuple[ReviewRecord, ...], since: datetime | None
+) -> tuple[ReviewRecord, ...]:
+    """A branch name can be used again, and a review of the earlier pull request is not a review
+    of this one."""
+    if since is None:
+        return records
+    try:
+        return tuple(record for record in records if datetime.fromisoformat(record.at) >= since)
+    except ValueError as error:
+        raise RecordError(f"a review record has a time that is not ISO 8601: {error}") from error
