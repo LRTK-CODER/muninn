@@ -7,6 +7,10 @@ from devgates.merge_model import CheckResult, ChecksRecord, ReviewRecord
 from devgates.paths import gates_home
 
 
+class RecordError(Exception):
+    pass
+
+
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -31,9 +35,12 @@ def read_checks(commit: str) -> ChecksRecord | None:
     path = checks_path(commit)
     if not path.exists():
         return None
-    raw = json.loads(path.read_text())
-    results = tuple(CheckResult(**result) for result in raw["results"])
-    return ChecksRecord(commit=raw["commit"], at=raw["at"], results=results)
+    try:
+        raw = json.loads(path.read_text())
+        results = tuple(CheckResult(**result) for result in raw["results"])
+        return ChecksRecord(commit=raw["commit"], at=raw["at"], results=results)
+    except (ValueError, KeyError, TypeError) as error:
+        raise RecordError(f"{path} is not a record of the checks: {error!r}") from error
 
 
 def reviews_directory(branch: str) -> Path:
@@ -44,8 +51,15 @@ def read_reviews(branch: str) -> tuple[ReviewRecord, ...]:
     directory = reviews_directory(branch)
     if not directory.exists():
         return ()
-    records = [ReviewRecord(**json.loads(path.read_text())) for path in directory.glob("*.json")]
+    records = [_read_review(path) for path in directory.glob("*.json")]
     return tuple(sorted(records, key=lambda record: record.number))
+
+
+def _read_review(path: Path) -> ReviewRecord:
+    try:
+        return ReviewRecord(**json.loads(path.read_text()))
+    except (ValueError, TypeError) as error:
+        raise RecordError(f"{path} is not a review record: {error!r}") from error
 
 
 def next_review_number(branch: str) -> int:

@@ -1,0 +1,171 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from devgates.gh import GhError, gh
+from devgates.merge_git import (
+    GitError,
+    changed_files,
+    git,
+    has_ref,
+    merge_base,
+    patch_id_outside_documents,
+    toplevel,
+)
+from devgates.merge_model import MergeFacts, OnlyTestsCommit
+from devgates.merge_records import RecordError, read_checks, read_reviews
+from devgates.merge_rules import decide, notices
+from devgates.paths import gates_home
+
+UV_VARIABLE = "DEVGATES_UV"
+PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName"
+PYTEST_FAILED_EXIT_CODES = (1, 2)
+
+
+@dataclass(frozen=True, slots=True)
+class PullRequest:
+    number: int
+    title: str
+    branch: str
+    head: str
+    base: str
+
+
+def read_pull_request(reference: str) -> PullRequest:
+    raw = json.loads(gh("pr", "view", reference, "--json", PULL_REQUEST_FIELDS))
+    return PullRequest(
+        number=raw["number"],
+        title=raw["title"],
+        branch=raw["headRefName"],
+        head=raw["headRefOid"],
+        base=raw["baseRefName"],
+    )
+
+
+def ensure_head(repo: Path, pull_request: PullRequest) -> None:
+    if has_ref(repo, pull_request.head):
+        return
+    git(repo, "fetch", "origin", f"pull/{pull_request.number}/head")
+    if not has_ref(repo, pull_request.head):
+        raise GitError(f"the head commit {pull_request.head[:12]} is not in this repository")
+
+
+def is_test_file(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith("tests/")
+        and name.endswith(".py")
+        and (name.startswith("test_") or name.endswith("_test.py"))
+    )
+
+
+def commits_of_only_tests(
+    repo: Path, base_commit: str, head: str
+) -> list[tuple[str, tuple[str, ...]]]:
+    shas = git(repo, "rev-list", "--reverse", "--no-merges", f"{base_commit}..{head}").split()
+    found = []
+    for sha in shas:
+        raw = git(repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha)
+        files = tuple(name for name in raw.split("\0") if name)
+        if files and all(name.startswith("tests/") for name in files):
+            found.append((sha, files))
+    return found
+
+
+def run_tests_at(repo: Path, sha: str, files: tuple[str, ...], saved: Path) -> bool:
+    """Run the test files in a detached worktree at the commit. A failure is pytest saying a test
+    failed or could not be collected, not uv or the shell failing to run it."""
+    folder = Path(tempfile.mkdtemp(prefix="devgates-fail-first-"))
+    git(repo, "worktree", "add", "--quiet", "--detach", str(folder), sha)
+    try:
+        done = subprocess.run(
+            [os.environ.get(UV_VARIABLE, "uv"), "run", "pytest", *files],
+            cwd=folder,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        git(repo, "worktree", "remove", "--force", str(folder))
+        shutil.rmtree(folder, ignore_errors=True)
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(
+        f"$ uv run pytest {' '.join(files)}\n(exit {done.returncode})\n{done.stdout}{done.stderr}"
+    )
+    return done.returncode in PYTEST_FAILED_EXIT_CODES
+
+
+def only_tests_facts(
+    repo: Path, pull_request: PullRequest, base_commit: str
+) -> tuple[OnlyTestsCommit, ...]:
+    """Only a fix is asked for a failing test, and one commit that fails ends the search."""
+    if not pull_request.title.lower().startswith("fix"):
+        return ()
+    facts = []
+    for sha, files in commits_of_only_tests(repo, base_commit, pull_request.head):
+        tests = tuple(name for name in files if is_test_file(name))
+        saved = gates_home() / "fail-first" / f"{pull_request.head}-{sha[:12]}.txt"
+        fails = bool(tests) and run_tests_at(repo, sha, tests, saved)
+        facts.append(OnlyTestsCommit(sha, files, fails))
+        if fails:
+            break
+    return tuple(facts)
+
+
+def build_facts(repo: Path, pull_request: PullRequest) -> MergeFacts:
+    ensure_head(repo, pull_request)
+    base_commit = merge_base(repo, pull_request.base, pull_request.head)
+    return MergeFacts(
+        title=pull_request.title,
+        branch=pull_request.branch,
+        head=pull_request.head,
+        files=changed_files(repo, base_commit, pull_request.head),
+        head_patch_id=patch_id_outside_documents(repo, base_commit, pull_request.head),
+        checks=read_checks(pull_request.head),
+        reviews=read_reviews(pull_request.branch),
+        only_tests_commits=only_tests_facts(repo, pull_request, base_commit),
+    )
+
+
+def split_arguments(argv: list[str]) -> tuple[str, list[str]]:
+    cut = argv.index("--") if "--" in argv else len(argv)
+    own, extra = argv[:cut], argv[cut + 1 :]
+    if len(own) != 1:
+        raise SystemExit("usage: python -m devgates.merge <PR> [-- <extra gh pr merge arguments>]")
+    return own[0], extra
+
+
+def main(argv: list[str] | None = None) -> int:
+    reference, extra = split_arguments(sys.argv[1:] if argv is None else argv)
+    try:
+        pull_request = read_pull_request(reference)
+        facts = build_facts(toplevel(Path.cwd()), pull_request)
+    except (GhError, GitError, RecordError, KeyError, json.JSONDecodeError) as error:
+        sys.stderr.write(f"could not read the pull request: {error}\n")
+        return 2
+    refusals = decide(facts)
+    if refusals:
+        for refusal in refusals:
+            sys.stderr.write(
+                f"refused [{refusal.rule}]: {refusal.reason}\n  to fix: {refusal.do}\n"
+            )
+        sys.stderr.write("`gh pr merge` was not called.\n")
+        return 1
+    for notice in notices(facts):
+        sys.stdout.write(f"{notice}\n")
+    try:
+        printed = gh("pr", "merge", reference, "--squash", *extra)
+    except GhError as error:
+        sys.stderr.write(f"{error}\n")
+        return 2
+    sys.stdout.write(printed)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
