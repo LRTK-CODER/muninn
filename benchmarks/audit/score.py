@@ -2,12 +2,22 @@
 
     uv run python -m benchmarks.audit.score <run-id> [<run-id> ...] [--json]
 
-A run is read as a list of items. An item is the places (file, line) of one record of an audit
-run, or of one finding of a run of another flow. An item is right when one of its places lies in
-a scored vulnerable answer: the same file, within the answer's lines and LINE_TOLERANCE more.
-An answer is found when a place of any item lies in it. An item that touches no such answer is
-withheld when it touches an answer that is not scored, and wrong otherwise. The output holds
-counts and scores, never an answer's id, file, line, CWE or class.
+A run is read as a list of items. An item is one record of an audit run, or one finding of a run
+of another flow: its places (file, line) and its sink, the place where the flaw lands. A place
+lies in an answer when it has the same file and is within the answer's lines and LINE_TOLERANCE
+more. Two readings are printed for every run.
+
+By any place: an item is right when one of its places lies in a scored vulnerable answer. An
+answer is found when a place of any item lies in it. An item that touches no such answer is
+withheld when it touches an answer that is not scored, and wrong otherwise.
+
+By sink: the matching of the product scorer without its CWE condition. An item looks only at
+its sink. It takes the first scored answer that its sink hits and no earlier item took, and
+prefers a vulnerable one. It is right when that answer is vulnerable and wrong when it is a trap.
+With no open answer it is withheld when its sink hits an answer that is not scored, and wrong
+otherwise. An item with no sink is wrong.
+
+The output holds counts and scores, never an answer's id, file, line, CWE or class.
 """
 
 import argparse
@@ -35,7 +45,13 @@ from muninn.core.models import NodeStatus, RunStatus
 from muninn.core.results import Findings
 
 type Place = tuple[str, int]
-type Item = tuple[Place, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    sink: Place | None
+    places: tuple[Place, ...]
+
 
 BENCHMARKS = Path(__file__).resolve().parents[1]
 COUNTED_VERDICTS = ("confirmed", "needs_validation")
@@ -98,8 +114,8 @@ def score_places(entries: Sequence[Entry], items: Sequence[Item]) -> PlaceCounts
     unsettled = [entry for entry in entries if not entry.is_scored]
     found: set[int] = set()
     right = wrong = withheld = 0
-    for places in items:
-        normalized = [(normalize_file(file), line) for file, line in places]
+    for item in items:
+        normalized = [(normalize_file(file), line) for file, line in item.places]
         hit = {
             index
             for index, entry in enumerate(vulnerable)
@@ -124,6 +140,47 @@ def score_places(entries: Sequence[Entry], items: Sequence[Item]) -> PlaceCounts
     )
 
 
+def score_sink(entries: Sequence[Entry], items: Sequence[Item]) -> PlaceCounts:
+    scored = [entry for entry in entries if entry.is_scored]
+    unsettled = [entry for entry in entries if not entry.is_scored]
+    taken: set[int] = set()
+    found: set[int] = set()
+    right = wrong = withheld = 0
+    for item in items:
+        if item.sink is None:
+            wrong += 1
+            continue
+        file, line = normalize_file(item.sink[0]), item.sink[1]
+        open_answers = [
+            index
+            for index, entry in enumerate(scored)
+            if index not in taken and hits(entry, file, line)
+        ]
+        if open_answers:
+            best = next((i for i in open_answers if scored[i].is_vulnerable), open_answers[0])
+            taken.add(best)
+            if scored[best].is_vulnerable:
+                right += 1
+                found.add(best)
+            else:
+                wrong += 1
+        elif any(hits(entry, file, line) for entry in unsettled):
+            withheld += 1
+        else:
+            wrong += 1
+    vulnerable = [entry for entry in scored if entry.is_vulnerable]
+    return PlaceCounts(
+        items=len(items),
+        right=right,
+        wrong=wrong,
+        withheld=withheld,
+        answers=len(vulnerable),
+        found=len(found),
+        answers_hardening=sum(1 for entry in vulnerable if is_hardening(entry)),
+        found_hardening=sum(1 for index in found if is_hardening(scored[index])),
+    )
+
+
 def _place(raw: object) -> Place | None:
     if not isinstance(raw, dict):
         return None
@@ -133,7 +190,7 @@ def _place(raw: object) -> Place | None:
     return normalize_file(file), line
 
 
-def _unique(places: Iterable[Place | None]) -> Item:
+def _unique(places: Iterable[Place | None]) -> tuple[Place, ...]:
     return tuple(dict.fromkeys(place for place in places if place is not None))
 
 
@@ -143,8 +200,13 @@ def audit_items(records: Iterable[object]) -> list[Item]:
     for record in records:
         if not isinstance(record, dict) or record.get("verdict") not in COUNTED_VERDICTS:
             continue
-        entries = [*_listed(record.get("trace")), *_listed(record.get("evidence"))]
-        items.append(_unique(_place(entry) for entry in entries))
+        trace = [_place(entry) for entry in _listed(record.get("trace"))]
+        evidence = [_place(entry) for entry in _listed(record.get("evidence"))]
+        usable_trace = [place for place in trace if place is not None]
+        usable_evidence = [place for place in evidence if place is not None]
+        usable = usable_trace[::-1] or usable_evidence
+        sink = usable[0] if usable else None
+        items.append(Item(sink=sink, places=_unique([*trace, *evidence])))
     return items
 
 
@@ -153,15 +215,12 @@ def _listed(value: object) -> list[object]:
 
 
 def finding_items(findings: Findings) -> list[Item]:
-    return [
-        _unique(
-            [
-                (normalize_file(finding.location.file), finding.location.line),
-                *((normalize_file(e.file), e.line) for e in finding.evidence),
-            ]
-        )
-        for finding in findings.findings
-    ]
+    items: list[Item] = []
+    for finding in findings.findings:
+        sink = (normalize_file(finding.location.file), finding.location.line)
+        evidence = ((normalize_file(e.file), e.line) for e in finding.evidence)
+        items.append(Item(sink=sink, places=_unique([sink, *evidence])))
+    return items
 
 
 def _audit_records(store: LocalRunStore, run_id: str) -> list[object] | None:
@@ -201,6 +260,20 @@ def run_items(store: LocalRunStore, run_id: str) -> tuple[str, list[Item]]:
         raise RunNotScoredError(f"run {run_id!r} has neither audit records nor findings") from error
 
 
+@dataclass(frozen=True, slots=True)
+class Readings:
+    by_sink: PlaceCounts
+    by_any_place: PlaceCounts
+
+    @classmethod
+    def total(cls, parts: Iterable["Readings"]) -> "Readings":
+        kept = list(parts)
+        return cls(
+            PlaceCounts.total(part.by_sink for part in kept),
+            PlaceCounts.total(part.by_any_place for part in kept),
+        )
+
+
 def _percent(value: float | None) -> str:
     return "n/a" if value is None else f"{100 * value:.1f}%"
 
@@ -209,14 +282,26 @@ def _number(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f}"
 
 
-def _line(label: str, counts: PlaceCounts, width: int) -> str:
+def _line(label: str, reading: str, counts: PlaceCounts, width: int) -> str:
     return (
-        f"{label:<{width}}  items {counts.items}  right {counts.right}  wrong {counts.wrong}  "
+        f"{label:<{width}}  {reading:<12}  items {counts.items}  right {counts.right}  "
+        f"wrong {counts.wrong}  "
         f"withheld {counts.withheld}  answers found {counts.found}/{counts.answers}  "
         f"recall {_percent(counts.recall)}  precision {_percent(counts.precision)}  "
         f"F3 {_number(counts.f3)}  | recall findings-kind {_percent(counts.recall_findings)}  "
         f"hardening-kind {_percent(counts.recall_hardening)}"
     )
+
+
+def _lines(label: str, readings: Readings, width: int) -> list[str]:
+    return [
+        _line(label, "by sink", readings.by_sink, width),
+        _line(label, "by any place", readings.by_any_place, width),
+    ]
+
+
+def _readings_json(readings: Readings) -> dict[str, dict[str, int | float | None]]:
+    return {"by_sink": _as_json(readings.by_sink), "by_any_place": _as_json(readings.by_any_place)}
 
 
 def _as_json(counts: PlaceCounts) -> dict[str, int | float | None]:
@@ -239,14 +324,15 @@ def _dev_cases(benchmarks: Path) -> dict[str, VulnerabilityCase]:
 
 def score_runs(
     store: LocalRunStore, run_ids: Sequence[str], benchmarks: Path
-) -> list[tuple[str, PlaceCounts]]:
+) -> list[tuple[str, Readings]]:
     read = [(run_id, *run_items(store, run_id)) for run_id in run_ids]
     cases = _dev_cases(benchmarks)
-    scored: list[tuple[str, PlaceCounts]] = []
+    scored: list[tuple[str, Readings]] = []
     for run_id, project, items in read:
         if project not in cases:
             raise RunNotScoredError(f"run {run_id!r} has no dev answers for its project")
-        scored.append((run_id, score_places(cases[project].answers.findings, items)))
+        answers = cases[project].answers.findings
+        scored.append((run_id, Readings(score_sink(answers, items), score_places(answers, items))))
     return scored
 
 
@@ -265,18 +351,20 @@ def main(argv: Sequence[str] | None = None, *, benchmarks: Path = BENCHMARKS) ->
         typer.echo(str(error), err=True)
         return 1
 
-    total = PlaceCounts.total(counts for _, counts in scored)
+    total = Readings.total(readings for _, readings in scored)
     if args.json:
         document = {
-            "runs": [{"run": run_id, **_as_json(counts)} for run_id, counts in scored],
-            "total": _as_json(total),
+            "runs": [{"run": run_id, **_readings_json(readings)} for run_id, readings in scored],
+            "total": _readings_json(total),
         }
         typer.echo(json.dumps(document, indent=2))
         return 0
     width = max(len(run_id) for run_id, _ in scored)
-    for run_id, counts in scored:
-        typer.echo(_line(run_id, counts, width))
-    typer.echo(_line("total", total, width))
+    for run_id, readings in scored:
+        for line in _lines(run_id, readings, width):
+            typer.echo(line)
+    for line in _lines("total", total, width):
+        typer.echo(line)
     return 0
 
 

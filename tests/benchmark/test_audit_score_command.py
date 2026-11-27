@@ -121,7 +121,37 @@ def words(line: str) -> list[str]:
     return line.replace("|", " ").split()
 
 
-def test_an_audit_run_prints_its_line_and_the_total(
+def reading(
+    *,
+    items: int,
+    right: int,
+    wrong: int,
+    withheld: int,
+    found: str,
+    recall: str,
+    precision: str,
+    f3: str,
+    findings_kind: str,
+    hardening_kind: str,
+) -> list[str]:
+    return [
+        "items", str(items), "right", str(right), "wrong", str(wrong), "withheld", str(withheld),
+        "answers", "found", found, "recall", recall, "precision", precision, "F3", f3,
+        "recall", "findings-kind", findings_kind, "hardening-kind", hardening_kind,
+    ]  # fmt: skip
+
+
+AUDIT_BY_SINK = reading(
+    items=4, right=1, wrong=2, withheld=1, found="1/2", recall="50.0%", precision="33.3%",
+    f3="0.476", findings_kind="100.0%", hardening_kind="0.0%",
+)  # fmt: skip
+AUDIT_BY_ANY_PLACE = reading(
+    items=4, right=2, wrong=1, withheld=1, found="2/2", recall="100.0%", precision="66.7%",
+    f3="0.952", findings_kind="100.0%", hardening_kind="100.0%",
+)  # fmt: skip
+
+
+def test_an_audit_run_prints_its_two_readings_and_the_total_of_each(
     store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     record_audit_run(store, tmp_path, AUDIT_RUN, RECORDS)
@@ -129,37 +159,15 @@ def test_an_audit_run_prints_its_line_and_the_total(
     code, out, err = score(capsys, benchmarks, AUDIT_RUN)
 
     assert code == 0, err
-    run_line, total_line = out.splitlines()
-    expected = [
-        "items",
-        "4",
-        "right",
-        "2",
-        "wrong",
-        "1",
-        "withheld",
-        "1",
-        "answers",
-        "found",
-        "2/2",
-        "recall",
-        "100.0%",
-        "precision",
-        "66.7%",
-        "F3",
-        "0.952",
-        "recall",
-        "findings-kind",
-        "100.0%",
-        "hardening-kind",
-        "100.0%",
-    ]
-    assert words(run_line) == [AUDIT_RUN, *expected]
-    assert words(total_line) == ["total", *expected]
+    sink_line, place_line, total_sink, total_place = out.splitlines()
+    assert words(sink_line) == [AUDIT_RUN, "by", "sink", *AUDIT_BY_SINK]
+    assert words(place_line) == [AUDIT_RUN, "by", "any", "place", *AUDIT_BY_ANY_PLACE]
+    assert words(total_sink) == ["total", "by", "sink", *AUDIT_BY_SINK]
+    assert words(total_place) == ["total", "by", "any", "place", *AUDIT_BY_ANY_PLACE]
     assert err == ""
 
 
-def test_a_findings_run_is_read_by_its_location_and_its_evidence(
+def test_a_findings_run_is_read_by_its_location_and_by_its_evidence(
     store: LocalRunStore, benchmarks: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     record_findings_run(
@@ -176,33 +184,49 @@ def test_a_findings_run_is_read_by_its_location_and_its_evidence(
     code, out, err = score(capsys, benchmarks, FINDINGS_RUN)
 
     assert code == 0, err
-    assert words(out.splitlines()[0]) == [
+    sink_line, place_line, _, _ = out.splitlines()
+    assert words(sink_line) == [
         FINDINGS_RUN,
-        *[
-            "items",
-            "3",
-            "right",
-            "1",
-            "wrong",
-            "2",
-            "withheld",
-            "0",
-            "answers",
-            "found",
-            "1/2",
-            "recall",
-            "50.0%",
-            "precision",
-            "33.3%",
-            "F3",
-            "0.476",
-            "recall",
-            "findings-kind",
-            "100.0%",
-            "hardening-kind",
-            "0.0%",
-        ],
-    ]
+        "by",
+        "sink",
+        *reading(
+            items=3, right=0, wrong=3, withheld=0, found="0/2", recall="0.0%", precision="0.0%",
+            f3="n/a", findings_kind="0.0%", hardening_kind="0.0%",
+        ),
+    ]  # fmt: skip
+    assert words(place_line) == [
+        FINDINGS_RUN,
+        "by",
+        "any",
+        "place",
+        *reading(
+            items=3, right=1, wrong=2, withheld=0, found="1/2", recall="50.0%", precision="33.3%",
+            f3="0.476", findings_kind="100.0%", hardening_kind="0.0%",
+        ),
+    ]  # fmt: skip
+
+
+def test_a_record_without_a_trace_is_read_at_its_first_evidence_entry(
+    store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    untraced = {
+        "verdict": "confirmed",
+        "trace": [],
+        "evidence": [{"file": SECRET_FILE, "line": 22}, {"file": SECRET_FILE, "line": 500}],
+    }
+    unplaced = {"verdict": "confirmed", "trace": [{"file": SECRET_FILE}], "evidence": []}
+    record_audit_run(store, tmp_path, AUDIT_RUN, [untraced, unplaced])
+
+    code, out, err = score(capsys, benchmarks, AUDIT_RUN)
+
+    assert code == 0, err
+    sink_line, place_line, _, _ = out.splitlines()
+    assert words(sink_line)[1:12] == [
+        "by", "sink", "items", "2", "right", "1", "wrong", "1", "withheld", "0", "answers",
+    ]  # fmt: skip
+    assert words(place_line)[2:13] == [
+        "any", "place", "items", "2", "right", "1", "wrong", "1", "withheld", "0", "answers",
+    ]  # fmt: skip
 
 
 def test_the_total_adds_the_counts_of_the_runs(
@@ -217,23 +241,23 @@ def test_the_total_adds_the_counts_of_the_runs(
 
     assert code == 0, err
     lines = [words(line) for line in out.splitlines()]
-    assert [line[0] for line in lines] == [AUDIT_RUN, FINDINGS_RUN, "total"]
-    assert lines[2][1:12] == [
-        "items",
-        "5",
-        "right",
-        "3",
-        "wrong",
-        "1",
-        "withheld",
-        "1",
-        "answers",
-        "found",
-        "3/4",
+    assert [(line[0], " ".join(line[1 : 3 if line[2] == "sink" else 4])) for line in lines] == [
+        (AUDIT_RUN, "by sink"),
+        (AUDIT_RUN, "by any place"),
+        (FINDINGS_RUN, "by sink"),
+        (FINDINGS_RUN, "by any place"),
+        ("total", "by sink"),
+        ("total", "by any place"),
     ]
+    assert lines[4][3:14] == [
+        "items", "5", "right", "2", "wrong", "2", "withheld", "1", "answers", "found", "2/4",
+    ]  # fmt: skip
+    assert lines[5][4:15] == [
+        "items", "5", "right", "3", "wrong", "1", "withheld", "1", "answers", "found", "3/4",
+    ]  # fmt: skip
 
 
-def test_json_prints_the_same_numbers(
+def test_json_holds_both_readings_for_each_run_and_for_the_total(
     store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     record_audit_run(store, tmp_path, AUDIT_RUN, RECORDS)
@@ -244,7 +268,16 @@ def test_json_prints_the_same_numbers(
     document = json.loads(out)
     [run] = document["runs"]
     assert run["run"] == AUDIT_RUN
-    assert {k: run[k] for k in ("items", "right", "wrong", "withheld", "answers", "found")} == {
+    counted = ("items", "right", "wrong", "withheld", "answers", "found")
+    assert {k: run["by_sink"][k] for k in counted} == {
+        "items": 4,
+        "right": 1,
+        "wrong": 2,
+        "withheld": 1,
+        "answers": 2,
+        "found": 1,
+    }
+    assert {k: run["by_any_place"][k] for k in counted} == {
         "items": 4,
         "right": 2,
         "wrong": 1,
@@ -252,10 +285,13 @@ def test_json_prints_the_same_numbers(
         "answers": 2,
         "found": 2,
     }
-    assert run["recall"] == 1.0
-    assert run["precision"] == pytest.approx(2 / 3)
-    assert run["recall_findings_kind"] == 1.0
-    assert run["recall_hardening_kind"] == 1.0
+    assert run["by_sink"]["recall"] == 0.5
+    assert run["by_sink"]["precision"] == pytest.approx(1 / 3)
+    assert run["by_sink"]["recall_findings_kind"] == 1.0
+    assert run["by_sink"]["recall_hardening_kind"] == 0.0
+    assert run["by_any_place"]["recall"] == 1.0
+    assert run["by_any_place"]["precision"] == pytest.approx(2 / 3)
+    assert run["by_any_place"]["recall_hardening_kind"] == 1.0
     assert document["total"] == {k: v for k, v in run.items() if k != "run"}
 
 
