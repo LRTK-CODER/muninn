@@ -1,10 +1,11 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from audit_fixtures import ALL_REFS
+from audit_fixtures import ALL_REFS, needs_validation_record
 from benchmark.audit_run_support import (
     DEFAULT_RESULT,
     OTHER_RUN_ID,
@@ -14,8 +15,14 @@ from benchmark.audit_run_support import (
     record_audit_run,
 )
 from benchmarks.audit.cli import main
+from benchmarks.audit.match_inputs import write_match_inputs
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import NodeRun, NodeStatus
+
+
+def titled(title: str) -> dict[str, Any]:
+    return {**needs_validation_record(), "title": title, "description": f"About {title}"}
+
 
 REASON = "The mandatory 10-minute hunting window expired."
 FIRST_TABLE = (
@@ -72,6 +79,43 @@ def write_answer(
         "pairs": [{"a": f"A{n}", "b": f"B{n}", "reason": "same"} for n in range(1, pairs + 1)],
         "unpaired_a": [f"A{n}" for n in range(pairs + 1, pairs + unpaired_a + 1)],
         "unpaired_b": [f"B{n}" for n in range(pairs + 1, pairs + unpaired_b + 1)],
+    }
+    path = folder / "answer.txt"
+    path.write_text(f"```json\n{json.dumps(answer, indent=1)}\n```\n", encoding="utf-8")
+    return path
+
+
+def run_findings(store: LocalRunStore, run_id: str) -> Path:
+    return (store.node_output(run_id, "audit") or Path("missing")) / "findings.json"
+
+
+def matcher_folder(
+    folder: Path,
+    store: LocalRunStore,
+    run_id: str,
+    *,
+    reference: str,
+    pairs: int,
+    unpaired_reference: int,
+    unpaired_run: int,
+) -> Path:
+    """The folder match-inputs writes for the findings of the run, with the answer of a matcher
+    that pairs the first `pairs` notes of each list in order and leaves the others alone."""
+    reference_file = folder / "reference.json"
+    folder.mkdir(parents=True)
+    notes = [titled(f"Lead {n}") for n in range(1, pairs + unpaired_reference + 1)]
+    reference_file.write_text(json.dumps({"findings": notes}), encoding="utf-8")
+    write_match_inputs(
+        reference_file, run_findings(store, run_id), folder, reference_is_a=reference == "A"
+    )
+    sizes = {
+        reference: pairs + unpaired_reference,
+        "B" if reference == "A" else "A": pairs + unpaired_run,
+    }
+    answer = {
+        "pairs": [{"a": f"A{n}", "b": f"B{n}", "reason": "same"} for n in range(1, pairs + 1)],
+        "unpaired_a": [f"A{n}" for n in range(pairs + 1, sizes["A"] + 1)],
+        "unpaired_b": [f"B{n}" for n in range(pairs + 1, sizes["B"] + 1)],
     }
     path = folder / "answer.txt"
     path.write_text(f"```json\n{json.dumps(answer, indent=1)}\n```\n", encoding="utf-8")
@@ -250,6 +294,129 @@ def test_the_table_says_in_words_that_no_verifier_of_a_tool_finished(
 
     out = capsys.readouterr().out.splitlines()
     assert "| candidate validation | 2 verifiers, none finished |" in out
+
+
+def edit_answer(answer: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    text = answer.read_text(encoding="utf-8")
+    content = json.loads(text[text.index("{") : text.rindex("}") + 1])
+    change(content)
+    answer.write_text(json.dumps(content), encoding="utf-8")
+
+
+def drop_b2(content: dict[str, Any]) -> None:
+    content["unpaired_b"].remove("B2")
+
+
+def name_b9(content: dict[str, Any]) -> None:
+    content["unpaired_b"].append("B9")
+
+
+def move_b2_to_the_a_side(content: dict[str, Any]) -> None:
+    content["unpaired_b"].remove("B2")
+    content["unpaired_a"].append("B2")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (drop_b2, "error: the answer does not name note B2\n"),
+        (name_b9, "error: the answer names note B9, which list B does not have\n"),
+        (move_b2_to_the_a_side, "error: the answer names note B2, which list A does not have\n"),
+    ],
+    ids=["a note left out", "a note that no list has", "a note on the wrong side"],
+)
+def test_table_refuses_an_answer_that_does_not_cover_both_lists(
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: Callable[[dict[str, Any]], None],
+    message: str,
+) -> None:
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=2,
+        unpaired_run=1,
+    )
+    edit_answer(answer, change)
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", message)
+
+
+def test_table_refuses_an_answer_when_a_findings_file_of_the_assignment_cannot_be_read(
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = tmp_path / "match"
+    answer = matcher_folder(
+        folder, store, RUN_ID, reference="A", pairs=1, unpaired_reference=2, unpaired_run=1
+    )
+    (folder / "reference.json").unlink()
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == (
+        "",
+        f"error: cannot read the findings in {folder / 'reference.json'}\n",
+    )
+
+
+def test_table_refuses_an_answer_made_for_the_records_of_another_run(
+    store: LocalRunStore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path)
+    other = [titled("Another record"), titled("A second one")]
+    record_audit_run(store, tmp_path, run_id=OTHER_RUN_ID, findings=other)
+    answer = matcher_folder(
+        tmp_path / "match",
+        store,
+        OTHER_RUN_ID,
+        reference="A",
+        pairs=1,
+        unpaired_reference=2,
+        unpaired_run=1,
+    )
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"error: the answer was made for other records than the findings.json of run {RUN_ID}: "
+        f"list B is {run_findings(store, OTHER_RUN_ID)}\n"
+    )
+
+
+def test_table_reads_the_answer_made_for_a_run_from_the_copy_of_its_findings(
+    two_runs: None,
+    store: LocalRunStore,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "findings.json").write_bytes(run_findings(store, RUN_ID).read_bytes())
+    folder = tmp_path / "match"
+    answer = matcher_folder(
+        folder, store, RUN_ID, reference="A", pairs=1, unpaired_reference=2, unpaired_run=1
+    )
+    assignment = json.loads((folder / "assignment.json").read_text(encoding="utf-8"))
+    assignment["B"] = str(copy / "findings.json")
+    (folder / "assignment.json").write_text(json.dumps(assignment), encoding="utf-8")
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={answer}"]) == 0
+
+    assert "| leads matched | 1 of 3 |" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
