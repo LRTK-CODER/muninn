@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from devgates.documents import is_document
 from devgates.merge_model import ChangedFile, MergeFacts, Refusal, ReviewRecord
 
 REVIEW_LINE_THRESHOLD = 100
@@ -10,14 +11,8 @@ REVIEWED_PATHS = (
     ".claude/settings.json",
     "devgates/",
 )
-DOCUMENT_PREFIXES = ("docs/", ".claude/rules/")
-DOCUMENT_SUFFIX = ".md"
 RUN_CHECKS = "run `uv run python -m devgates.checks` in a clean worktree at the head commit"
 RUN_REVIEW = "run `uv run python -m devgates.review` in the worktree of the branch"
-
-
-def is_document(path: str) -> bool:
-    return path.startswith(DOCUMENT_PREFIXES) or path.endswith(DOCUMENT_SUFFIX)
 
 
 def lines_outside_documents(files: tuple[ChangedFile, ...]) -> int:

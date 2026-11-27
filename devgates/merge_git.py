@@ -1,9 +1,9 @@
 import subprocess
 from pathlib import Path
 
+from devgates.documents import is_document
 from devgates.merge_model import ChangedFile
 
-DOCUMENT_PATHSPECS = (":(top,exclude)docs", ":(top,exclude).claude/rules", ":(top,exclude)*.md")
 EMPTY_PATCH_ID = ""
 
 
@@ -90,8 +90,13 @@ def _count(text: str) -> int:
 
 
 def patch_id_outside_documents(repo: Path, base_commit: str, head: str) -> str:
-    diff = git(
-        repo, "diff", "--no-renames", "--no-ext-diff", base_commit, head, "--", *DOCUMENT_PATHSPECS
-    )
+    paths = [
+        f":(top,literal){file.path}"
+        for file in changed_files(repo, base_commit, head)
+        if not is_document(file.path)
+    ]
+    if not paths:
+        return EMPTY_PATCH_ID
+    diff = git(repo, "diff", "--no-renames", "--no-ext-diff", base_commit, head, "--", *paths)
     printed = git(repo, "patch-id", "--stable", stdin=diff).split()
     return printed[0] if printed else EMPTY_PATCH_ID
