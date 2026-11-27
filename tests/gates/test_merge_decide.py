@@ -107,6 +107,38 @@ def test_checks_refuse_a_record_with_no_commands() -> None:
     assert rules_refused(facts(checks=checks())) == {"checks"}
 
 
+def test_checks_refuse_a_record_of_one_command_that_passed() -> None:
+    assert rules_refused(facts(checks=checks(0))) == {"checks"}
+
+
+def test_checks_refuse_a_record_with_a_command_missing() -> None:
+    assert rules_refused(facts(checks=checks(0, 0, 0, 0))) == {"checks"}
+
+
+def test_checks_refuse_a_record_with_a_command_twice() -> None:
+    record = checks(0, 0, 0, 0, 0)
+    twice = replace(record, results=(*record.results[:4], record.results[3]))
+
+    assert rules_refused(facts(checks=twice)) == {"checks"}
+
+
+def test_checks_refuse_a_record_with_a_command_that_is_not_one_of_the_five() -> None:
+    record = checks(0, 0, 0, 0, 0)
+    other = replace(record.results[4], command="true")
+
+    assert rules_refused(facts(checks=replace(record, results=(*record.results[:4], other)))) == {
+        "checks"
+    }
+
+
+def test_checks_name_the_commands_that_are_missing() -> None:
+    refusals = decide(facts(checks=checks(0, 0, 0)))
+
+    assert [refusal.rule for refusal in refusals] == ["checks"]
+    assert command_text(3) in refusals[0].reason
+    assert command_text(4) in refusals[0].reason
+
+
 def test_a_flow_change_of_146_lines_needs_a_review() -> None:
     assert rules_refused(facts(files=flow_change())) == {"review_present"}
 
