@@ -3,11 +3,18 @@ from pathlib import Path
 import yaml
 
 from devgates.rule import option_value
+from muninn.adapters.paths import muninn_home
+from muninn.adapters.run_store import LocalRunStore
+from muninn.core.errors import RunNotFoundError
 
 SUBSCRIPTION_PROVIDER = "codex"
 EVERY_PROVIDER = frozenset({SUBSCRIPTION_PROVIDER, "openai", "anthropic"})
 DEFAULT_BENCH_FLOW = "detect"
 BUNDLED = Path("src") / "muninn" / "flows"
+OPTIONS_WITH_A_VALUE = frozenset(
+    {"--budget", "--from", "--flow", "--label", "--repeat", "--message"}
+)
+COMMANDS_ON_A_STORED_RUN = {("run", "resume"), ("run", "rerun"), ("node", "chat")}
 
 
 class FlowError(Exception):
@@ -41,9 +48,45 @@ def providers_in(flow_text: str) -> frozenset[str]:
     )
 
 
+def positionals(arguments: tuple[str, ...]) -> list[str]:
+    """The arguments of a command that are neither an option nor the value of one."""
+    found: list[str] = []
+    skip = False
+    for argument in arguments:
+        if skip:
+            skip = False
+        elif argument.startswith("--"):
+            skip = "=" not in argument and argument in OPTIONS_WITH_A_VALUE
+        else:
+            found.append(argument)
+    return found
+
+
+def stored_run_flow(arguments: tuple[str, ...]) -> str:
+    """The flow that the run named by a `run resume`, `run rerun` or `node chat` recorded."""
+    named = positionals(arguments[2:])
+    if not named:
+        raise FlowError(f"`{' '.join(arguments[:2])}` names no run, so its flow is not known.")
+    try:
+        return LocalRunStore(muninn_home()).read_flow(named[0])
+    except (RunNotFoundError, OSError) as error:
+        raise FlowError(
+            f"the run {named[0]} is not in the store, so the flow it recorded is not known."
+        ) from error
+
+
 def providers_of(arguments: tuple[str, ...], checkout: Path) -> frozenset[str]:
     """The providers a command may call. When its flow cannot be known, every provider counts."""
     reference = flow_reference(arguments)
+    verb = tuple(arguments[:2])
+    if verb in COMMANDS_ON_A_STORED_RUN and (reference is None or verb != ("run", "rerun")):
+        try:
+            found = providers_in(stored_run_flow(arguments))
+        except yaml.YAMLError as error:
+            raise FlowError(f"the stored run's flow cannot be read: {error}") from error
+        if not found:
+            raise FlowError("the stored run's flow names no model, so its billing is unknown.")
+        return found
     if reference is None:
         return EVERY_PROVIDER
     path = checkout / reference
