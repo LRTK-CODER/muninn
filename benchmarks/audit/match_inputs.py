@@ -29,7 +29,13 @@ def notes(path: Path, letter: str) -> list[dict[str, Any]]:
     except (OSError, ValueError) as error:
         raise AuditRunError(f"cannot read the findings in {path}") from error
     if isinstance(records, dict):
-        records = records.get("findings", [])
+        records = records.get("findings")
+    if not isinstance(records, list):
+        raise AuditRunError(
+            f"the findings in {path} is not a list of records or an object with a findings list"
+        )
+    if not all(isinstance(record, dict) for record in records):
+        raise AuditRunError(f"the findings in {path} has an entry that is not an object")
     kept = [record for record in records if record.get("verdict") == "needs_validation"]
     return [
         {
