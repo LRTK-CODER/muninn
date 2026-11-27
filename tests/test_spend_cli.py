@@ -227,3 +227,24 @@ def test_status_counts_a_reply_of_unknown_cost_and_the_run_goes_on(
     assert spend("status").stdout == (
         "openai: cap $1.00, spent $0.000039, left $0.999961, 6 replies of unknown cost\n"
     )
+
+
+def test_cap_does_not_crash_when_another_command_removes_the_cap_first(
+    book: LocalSpendBook, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_cap = LocalSpendBook.set_cap
+
+    def set_then_removed_by_another_command(
+        self: LocalSpendBook, provider: str, usd: float | None
+    ) -> None:
+        set_cap(self, provider, usd)
+        if usd is not None:
+            set_cap(self, provider, None)
+
+    monkeypatch.setattr(LocalSpendBook, "set_cap", set_then_removed_by_another_command)
+
+    result = spend("cap", "openai", "30")
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert result.stdout.startswith("openai:")
+    assert book.cap("openai") is None
