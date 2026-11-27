@@ -3,7 +3,7 @@ from langchain_core.exceptions import ContextOverflowError
 from muninn.core.errors import ModelCallError, UsageLimitError
 
 GATEWAY_TIMEOUT = 504
-_NEVER_SENT = frozenset({"ConnectError", "ConnectTimeout", "PoolTimeout"})
+_NEVER_SENT = frozenset({"ConnectError", "ConnectTimeout", "PoolTimeout", "ProxyError"})
 _HTTP_LIBRARIES = frozenset({"httpx", "httpx2"})
 
 
