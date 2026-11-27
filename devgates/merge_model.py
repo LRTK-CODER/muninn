@@ -47,6 +47,18 @@ class OnlyTestsCommit:
 
 
 @dataclass(frozen=True, slots=True)
+class RoundFact:
+    """The newest round that names the branch in `merge_gate.branch`. `commit_patch_id` is the
+    patch id outside documents of the measured commit, or None when it cannot be told."""
+
+    name: str
+    frozen_at: str
+    verdict: Literal["pass", "fail", "none"] | None
+    commit: str | None
+    commit_patch_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class MergeFacts:
     title: str
     branch: str
@@ -56,6 +68,8 @@ class MergeFacts:
     checks: ChecksRecord | None
     reviews: tuple[ReviewRecord, ...]
     only_tests_commits: tuple[OnlyTestsCommit, ...]
+    round: RoundFact | None = None
+    existing_flows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

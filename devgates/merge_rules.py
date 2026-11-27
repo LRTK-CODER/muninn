@@ -150,6 +150,53 @@ def failing_test_rule(facts: MergeFacts) -> Refusal | None:
     )
 
 
+def round_verdict_rule(facts: MergeFacts) -> Refusal | None:
+    found = facts.round
+    if found is None:
+        return None
+    if found.verdict is None:
+        return Refusal(
+            "round_verdict",
+            f"round {found.name} names this branch in merge_gate and has no verdict yet",
+            f"run `uv run python -m devgates.round read {found.name}`",
+        )
+    if found.verdict != "pass":
+        return Refusal(
+            "round_verdict",
+            f"round {found.name} decided {found.verdict}, and a branch it names is merged only on "
+            "a pass",
+            "do not merge; the owner may merge on GitHub without the verdict",
+        )
+    if found.commit is None or found.commit_patch_id is None:
+        return Refusal(
+            "round_verdict",
+            f"round {found.name} passed, but its measured commit "
+            f"{(found.commit or 'none')[:12]} is not in this repository, so nothing shows that "
+            "the code is the code that was measured",
+            "fetch the measured commit, or freeze a new round on the code of this branch",
+        )
+    if found.commit_patch_id != facts.head_patch_id:
+        return Refusal(
+            "round_verdict",
+            f"the code outside documents changed after round {found.name} measured "
+            f"{found.commit[:12]}",
+            "freeze a new round on the code of this branch and read its verdict",
+        )
+    return None
+
+
+def flow_needs_round_rule(facts: MergeFacts) -> Refusal | None:
+    if not facts.existing_flows or facts.round is not None:
+        return None
+    return Refusal(
+        "flow_needs_round",
+        f"this diff changes the bundled flow {', '.join(facts.existing_flows)}, and no round "
+        f"names the branch {facts.branch}",
+        "freeze a round whose rule has merge_gate.branch set to this branch, run it and read "
+        "its verdict",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Rule:
     name: str
@@ -162,6 +209,8 @@ RULES: tuple[Rule, ...] = (
     Rule("review_present", review_present_rule),
     Rule("review_again", review_again_rule),
     Rule("review_failed", review_failed_rule),
+    Rule("round_verdict", round_verdict_rule),
+    Rule("flow_needs_round", flow_needs_round_rule),
     Rule("failing_test", failing_test_rule, runs_code=True),
 )
 
