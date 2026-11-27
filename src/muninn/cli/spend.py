@@ -47,10 +47,6 @@ def _book() -> LocalSpendBook:
     return LocalSpendBook(muninn_home())
 
 
-def _amount(value: float) -> float:
-    return round(value, 6)
-
-
 def _line(provider: str, spend: ProviderSpend) -> str:
     parts = [f"{provider}: "]
     if spend.cap_usd is None:
@@ -79,7 +75,7 @@ def status(
     left."""
     book = _book()
     providers = book.providers()
-    spent_by_run = {run_id: _amount(book.run_spent(run_id)) for run_id in runs or []}
+    spent_by_run = {run_id: book.run_spent(run_id) for run_id in runs or []}
     if as_json:
         typer.echo(
             json.dumps(
@@ -87,7 +83,7 @@ def status(
                     "providers": {
                         name: {
                             "cap_usd": spend.cap_usd,
-                            "spent_usd": _amount(spend.spent_usd),
+                            "spent_usd": spend.spent_usd,
                             "unknown_replies": spend.unknown_replies,
                         }
                         for name, spend in providers.items()
