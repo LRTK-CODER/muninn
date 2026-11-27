@@ -187,6 +187,8 @@ def _place(raw: object) -> Place | None:
     if not isinstance(raw, dict):
         return None
     file, line = raw.get("file"), raw.get("line")
+    if isinstance(line, float) and line > 0 and line.is_integer():
+        line = int(line)
     if not isinstance(file, str) or not isinstance(line, int) or isinstance(line, bool):
         return None
     return normalize_file(file), line
