@@ -106,7 +106,7 @@ def test_the_settings_of_the_round_block_are_declared_as_they_are_spelled(
     path = world.write_rule()
     spelled = path.read_text().replace("ceiling_usd: 10", "ceiling_usd: 12.50")
     spelled = spelled.replace("- 0.05\n", "- 0.050\n").replace("- '1'", "- '0.50'")
-    assert "12.50" in spelled and "0.050" in spelled and "0.50" in spelled
+    assert all(number in spelled for number in ("12.50", "0.050", "0.50"))
     path.write_text(spelled)
     world.gh_posts(RULE_URL)
     world.comment_says(spelled)

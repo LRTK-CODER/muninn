@@ -37,7 +37,8 @@ def _frozen(manifest: Manifest) -> datetime:
 
 
 def newest_round_fact(repo: Path, base_oid: str, branch: str) -> RoundFact | None:
-    """The newest round, by frozen_at, whose rule names the branch in merge_gate."""
+    """The newest round whose rule names the branch in merge_gate: by frozen_at, which has whole
+    seconds, and within the same second by the id of the rule comment, which GitHub counts up."""
     manifests = [
         (directory, _read_manifest(directory))
         for directory in sorted(
@@ -47,7 +48,7 @@ def newest_round_fact(repo: Path, base_oid: str, branch: str) -> RoundFact | Non
     naming = [found for found in manifests if found[1].rule.merge_branch == branch]
     if not naming:
         return None
-    directory, manifest = max(naming, key=lambda found: _frozen(found[1]))
+    directory, manifest = max(naming, key=lambda found: (_frozen(found[1]), found[1].comment_id))
     verdict = _read_verdict(directory)
     commit = manifest.commit
     patch_id = None
