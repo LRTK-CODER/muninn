@@ -1,0 +1,144 @@
+from pathlib import Path
+
+import pytest
+
+from devgates.round import main
+from gates.fake_gh import FakeGh
+from gates.fake_muninn import RESULT_URL, RULE_URL, World, build_world
+
+
+@pytest.fixture
+def world(tmp_path: Path, fake_gh: FakeGh, monkeypatch: pytest.MonkeyPatch) -> World:
+    return build_world(tmp_path, fake_gh, monkeypatch)
+
+
+def comment_calls(fake_gh: FakeGh) -> list[list[str]]:
+    return [call for call in fake_gh.calls if call[:2] == ["issue", "comment"]]
+
+
+def rule_with_prose(world: World, prose: str) -> Path:
+    path = world.write_rule()
+    path.write_text(path.read_text().replace("The rule of the round.", prose))
+    return path
+
+
+def test_a_rule_with_a_measured_number_in_its_prose_that_no_source_holds_is_not_frozen(
+    world: World, fake_gh: FakeGh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = rule_with_prose(world, "The baseline scored 0.221 on the sink reading.")
+    world.gh_posts(RULE_URL)
+    world.comment_says(path.read_text())
+
+    code = main(["freeze", str(path)])
+
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "0.221" in err, "the refusal names the number"
+    assert comment_calls(fake_gh) == [], "nothing was posted"
+    assert not world.round_directory.exists(), "nothing was stored"
+
+
+def test_a_rule_whose_prose_number_is_in_a_file_given_with_source_is_frozen_and_posted(
+    world: World, fake_gh: FakeGh, tmp_path: Path
+) -> None:
+    path = rule_with_prose(world, "The baseline scored 0.221 on the sink reading.")
+    source = tmp_path / "baseline-table.txt"
+    source.write_text("sink F3 0.221\n")
+    world.gh_posts(RULE_URL)
+    world.comment_says(path.read_text())
+
+    code = main(["freeze", str(path), "--source", str(source)])
+
+    assert code == 0
+    assert comment_calls(fake_gh) == [["issue", "comment", "314", "--body-file", str(path)]]
+    assert (world.round_directory / "manifest.json").is_file()
+
+
+def test_a_rule_whose_prose_number_is_in_a_file_the_rule_names_is_frozen(
+    world: World, fake_gh: FakeGh
+) -> None:
+    world.baseline.write_text("# baseline\n20261126-000000-bbbb\nthe sink F3 was 0.221\n")
+    path = rule_with_prose(world, "The baseline scored 0.221 on the sink reading.")
+    world.gh_posts(RULE_URL)
+    world.comment_says(path.read_text())
+
+    assert main(["freeze", str(path)]) == 0
+    assert len(comment_calls(fake_gh)) == 1
+
+
+def test_a_number_of_the_round_block_is_declared_and_needs_no_source(
+    world: World, fake_gh: FakeGh
+) -> None:
+    path = rule_with_prose(world, "The line is 0.05 on the paired F3.")
+    world.gh_posts(RULE_URL)
+    world.comment_says(path.read_text())
+
+    assert main(["freeze", str(path)]) == 0
+    assert len(comment_calls(fake_gh)) == 1
+
+
+def read_round(world: World) -> None:
+    world.freeze()
+    assert world.start() == 0
+    assert world.read() == 0
+
+
+def test_a_result_with_a_number_in_its_notes_that_no_record_of_the_round_holds_is_not_posted(
+    world: World, fake_gh: FakeGh, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    read_round(world)
+    posts = len(comment_calls(fake_gh))
+    notes = tmp_path / "notes.md"
+    notes.write_text("12 right, 4 wrong, 10 of 15.\n")
+    world.gh_posts(RESULT_URL)
+
+    code = main(["post", "probe-314", "--notes", str(notes)])
+
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "10 of 15" in err, "the refusal names the number"
+    assert len(comment_calls(fake_gh)) == posts, "nothing was posted"
+    assert not (world.round_directory / "posted.txt").exists(), "nothing was recorded as posted"
+
+
+def test_a_result_whose_note_number_is_in_the_verdict_is_posted(
+    world: World, fake_gh: FakeGh, tmp_path: Path
+) -> None:
+    read_round(world)
+    notes = tmp_path / "notes.md"
+    notes.write_text("The paired F3 moved by 0.08.\n")
+    world.gh_posts(RESULT_URL)
+
+    code = main(["post", "probe-314", "--notes", str(notes)])
+
+    assert code == 0
+    assert comment_calls(fake_gh)[-1][:3] == ["issue", "comment", "314"]
+    assert (world.round_directory / "posted.txt").read_text().strip() == RESULT_URL
+
+
+def test_a_result_whose_note_number_is_in_a_file_given_with_source_is_posted(
+    world: World, fake_gh: FakeGh, tmp_path: Path
+) -> None:
+    read_round(world)
+    notes = tmp_path / "notes.md"
+    notes.write_text("Found 9 of 15 on the sink reading.\n")
+    table = tmp_path / "table.txt"
+    table.write_text("vampi 9/15\n")
+    world.gh_posts(RESULT_URL)
+
+    assert main(["post", "probe-314", "--notes", str(notes), "--source", str(table)]) == 0
+    assert (world.round_directory / "posted.txt").is_file()
+
+
+def test_a_refused_result_can_be_posted_after_the_notes_are_fixed(
+    world: World, fake_gh: FakeGh, tmp_path: Path
+) -> None:
+    read_round(world)
+    notes = tmp_path / "notes.md"
+    notes.write_text("It scored 0.5.\n")
+    world.gh_posts(RESULT_URL)
+    assert main(["post", "probe-314", "--notes", str(notes)]) != 0
+    notes.write_text("It scored well.\n")
+
+    assert main(["post", "probe-314", "--notes", str(notes)]) == 0
+    assert (world.round_directory / "posted.txt").is_file()
