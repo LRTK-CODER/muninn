@@ -12,6 +12,19 @@ BODY_FILE_HINT = (
 )
 
 
+POSTING = frozenset(
+    {
+        ("issue", "create"),
+        ("issue", "comment"),
+        ("issue", "edit"),
+        ("pr", "create"),
+        ("pr", "comment"),
+        ("pr", "edit"),
+        ("pr", "review"),
+    }
+)
+
+
 class PostRefusedError(Exception):
     pass
 
@@ -63,12 +76,12 @@ def _refusal(unsourced: list[Finding], *, sources_given: bool) -> str:
     return "\n".join(lines)
 
 
-def _split(argument: str, *, is_api: bool) -> tuple[str, str | None]:
+def _split(argument: str) -> tuple[str, str | None]:
     """A flag and the value stuck to it in `--flag=value` or `-Fvalue`, if any."""
     if argument.startswith("--"):
         flag, equals, value = argument.partition("=")
         return (flag, value) if equals else (argument, None)
-    if not is_api and len(argument) > 2 and argument[:2] in ("-F", "-t", "-b"):
+    if len(argument) > 2 and argument[:2] in ("-F", "-t", "-b"):
         return argument[:2], argument[2:]
     return argument, None
 
@@ -81,25 +94,25 @@ def _refuse_body_on_the_command_line(flag: str) -> PostRefusedError:
 
 
 def _documents(arguments: Sequence[str]) -> _Documents:
-    is_api = bool(arguments) and arguments[0] == "api"
-    file_flags = ("--input",) if is_api else ("--body-file", "-F")
+    if tuple(arguments[:2]) not in POSTING:
+        shown = " ".join(arguments[:2]) or "(nothing)"
+        raise PostRefusedError(
+            f"refused: gh {shown} is not one of the commands that post a text "
+            f"({', '.join(' '.join(command) for command in sorted(POSTING))}). "
+            "A merge goes through python -m devgates.merge."
+        )
     bodies: list[str] = []
     title: str | None = None
     remaining = iter(arguments)
     for argument in remaining:
-        flag, value = _split(argument, is_api=is_api)
-        if is_api and flag in ("-F", "-f", "--field", "--raw-field"):
-            raise PostRefusedError(
-                f"refused: gh api {flag} gives the body as a field, not as a file. "
-                "Write the request body to a file and give it with --input <file>."
-            )
-        if not is_api and (flag in ("--body", "-b") or flag.startswith("--fill")):
+        flag, value = _split(argument)
+        if flag in ("--body", "-b") or flag.startswith("--fill"):
             raise _refuse_body_on_the_command_line(flag)
-        if flag in file_flags or (flag in ("--title", "-t") and not is_api):
+        if flag in ("--body-file", "-F", "--title", "-t"):
             value = value if value is not None else next(remaining, None)
             if value is None:
                 raise PostRefusedError(f"refused: {flag} has no value. {BODY_FILE_HINT}")
-            if flag in file_flags:
+            if flag in ("--body-file", "-F"):
                 bodies.append(value)
             else:
                 title = value
