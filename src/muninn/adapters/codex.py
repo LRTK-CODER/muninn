@@ -58,7 +58,9 @@ class CodexChatModel(_ChatOpenAICodex):
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
         try:
             yield from super()._stream(*args, **kwargs)
-        except (openai.APIError, httpx.HTTPError, _ChatGPTOAuthRefreshError) as error:
+        except _ChatGPTOAuthRefreshError as error:
+            raise _translate(error) from None
+        except (openai.APIError, httpx.HTTPError) as error:
             raise _translate(error) from error
         except ResponseFailedError as error:
             raise ModelCallError(f"Codex call failed: {error}") from error
@@ -67,7 +69,9 @@ class CodexChatModel(_ChatOpenAICodex):
         try:
             async for chunk in super()._astream(*args, **kwargs):
                 yield chunk
-        except (openai.APIError, httpx.HTTPError, _ChatGPTOAuthRefreshError) as error:
+        except _ChatGPTOAuthRefreshError as error:
+            raise _translate(error) from None
+        except (openai.APIError, httpx.HTTPError) as error:
             raise _translate(error) from error
 
 
