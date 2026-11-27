@@ -852,3 +852,71 @@ def test_comments_in_a_script_are_not_commands(tmp_path: Path, text: str, expect
     path = script_at(tmp_path, text)
 
     assert bash(f"zsh {path}").returncode == expected, text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'X="$(gh pr merge 5)"',
+        'echo "$(muninn run start a --flow audit --budget 1)"',
+        'echo "$(uv run muninn run start a)"',
+        'echo "$(nohup muninn run start a &)"',
+        'echo "$(cd /x && gh pr merge 5)"',
+        'echo "$(echo hi; gh issue comment 5 -b y)"',
+        'echo "$(gh api repos/o/r/issues -f title=x)"',
+        'echo "a $(date) b $(gh pr merge 5)"',
+        'echo "$(echo "$(gh pr merge 5)")"',
+        "echo \"$(echo 'it'\"'\"'s' # c\ngh pr merge 5)\"",
+        'git commit -m "$(gh pr merge 5)"',
+        'gh issue view "$(gh issue comment 5 -b y)"',
+        'for x in "$(muninn node chat a b)"; do :; done',
+        "X=`gh pr merge 5`",
+        'X="`gh pr merge 5`"',
+        'echo "text `muninn run start a --budget 1` text"',
+        "echo `echo \\`gh pr merge 5\\``",
+        "X=$(gh pr merge 5)",
+        "echo $(gh pr merge 5)",
+        "echo $(echo $(gh pr merge 5))",
+        "echo \"$(bash -c 'gh pr merge 5')\"",
+        'echo "$(zsh -c "gh pr merge 5")"',
+    ],
+)
+def test_a_command_inside_a_substitution_is_judged_as_a_command(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == BLOCKED, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '$(gh pr merge 5)'",
+        "echo 'a `gh pr merge 5` b'",
+        'echo "\\$(gh pr merge 5)"',
+        'echo "\\`gh pr merge 5\\`"',
+        "git commit -m 'docs: the hook refuses `gh pr merge 5` and $(muninn run start x)'",
+        'X="$(gh pr view 5)"',
+        'echo "$(date) $(git status --short)"',
+        'echo "$((1 + 2))"',
+        'BODY="$(cat body.md)"',
+        "gh pr view \"$(gh pr list --json number -q '.[0].number')\"",
+        "git commit -m \"$(cat <<'EOF'\nfeat: say that gh pr merge 5 is refused\n"
+        'muninn run start x\nEOF\n)"',
+        "git commit -m \"$(cat <<'EOF'\n$(gh pr merge 5)\n`muninn run start x`\nEOF\n)\"",
+        "echo \"$(echo 'a ) b')\"",
+        'echo "cost: $5 and $HOME"',
+        'echo "$(echo it\'s)"',
+    ],
+)
+def test_text_that_only_looks_like_a_substitution_is_let_through(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == 0, f"{command}: {result.stderr}"
+
+
+def test_a_substitution_in_a_script_is_judged_as_a_command(tmp_path: Path) -> None:
+    unsafe = script_at(tmp_path, 'id="$(gh pr merge 5)"\necho "$id"\n')
+    safe = script_at(tmp_path, 'id="$(gh pr view 5)"\necho "$id"\n', "safe.sh")
+
+    assert bash(f"zsh {unsafe}").returncode == BLOCKED
+    assert bash(f"zsh {safe}").returncode == 0
