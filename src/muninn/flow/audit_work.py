@@ -36,6 +36,12 @@ VALIDATING = (
     f"verifier sub-agent, then write its final record to {OUTPUT}/{FINDINGS_FILE} as "
     "needs_validation or rejected. No target code runs here, so no record is confirmed."
 )
+VALIDATING_KEPT = (
+    "Validate each fingerprint with no record as the skill's Phase 3 says: call verify_candidates "
+    "with the verifier's prompt. It gives each of them to a fresh verifier and saves the record "
+    "of each reply it can apply. Deal with each line of its summary that says a reply was not "
+    "applied. No target code runs here, so no record is confirmed."
+)
 REPORTS = (
     f"Bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in {OUTPUT} in line with "
     "the final records and ledger, as the skill's Phase 6 says."
@@ -47,9 +53,10 @@ FINGERPRINTS_REST = (
 FINISHING = "Finish again. muninn reads the output folder again after you stop."
 
 
-def work_message(work: OpenWork, round_number: int) -> str:
+def work_message(work: OpenWork, round_number: int, *, muninn_keeps_ledger: bool = False) -> str:
     """The next task for a main agent that stopped with work still open. It has a step for each
-    kind of work that is listed."""
+    kind of work that is listed. When muninn keeps the ledger, the step for a fingerprint with no
+    record names verify_candidates."""
     steps = []
     if ARCHITECTURE_FILE in work.missing:
         steps.append(RECONNAISSANCE)
@@ -60,7 +67,7 @@ def work_message(work: OpenWork, round_number: int) -> str:
     if any(unit.status == "in_progress" for unit in work.units):
         steps.append(RECORDING)
     if work.fingerprints:
-        steps.append(VALIDATING)
+        steps.append(VALIDATING_KEPT if muninn_keeps_ledger else VALIDATING)
     if (
         work.units
         or work.fingerprints

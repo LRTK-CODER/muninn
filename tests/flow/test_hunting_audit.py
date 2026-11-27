@@ -580,3 +580,30 @@ def test_the_notice_names_the_limit_in_the_words_of_the_flow() -> None:
     assert "1.5 minutes" in hunting_notice(1.5)
     assert "10 minutes" in hunting_notice(10)
     assert "10.0" not in hunting_notice(10)
+
+
+@needs_node
+@pytest.mark.parametrize("tool", ["verify_candidates", "verify_records"])
+def test_a_verifier_tool_called_after_the_limit_defers_the_planned_units_first(
+    env: Env, clock: Clock, tool: str
+) -> None:
+    seen: list[list[str]] = []
+
+    def looks_and_stops(messages: Sequence[BaseMessage]) -> AIMessage:
+        ledger = json.loads((env.running_output() / "coverage-ledger.json").read_text("utf-8"))
+        by_id = {unit["coverage_id"]: unit for unit in ledger}
+        seen.append([by_id[coverage_id]["status"] for coverage_id in UNIT_IDS])
+        return stops_open(messages)
+
+    env.script.sub = hunter_sub
+    env.script.main = [
+        seeded_three,
+        hunting("hunter-1", "0", ["u1"]),
+        after_the_limit(clock, lambda messages: calls((tool, {"prompt": "VERIFY"}))),
+        looks_and_stops,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert seen == [["covered", "deferred", "deferred"]], "the units when the tool had replied"
