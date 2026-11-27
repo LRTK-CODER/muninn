@@ -1,7 +1,7 @@
 import json
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PROGRAM = """#!{python}
@@ -29,6 +29,7 @@ class FakeGh:
     the arguments, and fails a call that no reply covers."""
 
     directory: Path
+    python: str = field(default=sys.executable)
 
     @property
     def program(self) -> Path:
@@ -36,7 +37,7 @@ class FakeGh:
 
     def install(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.program.write_text(PROGRAM.format(python=sys.executable))
+        self.program.write_text(PROGRAM.format(python=self.python))
         self.program.chmod(self.program.stat().st_mode | stat.S_IXUSR)
         (self.directory / "replies.json").write_text("[]")
         (self.directory / "calls.jsonl").write_text("")
