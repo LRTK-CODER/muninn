@@ -17,7 +17,7 @@ from benchmark_support import (
 from benchmarks.audit.score import main
 from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Billing, NodeRun, NodeStatus, RunStatus
-from muninn.core.results import Finding
+from muninn.core.results import AuditOutput, Finding
 
 CASE = "fakeshop"
 SECRET_FILE = "src/secret_routes.py"
@@ -395,6 +395,61 @@ def test_a_run_made_by_node_chat_is_left_out_with_one_line(
     assert out == ""
     assert len(err.splitlines()) == 1
     assert "so it is left out" in err
+
+
+def audit_result(records: dict[str, int], *, run_status: str = "incomplete") -> dict[str, Any]:
+    return AuditOutput(
+        run_status=run_status,
+        incomplete_reason="hunting_time_exhausted",
+        records=records,
+        subagents=1,
+        ledger=None,
+        findings=None,
+        files=[],
+    ).to_json()
+
+
+def test_a_succeeded_audit_node_whose_result_holds_no_record_is_scored_with_zero_items(
+    store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path, AUDIT_RUN, None)
+    store.write_node_result(AUDIT_RUN, "audit", audit_result({}))
+
+    code, out, err = score(capsys, benchmarks, AUDIT_RUN)
+
+    assert code == 0, err
+    sink_line, place_line, _, _ = out.splitlines()
+    zero = reading(
+        items=0, right=0, wrong=0, withheld=0, found="0/2", recall="0.0%", precision="n/a",
+        f3="0.000", findings_kind="0.0%", hardening_kind="0.0%",
+    )  # fmt: skip
+    assert words(sink_line) == [AUDIT_RUN, "by", "sink", *zero]
+    assert words(place_line) == [AUDIT_RUN, "by", "any", "place", *zero]
+
+
+def test_the_counts_of_zero_in_a_result_are_no_record_either(
+    store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path, AUDIT_RUN, None)
+    zeros = {"confirmed": 0, "needs_validation": 0, "rejected": 0}
+    store.write_node_result(AUDIT_RUN, "audit", audit_result(zeros))
+
+    code, _, err = score(capsys, benchmarks, AUDIT_RUN)
+
+    assert code == 0, err
+
+
+def test_a_succeeded_audit_node_whose_result_counts_records_but_has_no_file_stays_an_error(
+    store: LocalRunStore, tmp_path: Path, benchmarks: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_audit_run(store, tmp_path, AUDIT_RUN, None)
+    store.write_node_result(AUDIT_RUN, "audit", audit_result({"needs_validation": 2}))
+
+    code, out, err = score(capsys, benchmarks, AUDIT_RUN)
+
+    assert (code, out) == (1, "")
+    assert len(err.splitlines()) == 1
+    assert "findings.json" in err
 
 
 def test_a_project_without_dev_answers_exits_1_with_one_line(
