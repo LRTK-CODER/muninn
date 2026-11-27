@@ -688,3 +688,56 @@ def test_every_option_of_uv_run_that_takes_a_value_is_skipped_with_its_value() -
 )
 def test_a_short_option_of_uv_run_and_a_group_option_take_their_value(command: str) -> None:
     assert bash(command).returncode == BLOCKED, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr close 5 -dc 'text'",
+        "gh pr close 5 -dcdone",
+        "gh pr close 5 -d -c text",
+        "gh issue close 5 -c done",
+        "gh issue reopen 5 -c text",
+        "gh pr reopen 5 -c text",
+        "gh api -iX POST repos/o/r/issues",
+        "gh api -iXPOST repos/o/r/issues",
+        "gh api -iXDELETE repos/o/r/issues/5",
+        "gh api --paginate -iX PATCH repos/o/r/pulls/5",
+        "gh api -if body=x repos/o/r/issues/5/comments",
+        "gh api -iFbody=@f.md repos/o/r/issues/5/comments",
+        "gh api -ifbody=x repos/o/r/issues/5/comments",
+        "gh pr edit 5 -tb",
+        "gh pr edit 5 -bx",
+        "gh issue edit 5 -F f.md",
+    ],
+)
+def test_a_cluster_of_short_flags_is_read_letter_by_letter(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == BLOCKED, command
+    assert POST in result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr close 5 -d",
+        "gh issue close 5 -rnot_planned",
+        "gh issue close 5 -rc",
+        "gh api -i repos/o/r/pulls/5",
+        "gh api -iH 'Accept: application/json' repos/o/r/pulls/5",
+        "gh api -iqX repos/o/r/pulls",
+        "gh api -iq '.[].number' repos/o/r/pulls",
+        "gh api -it X repos/o/r/pulls",
+        "gh api -iXGET repos/o/r/pulls",
+        "gh issue edit 5 -lbug",
+        "gh issue edit 5 -mFoo",
+        "gh pr edit 5 -rtom",
+    ],
+)
+def test_a_cluster_of_short_flags_that_takes_its_value_before_the_letter_is_let_through(
+    command: str,
+) -> None:
+    result = bash(command)
+
+    assert result.returncode == 0, f"{command}: {result.stderr}"
