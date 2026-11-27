@@ -58,3 +58,13 @@ def test_a_table_row_pairs_its_own_method_and_path_in_any_column_order() -> None
 )
 def test_several_methods_for_one_path_name_one_endpoint_each(text: str) -> None:
     assert count_named_endpoints(text) == 2, text
+
+
+def test_a_path_runs_to_the_next_delimiter_and_keeps_its_literal_characters() -> None:
+    assert count_named_endpoints("GET /items/a~0\nGET /items/a~1") == 2
+    assert count_named_endpoints("GET /items/a@b\nGET /items/a+b\nGET /items/a=1") == 3
+    assert count_named_endpoints('`GET /a`, "POST /b", (PUT /c); DELETE /d, GET /e.') == 5
+
+
+def test_trailing_sentence_punctuation_is_not_part_of_the_path() -> None:
+    assert count_named_endpoints("GET /users.\nGET /users:\nGET /users/") == 1
