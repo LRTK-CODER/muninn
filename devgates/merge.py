@@ -21,7 +21,7 @@ from devgates.merge_git import (
 )
 from devgates.merge_model import MergeFacts, OnlyTestsCommit
 from devgates.merge_records import RecordError, made_since, read_checks, read_reviews
-from devgates.merge_rules import decide, notices
+from devgates.merge_rules import decide, is_fix, notices
 from devgates.paths import gates_home
 
 UV_VARIABLE = "DEVGATES_UV"
@@ -120,7 +120,7 @@ def only_tests_facts(
     repo: Path, pull_request: PullRequest, base_commit: str
 ) -> tuple[OnlyTestsCommit, ...]:
     """Only a fix is asked for a failing test, and one commit that fails ends the search."""
-    if not pull_request.title.lower().startswith("fix"):
+    if not is_fix(pull_request.title):
         return ()
     facts = []
     for sha, files in commits_of_only_tests(repo, base_commit, pull_request.head):

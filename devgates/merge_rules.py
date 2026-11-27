@@ -1,3 +1,4 @@
+import re
 import shlex
 from collections import Counter
 from collections.abc import Callable
@@ -14,8 +15,13 @@ REVIEWED_PATHS = (
     ".claude/settings.json",
     "devgates/",
 )
+FIX_TITLE = re.compile(r"fix(\([^)]*\))?!?:", re.IGNORECASE)
 RUN_CHECKS = "run `uv run python -m devgates.checks` in a clean worktree at the head commit"
 RUN_REVIEW = "run `uv run python -m devgates.review` in the worktree of the branch"
+
+
+def is_fix(title: str) -> bool:
+    return FIX_TITLE.match(title) is not None
 
 
 def lines_outside_documents(files: tuple[ChangedFile, ...]) -> int:
@@ -117,7 +123,7 @@ def review_failed_rule(facts: MergeFacts) -> Refusal | None:
 
 
 def failing_test_rule(facts: MergeFacts) -> Refusal | None:
-    if not facts.title.lower().startswith("fix"):
+    if not is_fix(facts.title):
         return None
     if not facts.only_tests_commits:
         return Refusal(
