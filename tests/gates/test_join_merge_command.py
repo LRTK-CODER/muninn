@@ -243,3 +243,30 @@ def test_an_unreadable_verdict_of_the_round_that_gates_the_branch_refuses_the_me
     assert "verdict of the round" in err
     assert "mine" in err
     assert scenario.merge_calls == []
+
+
+def test_two_rounds_frozen_in_the_same_second_are_told_apart_by_the_comment_id(
+    scenario: Scenario,
+) -> None:
+    measured = commit_code(scenario)
+    scenario.pass_checks()
+
+    def tied(name: str, commit: str, verdict: Result, comment_id: int) -> None:
+        store_round(
+            name,
+            branch="feat/x",
+            commit=commit,
+            verdict=verdict,
+            frozen_at="2026-11-27T06:00:00Z",
+            comment_id=comment_id,
+        )
+
+    tied("aaa-first-name", measured, "none", 5)
+    tied("zzz-last-name", measured, "pass", 9)
+
+    assert scenario.merge() == 0
+
+    tied("aaa-first-name", measured, "pass", 9)
+    tied("zzz-last-name", measured, "none", 5)
+
+    assert scenario.merge() == 0

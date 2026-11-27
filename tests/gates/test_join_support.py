@@ -36,6 +36,7 @@ def store_round(
     commit: str | None,
     verdict: Result | None,
     frozen_at: str = "2026-11-27T06:00:00Z",
+    comment_id: int = 777,
 ) -> None:
     """A round as `freeze`, `start` and `read` leave it in the records folder."""
     rule = rule_for(name, branch)
@@ -43,8 +44,8 @@ def store_round(
     manifest = Manifest(
         name=name,
         issue=314,
-        comment_id=777,
-        comment_url="https://github.com/o/r/issues/314#issuecomment-777",
+        comment_id=comment_id,
+        comment_url=f"https://github.com/o/r/issues/314#issuecomment-{comment_id}",
         frozen_at=frozen_at,
         body_sha256="0" * 64,
         files={},
