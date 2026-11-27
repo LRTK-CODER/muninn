@@ -75,7 +75,7 @@ def human_nodes(store: RunStore, run_id: str) -> list[str]:
     ]
 
 
-def _check_finished(store: RunStore, run: Run) -> None:
+def check_finished(store: RunStore, run: Run) -> None:
     if run.status is RunStatus.RUNNING:
         raise RunNotScorableError(f"run {run.id} is still running")
     if (mark := chat_mark(run)) is not None:
@@ -92,17 +92,17 @@ def _check_finished(store: RunStore, run: Run) -> None:
 
 
 def check_scorable(store: RunStore, run: Run) -> ScorableRun:
-    _check_finished(store, run)
+    check_finished(store, run)
     return ScorableRun(run, scorable_result(store, run.id))
 
 
 def check_scorable_findings(store: RunStore, run: Run) -> ScorableFindingsRun:
-    _check_finished(store, run)
+    check_finished(store, run)
     return ScorableFindingsRun(run, scorable_findings(store, run.id))
 
 
 def check_scorable_controls(store: RunStore, run: Run) -> ScorableControlsRun:
-    _check_finished(store, run)
+    check_finished(store, run)
     return ScorableControlsRun(run, scorable_controls(store, run.id))
 
 

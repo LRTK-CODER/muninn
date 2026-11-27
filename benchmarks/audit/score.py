@@ -30,7 +30,7 @@ from typing import Any
 import typer
 
 from benchmarks.scoring.answers import AnswerFormatError
-from benchmarks.scoring.runs import RunNotScorableError, _check_finished, scorable_findings
+from benchmarks.scoring.runs import RunNotScorableError, check_finished, scorable_findings
 from benchmarks.scoring.vulnerabilities import (
     Entry,
     VulnerabilityCase,
@@ -276,7 +276,7 @@ def run_items(store: LocalRunStore, run_id: str) -> tuple[str, list[Item]]:
     if run.status is not RunStatus.SUCCEEDED:
         raise RunNotScoredError(f"run {run_id!r} did not succeed: its status is {run.status}")
     try:
-        _check_finished(store, run)
+        check_finished(store, run)
     except RunNotScorableError as error:
         raise RunNotScoredError(str(error)) from error
     records = _audit_records(store, run_id)
