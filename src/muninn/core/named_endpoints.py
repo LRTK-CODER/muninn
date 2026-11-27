@@ -34,11 +34,7 @@ def count_named_endpoints(text: str) -> int:
 
 
 def _pairs(text: str) -> list[tuple[str, str]]:
-    return [
-        (method, path)
-        for methods, path in _PAIR.findall(text)
-        for method in _counted(methods)
-    ]
+    return [(method, path) for methods, path in _PAIR.findall(text) for method in _counted(methods)]
 
 
 def _row_pairs(row: str) -> list[tuple[str, str]]:
