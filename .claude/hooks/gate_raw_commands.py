@@ -490,12 +490,18 @@ def ansi_quote_end(text: str, start: int) -> int:
     return len(text)
 
 
+def backslash_pair(text: str, start: int) -> tuple[str, int]:
+    """A backslash and the character it escapes. A backslash before a newline joins the lines."""
+    pair = text[start : start + 2]
+    return ("" if pair == "\\\n" else pair), start + 2
+
+
 def substitution(text: str, start: int, found: list[str]) -> tuple[str, int] | None:
     """The `$(...)` or backtick substitution at `start` with its comments cut, and its end. The
     text it runs is added to `found`."""
     if text.startswith("$(", start):
         inner, end = scan_shell(text, start + 2, ")", [])
-        found.append(inner)
+        found.append(text[start + 2 : end - (text[end - 1] == ")")])
         return f"$({inner})", end
     if text[start] == "`":
         end = backtick_end(text, start)
@@ -506,17 +512,16 @@ def substitution(text: str, start: int, found: list[str]) -> tuple[str, int] | N
 
 
 def double_quote(text: str, start: int, found: list[str]) -> tuple[str, int]:
-    """The double-quoted word at `start` with the comments cut out of its substitutions, and the
-    index after it."""
+    """The double-quoted word at `start` and the index after it. Its substitutions are added to
+    `found` and left out of the word, because the quotes inside them are not the quotes of the
+    word that shlex reads."""
     out = ['"']
     index = start + 1
     while index < len(text):
         char = text[index]
-        piece = (
-            (text[index : index + 2], index + 2)
-            if char == "\\"
-            else substitution(text, index, found)
-        )
+        piece = backslash_pair(text, index) if char == "\\" else None
+        if not piece and (inner := substitution(text, index, found)):
+            piece = ("$()", inner[1])
         if piece:
             out.append(piece[0])
             index = piece[1]
@@ -532,7 +537,7 @@ def quoted(text: str, start: int, found: list[str]) -> tuple[str, int] | None:
     """The backslash pair, quoted word or substitution at `start`, and the index after it."""
     char = text[start]
     if char == "\\":
-        return text[start : start + 2], start + 2
+        return backslash_pair(text, start)
     if char == "'":
         end = text.find("'", start + 1) + 1 or len(text)
         return text[start:end], end
@@ -586,15 +591,7 @@ def split_heredocs(text: str) -> tuple[str, list[str]]:
 
 
 def judge_script(text: str, cwd: str, depth: int) -> Refusal | None:
-    text, bodies = split_heredocs(text)
-    lines = [*text.replace("\\\n", " ").splitlines(), *bodies]
-    for line in lines:
-        if line.lstrip().startswith("#"):
-            continue
-        found = judge_text(line, cwd, follow_files=False, depth=depth)
-        if found:
-            return found
-    return None
+    return judge_text(text, cwd, follow_files=False, depth=depth)
 
 
 def is_shell_text(text: str) -> bool:
