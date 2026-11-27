@@ -108,8 +108,11 @@ def parse_rule(text: str) -> RoundRule | Problems:
         return Problems((f"The ```round block is not valid YAML: {error}",))
     if not isinstance(data, dict):
         return Problems(("The ```round block must be a mapping of fields.",))
-    reader = _Reader(data)
-    return reader.rule()
+    return rule_from_data(data)
+
+
+def rule_from_data(data: dict[str, Any]) -> RoundRule | Problems:
+    return _Reader(data).rule()
 
 
 class _Reader:
