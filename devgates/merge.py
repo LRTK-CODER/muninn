@@ -18,11 +18,12 @@ from devgates.merge_git import (
     git,
     has_ref,
     merge_base_of_commits,
-    patch_id_outside_documents,
+    same_code,
     toplevel,
 )
 from devgates.merge_model import MergeFacts, OnlyTestsCommit, Refusal
 from devgates.merge_records import RecordError, made_since, read_checks, read_reviews
+from devgates.merge_round import existing_flows_touched, main_tip, newest_round_fact
 from devgates.merge_rules import decide, is_fix, notices
 from devgates.paths import gates_home
 
@@ -169,18 +170,29 @@ def only_tests_facts(
 
 
 def build_facts(repo: Path, pull_request: PullRequest, base_commit: str) -> MergeFacts:
+    files = changed_files(repo, base_commit, pull_request.head)
+    reviews = made_since(
+        read_reviews(pull_request.branch),
+        first_author_date(repo, base_commit, pull_request.head),
+    )
     return MergeFacts(
         title=pull_request.title,
         branch=pull_request.branch,
         head=pull_request.head,
-        files=changed_files(repo, base_commit, pull_request.head),
-        head_patch_id=patch_id_outside_documents(repo, base_commit, pull_request.head),
+        files=files,
         checks=read_checks(pull_request.head),
-        reviews=made_since(
-            read_reviews(pull_request.branch),
-            first_author_date(repo, base_commit, pull_request.head),
-        ),
+        reviews=reviews,
         only_tests_commits=(),
+        other_code_reviews=frozenset(
+            record.number
+            for record in reviews
+            if not has_ref(repo, record.head)
+            or not same_code(repo, pull_request.base_oid, record.head, pull_request.head)
+        ),
+        round=newest_round_fact(
+            repo, pull_request.base_oid, pull_request.head, pull_request.branch
+        ),
+        existing_flows=existing_flows_touched(repo, main_tip(repo), files),
     )
 
 

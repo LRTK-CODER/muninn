@@ -47,15 +47,33 @@ class OnlyTestsCommit:
 
 
 @dataclass(frozen=True, slots=True)
+class RoundFact:
+    """The newest round that names the branch in `merge_gate.branch`. `same_code` tells whether the
+    measured commit has the code of the head outside documents, or is None when the measured
+    commit is not in the repository."""
+
+    name: str
+    frozen_at: str
+    verdict: Literal["pass", "fail", "none"] | None
+    commit: str | None
+    same_code: bool | None
+
+
+@dataclass(frozen=True, slots=True)
 class MergeFacts:
+    """`other_code_reviews` holds the numbers of the review records whose head has other code
+    outside documents than the head of the pull request."""
+
     title: str
     branch: str
     head: str
     files: tuple[ChangedFile, ...]
-    head_patch_id: str
     checks: ChecksRecord | None
     reviews: tuple[ReviewRecord, ...]
     only_tests_commits: tuple[OnlyTestsCommit, ...]
+    other_code_reviews: frozenset[int] = frozenset()
+    round: RoundFact | None = None
+    existing_flows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

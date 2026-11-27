@@ -33,6 +33,23 @@ def test_a_minus_that_stands_directly_before_a_number_belongs_to_it(line: str) -
     assert found(line) == ["-0.009"]
 
 
+@pytest.mark.parametrize(
+    ("line", "number"),
+    [
+        ('floors: [[f3_delta,">",-0.1]]', "-0.1"),
+        ("deltas: [0.2,-0.05]", "-0.05"),
+        ("delta,-5.2%", "-5.2%"),
+        ("cost,-$3.50", "-$3.50"),
+    ],
+)
+def test_a_minus_directly_after_a_comma_belongs_to_the_number(line: str, number: str) -> None:
+    assert number in found(line)
+
+
+def test_a_setting_spelled_with_a_minus_after_a_comma_is_held_by_its_declared_text() -> None:
+    assert missing('floors: [[f3_delta,">",-0.1]]', "-0.1") == []
+
+
 def test_a_minus_sign_belongs_to_a_percent_and_to_a_dollar_amount() -> None:
     assert found("recall -5.2% and -$3.50") == ["-5.2%", "-$3.50"]
 

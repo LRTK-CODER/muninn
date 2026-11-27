@@ -5,10 +5,11 @@ from pathlib import Path
 
 from devgates.gh import GhError
 from devgates.muninn import MuninnError
+from devgates.post import PostRefusedError
 from devgates.round_flow import FlowError
-from devgates.round_integrity import files_of_rule, hash_file
+from devgates.round_integrity import files_of_rule, hash_file, resolve
 from devgates.round_model import Manifest, Verdict, make_slots
-from devgates.round_post import post_comment, post_text, same_text, sha256_text
+from devgates.round_post import post_comment, post_text, rule_settings, same_text, sha256_text
 from devgates.round_read import read_round
 from devgates.round_start import RunLookup, start_round
 from devgates.round_store import (
@@ -30,7 +31,7 @@ def say(text: str) -> None:
     sys.stdout.write(text + "\n")
 
 
-def freeze(rule_file: Path) -> Manifest:
+def freeze(rule_file: Path, sources: Sequence[Path] = ()) -> Manifest:
     text = rule_file.read_text(encoding="utf-8")
     rule = parse_rule(text)
     if isinstance(rule, Problems):
@@ -50,7 +51,12 @@ def freeze(rule_file: Path) -> Manifest:
         if digest is None:
             raise RefusedError(f"The file {name} that the rule names does not exist.")
         files[name] = digest
-    comment = post_comment(rule.issue, rule_file)
+    comment = post_comment(
+        rule.issue,
+        rule_file,
+        [*(resolve(name) for name in files), *sources],
+        {"the settings of the ```round block": rule_settings(text)},
+    )
     if not same_text(text, comment.body):
         raise RefusedError(
             f"GitHub gave back another text for the comment {comment.url} than the rule file. "
@@ -101,7 +107,7 @@ def result_body(manifest: Manifest, verdict: Verdict, read_text: str, notes: str
     return "\n".join(lines) + "\n"
 
 
-def post_result(name: str, notes_file: Path | None) -> str:
+def post_result(name: str, notes_file: Path | None, sources: Sequence[Path] = ()) -> str:
     paths = RoundPaths(name)
     manifest = load_manifest(paths)
     verdict = load_verdict(paths)
@@ -117,7 +123,9 @@ def post_result(name: str, notes_file: Path | None) -> str:
     read_text = paths.read_text.read_text(encoding="utf-8") if paths.read_text.is_file() else ""
     notes = notes_file.read_text(encoding="utf-8") if notes_file is not None else None
     write_atomically(paths.result, result_body(manifest, verdict, read_text, notes))
-    printed = post_text(manifest.issue, paths.result).strip() or "gh printed no URL"
+    records = [path for path in (paths.rule, paths.read_text, paths.verdict) if path.is_file()]
+    printed = post_text(manifest.issue, paths.result, [*records, *sources]).strip()
+    printed = printed or "gh printed no URL"
     write_atomically(paths.posted, printed + "\n")
     return printed
 
@@ -144,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     freeze_parser = commands.add_parser("freeze", help="Freeze a rule on its issue.")
     freeze_parser.add_argument("rule", type=Path)
+    freeze_parser.add_argument("--source", type=Path, action="append", default=[])
     start_parser = commands.add_parser("start", help="Run the slots of a frozen round.")
     start_parser.add_argument("name")
     start_parser.add_argument("--checkout", type=Path, required=True)
@@ -152,12 +161,13 @@ def build_parser() -> argparse.ArgumentParser:
     post_parser = commands.add_parser("post", help="Post the verdict on the issue.")
     post_parser.add_argument("name")
     post_parser.add_argument("--notes", type=Path)
+    post_parser.add_argument("--source", type=Path, action="append", default=[])
     return parser
 
 
 def run_command(arguments: argparse.Namespace, lookup: RunLookup | None) -> int:
     if arguments.command == "freeze":
-        manifest = freeze(arguments.rule)
+        manifest = freeze(arguments.rule, arguments.source)
         say(f"Frozen round {manifest.name} on issue #{manifest.issue}: {manifest.comment_url}")
         say(
             f"{len(manifest.slots)} slots. Start them with: python -m devgates.round start "
@@ -182,7 +192,7 @@ def run_command(arguments: argparse.Namespace, lookup: RunLookup | None) -> int:
             return STOPPED_EARLY
         return 0
     if arguments.command == "post":
-        say("Posted: " + post_result(arguments.name, arguments.notes))
+        say("Posted: " + post_result(arguments.name, arguments.notes, arguments.source))
         return 0
     say(status_text(arguments.name))
     return 0
@@ -192,7 +202,7 @@ def main(argv: Sequence[str] | None = None, lookup: RunLookup | None = None) -> 
     arguments = build_parser().parse_args(argv)
     try:
         return run_command(arguments, lookup)
-    except (RefusedError, GhError, MuninnError, FlowError) as error:
+    except (RefusedError, GhError, MuninnError, FlowError, PostRefusedError) as error:
         sys.stderr.write(f"{error}\n")
         return REFUSED
 
