@@ -792,3 +792,63 @@ def test_a_script_is_not_read_from_a_folder_that_uv_run_did_not_move_to(
     result = bash(form.format(checkout=checkout, other=other), cwd=tmp_path)
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls # see also; gh pr merge 5",
+        "ls # see also && muninn run start vampi",
+        "ls # gh pr merge 5",
+        "ls ;# gh pr merge 5; gh pr merge 6",
+        "git status # then: gh pr merge 5 | cat",
+        "# gh pr merge 5; muninn run start x\nls",
+        "echo hi # it's here\nls",
+        "echo hi # it's here; gh pr merge 5\nls -la",
+        'echo hi # say "gh pr merge 5\n',
+        "(ls # gh pr merge 5\n)",
+        "echo a#b # gh pr merge 5; gh issue comment 5 -b x",
+    ],
+)
+def test_a_shell_comment_is_not_a_command(command: str) -> None:
+    result = bash(command)
+
+    assert result.returncode == 0, f"{command}: {result.stderr}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls # it's here\nbash -c 'gh pr merge 5'",
+        "ls # it's here\nuv run bash -c 'muninn run start vampi --budget 1'",
+        "ls # don't\nxargs -n1 sh -c 'gh pr merge $0'",
+        "echo \\# x; gh pr merge 5",
+        "echo 'a' #c\ngh pr merge 5",
+        'echo "#"; gh pr merge 5',
+        "echo a#b; gh pr merge 5",
+        "echo $#; gh pr merge 5",
+        "echo ${#x}; gh pr merge 5",
+        "echo # a\ngh pr merge 5",
+        "ls # a\nmuninn run start vampi # b",
+    ],
+)
+def test_a_command_next_to_a_comment_or_a_hash_that_is_not_one_is_still_refused(
+    command: str,
+) -> None:
+    assert bash(command).returncode == BLOCKED, command
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ls # see also; gh pr merge 5\n", 0),
+        ("echo hi # it's; gh pr merge 5\nls\n", 0),
+        ("# it's a script\nls\n", 0),
+        ("ls # it's here\nbash -c 'uv run muninn run start vampi'\n", BLOCKED),
+        ("# it's a script\nuv run muninn run start vampi &\n", BLOCKED),
+    ],
+)
+def test_comments_in_a_script_are_not_commands(tmp_path: Path, text: str, expected: int) -> None:
+    path = script_at(tmp_path, text)
+
+    assert bash(f"zsh {path}").returncode == expected, text
