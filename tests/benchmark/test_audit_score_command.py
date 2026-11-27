@@ -493,25 +493,29 @@ def test_nothing_the_command_prints_holds_a_file_or_an_id_of_an_answer(
     record_findings_run(
         store, run_id=FINDINGS_RUN, project=CASE, findings=(located(SECRET_FILE, 22),)
     )
-    broken = benchmarks / "dev" / "vulnerabilities" / "broken.json"
-    broken.write_text("{", encoding="utf-8")
-    runs = (
+    succeeding = (
         [AUDIT_RUN],
         [AUDIT_RUN, "--json"],
         [AUDIT_RUN, FINDINGS_RUN],
-        ["20261127-010000-bbbb"],
-        ["no-such-run"],
+        [FINDINGS_RUN, "--json"],
     )
+    failing = (["20261127-010000-bbbb"], ["no-such-run"])
 
     seen = ""
-    for arguments in runs:
-        _, out, err = score(capsys, benchmarks, *arguments)
+    for arguments in succeeding:
+        code, out, err = score(capsys, benchmarks, *arguments)
+        assert (code, err) == (0, ""), f"{arguments} must succeed before its output is checked"
+        assert out, f"{arguments} printed nothing to check"
+        seen += out
+    for arguments in failing:
+        code, out, err = score(capsys, benchmarks, *arguments)
+        assert code == 1, f"{arguments} must fail"
         seen += out + err
-    broken.unlink()
-    _, out, err = score(capsys, benchmarks, "20261127-010000-bbbb")
+    (benchmarks / "dev" / "vulnerabilities" / "broken.json").write_text("{", encoding="utf-8")
+    code, out, err = score(capsys, benchmarks, AUDIT_RUN)
+    assert code == 1, "an unreadable answer file must fail the command"
     seen += out + err
 
-    assert seen, "the commands printed nothing to check"
     for secret in (*SECRET_IDS, SECRET_FILE, "secret_routes", SECRET_CLASS, "CWE-"):
         assert secret not in seen, f"{secret!r} must not be printed"
 
