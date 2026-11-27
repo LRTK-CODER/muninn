@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,7 @@ from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimit
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.flow.agent import STRUCTURED_OUTPUT
+from muninn.flow.failed_calls import may_have_been_billed
 
 KEY = "not-a-real-key"
 VARIABLES = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
@@ -328,3 +330,53 @@ def test_a_tool_reply_that_names_a_file_that_is_not_utf8_reaches_the_model_escap
     texts = list(strings_in(seen.payload))
     assert any("notes\\udcff.txt" in text for text in texts)
     assert not any("\udcff" in text for text in texts)
+
+
+CUT_OFF = Reply(200, b'{"id": "resp_1", "object": "response", "outp', "application/json")
+WRONG_SHAPE = Reply(200, b"{}", "application/json")
+
+
+def ask_asynchronously(name: str, server: FakeApi) -> Any:
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
+    return asyncio.run(chat.model.ainvoke([HumanMessage("hi")]))
+
+
+WAYS_OF_ASKING = [ask, ask_asynchronously]
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_a_200_reply_cut_off_in_the_middle_is_a_model_call_error_that_may_have_been_billed(
+    name: str, way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(CUT_OFF)
+
+    with pytest.raises(ModelCallError, match="reply could not be read") as caught:
+        way(name, server)
+
+    assert may_have_been_billed(caught.value), "the provider answered, so the call may be billed"
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_a_200_reply_of_the_wrong_shape_from_openai_is_a_model_call_error_that_may_have_been_billed(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(WRONG_SHAPE)
+
+    with pytest.raises(ModelCallError, match="reply could not be read") as caught:
+        way("openai", server)
+
+    assert may_have_been_billed(caught.value), "the provider answered, so the call may be billed"
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+def test_an_error_with_no_reply_behind_it_passes_the_adapter_unchanged(
+    name: str, server: FakeApi
+) -> None:
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
+
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        chat.model.invoke([HumanMessage("hi")], tool_choice=object())
+
+    assert server.requests == [], "the request was never sent"
