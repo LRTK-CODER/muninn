@@ -206,6 +206,52 @@ def test_a_cap_just_above_the_first_reply_stops_the_run_and_resume_finishes_it_o
     assert f"Run {run_id}: succeeded" in resumed.output
 
 
+@pytest.fixture(params=["a folder", "a file that is not a database"])
+def unreadable_book(muninn_home: Path, request: pytest.FixtureRequest) -> Path:
+    muninn_home.mkdir(parents=True, exist_ok=True)
+    path = muninn_home / "spend.db"
+    if request.param == "a folder":
+        path.mkdir()
+    else:
+        path.write_text("this is not a database")
+    return path
+
+
+def test_a_run_on_a_subscription_does_not_need_the_spending_book(
+    muninn_home: Path, tmp_path: Path, unreadable_book: Path
+) -> None:
+    create_project(LocalRunStore(muninn_home), tmp_path)
+    flow = write_flow(tmp_path / "flow", "codex:scripted")
+    model = demo_model()
+    provider = FakeProvider(chat_for(model, Billing.SUBSCRIPTION), providers=frozenset({"codex"}))
+
+    result = runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", str(flow)],
+        obj={"model_provider": provider},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert f"Run {run_id_in(result)}: succeeded" in result.output
+
+
+def test_a_run_billed_to_an_api_fails_and_names_the_spending_book_it_cannot_read(
+    muninn_home: Path, tmp_path: Path, unreadable_book: Path
+) -> None:
+    create_project(LocalRunStore(muninn_home), tmp_path)
+    flow = write_flow(tmp_path / "flow", "openai:scripted")
+    model = demo_model()
+
+    result = api_run(model, "start", "demo", "--flow", str(flow))
+
+    assert result.exit_code != 0
+    assert str(unreadable_book) in result.output
+    assert model.calls == [], "no model call is made without a book to charge it to"
+    run = LocalRunStore(muninn_home).get_run(run_id_in(result))
+    assert run.status is RunStatus.FAILED
+    assert str(unreadable_book) in (run.stop_reason or "")
+
+
 def test_status_counts_a_reply_of_unknown_cost_and_the_run_goes_on(
     muninn_home: Path, tmp_path: Path, book: LocalSpendBook
 ) -> None:
