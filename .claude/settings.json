@@ -32,6 +32,15 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_benchmark_data.py\""
           }
         ]
+      },
+      {
+        "matcher": "Bash|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/gate_raw_commands.py\""
+          }
+        ]
       }
     ]
   }

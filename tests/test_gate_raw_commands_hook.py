@@ -561,3 +561,26 @@ def test_reading_the_records_is_let_through(tool: str) -> None:
 def test_a_write_call_without_a_path_is_let_through() -> None:
     assert run_hook("Write", {}).returncode == 0
     assert run_hook("Write", {"file_path": None}).returncode == 0
+
+
+def test_the_hook_is_registered_for_the_tools_it_judges_and_the_earlier_entry_stays() -> None:
+    settings = json.loads((REPOSITORY / ".claude" / "settings.json").read_text())
+
+    benchmark, gate = settings["hooks"]["PreToolUse"]
+
+    assert set(benchmark["matcher"].split("|")) == {"Read", "Grep", "Glob", "Bash"}
+    assert benchmark["hooks"] == [
+        {
+            "type": "command",
+            "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/block_benchmark_data.py"',
+        }
+    ]
+    assert set(gate["matcher"].split("|")) == {"Bash", "Write", "Edit"}
+    assert gate["hooks"] == [
+        {
+            "type": "command",
+            "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/gate_raw_commands.py"',
+        }
+    ]
+    assert settings["enabledPlugins"]["pstack@cursor-plugins"] is True
+    assert "Read(./benchmarks/dev/**)" in settings["permissions"]["deny"]
