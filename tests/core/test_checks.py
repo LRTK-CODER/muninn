@@ -140,6 +140,27 @@ def test_the_short_list_issue_needs_a_message_to_count() -> None:
     assert check_result(listed_routes(1), {}, lines, None) == []
 
 
+def test_the_short_list_check_counts_the_named_endpoints_the_result_holds_not_its_entries() -> None:
+    unrelated = [listed("GET", f"/other{number}", parameters=[]) for number in range(7)]
+    heads = [listed("HEAD", f"/r{number}", parameters=[]) for number in range(7)]
+    held = [listed("GET", f"/r{number}", parameters=[]) for number in range(3)]
+
+    for padding in (unrelated, heads):
+        issues = check_result(endpoints(*held, *padding), {}, lines, said_pairs(12))
+
+        assert places(issues) == ["endpoints"], padding[0]
+
+
+def test_a_named_endpoint_spelled_with_another_placeholder_is_in_the_result() -> None:
+    said = "\n".join(f"GET /r{number}/<int:id>" for number in range(12))
+    held = [
+        listed("GET", f"/r{number}/{{pk}}", parameters=[member("pk", at="path")])
+        for number in range(12)
+    ]
+
+    assert check_result(endpoints(*held), {}, lines, said) == []
+
+
 @pytest.mark.parametrize("method", ["get", "GET, DELETE", "FETCH", ""])
 def test_a_method_must_be_one_upper_case_http_method(method: str) -> None:
     issues = check_result(endpoints(listed(), listed(method, "/users", parameters=[])), {}, lines)
