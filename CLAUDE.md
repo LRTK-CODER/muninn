@@ -22,7 +22,7 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 - 명령은 `project create|list|show|delete`, `run start|resume|rerun|list|show|export`, `node show|chat`, `bench fetch|scan|run|rerun|report`, `auth login|logout|status`, `spend status|cap|uncap|add`다.
   - `--budget`(결정 0046), `--repeat`(결정 0037), `node chat --update`(결정 0048, 0055, 0056).
   - `--budget`은 저장되지 않는다. `run resume`에 다시 준다. `bench scan`과 `bench rerun`은 받지 않는다.
-  - 지출 장부와 상한(결정 0066): API로 청구되는 답의 값을 홈의 `spend.db`에 적고, provider의 상한에 닿으면 호출 전에 멈춘다. `bench scan`과 `--budget` 없는 실행에도 걸린다. 상한을 넣지 않으면 멈추는 것은 없다. 구독으로 도는 호출은 적지 않는다. 청구됐을 수 있는 실패한 호출은 `audit` 노드와 일반 노드 모두 금액 없는 줄로 남는다(#320).
+  - 지출 장부와 상한(결정 0066): API로 청구되는 답의 값을 홈의 `spend.db`에 적고, provider의 상한에 닿으면 호출 전에 멈춘다. `bench scan`과 `--budget` 없는 실행에도 걸린다. 상한을 넣지 않으면 멈추는 것은 없다. 구독으로 도는 호출은 적지 않는다. 청구됐을 수 있는 실패한 호출은 `audit` 노드와 일반 노드 모두 금액 없는 줄로 남는다(#320). API가 상태 200으로 보낸 답을 읽지 못한 호출도 그렇게 남는다(#327).
   - `run export --format sarif --fail-on findings|all`(결정 0047). 발견은 Findings와 Hardening 두 목록으로 나눠 보여 준다(결정 0040).
 - 도구 노드는 Docker 컨테이너에서 돈다(결정 0041~0043).
 - 모델 경로는 Codex 구독, OpenAI API, Anthropic API다(결정 0015).
@@ -84,7 +84,7 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 - Codex 7일 사용량은 2026-11-28 07시 55분에 89%였다(11-30 16:29 초기화). 06시 54분에는 86%였고, 그 사이에 Codex 리뷰를 3번 돌렸다(PR 2번, 결정 기록 1번). 70%를 넘어서 Codex 로그인으로 도는 판은 자리를 띄우지 않는다. API로 도는 실험을 계속해도 되는지는 Claude의 해석으로 남아 있다(`pstack-workflow.md` "점수 실험"). 번들 `audit` 한 번이 7일 사용량을 1~2점 쓴다.
 - Codex 리뷰는 `devgates.review`가 가장 새 Codex를 찾아 돌린다. PATH의 `codex`는 0.147.0이라 `gpt-6.2-sol`을 거절한다.
 - 정답 훅은 Bash 명령의 글자도 본다. `benchmarks/audit`을 적은 명령이 막히면 `benchmarks.audit`으로 적는다.
-- 남은 버그: `endpoints` 노드가 가끔 엔드포인트를 훨씬 적게 낸다(#104). 짧은 목록을 돌려보내는 검사가 브랜치 `fix/endpoints-short-list-goes-back`에 있다. 저장된 결과의 재생은 통과했고, 모델 실행 27번에서는 짧은 목록이 나오지 않아 판정이 없어서 머지하지 않았다. 멈췄다 이어 돌린 노드는 첫 시도의 비용을 기록에서 잃는다(#193, 기록 양식인 결정 0006을 건드린다). API가 상태 200으로 보낸 답을 읽지 못하면 장부에 모르는 답으로 남지 않는다(#327). #306, #308.
+- 남은 버그: `endpoints` 노드가 가끔 엔드포인트를 훨씬 적게 낸다(#104). 짧은 목록을 돌려보내는 검사가 브랜치 `fix/endpoints-short-list-goes-back`에 있다. 저장된 결과의 재생은 통과했고, 모델 실행 27번에서는 짧은 목록이 나오지 않아 판정이 없어서 머지하지 않았다. 멈췄다 이어 돌린 노드는 첫 시도의 비용을 기록에서 잃는다(#193, 기록 양식인 결정 0006을 건드린다). Anthropic API가 상태 200으로 보낸 답의 JSON 모양이 틀리면 장부에 모르는 답으로 남지 않는다(#330). #306, #308.
 - 가장 최근 인수인계서: `docs/handoff/`(로컬 전용). 세션을 시작하면 먼저 읽는다.
 - 모든 PR이 같은 검사를 통과해야 한다. `uv run python -m devgates.checks`가 다섯을 돌리고 기록을 남긴다: `ruff check`, `ruff format --check`, `mypy --strict`, `lint-imports`, `pytest`.
 - 설계는 초안이다: `docs/superpowers/specs/2026-11-14-muninn-design.md`. 초안의 항목은 조사를 거쳐 결정 파일이 생겨야 확정된다.
