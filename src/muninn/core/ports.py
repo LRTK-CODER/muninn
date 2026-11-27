@@ -4,6 +4,34 @@ from pathlib import Path
 from typing import Protocol
 
 from muninn.core.models import JsonObject, NodeRun, Project, Run, SubagentRun
+from muninn.core.spend import Payer, ProviderSpend
+
+
+class SpendBook(Protocol):
+    """What model replies billed to an API cost, shared by every command on this machine, and the
+    cap of each provider. An amount of None is a reply whose cost is not known."""
+
+    def cap(self, provider: str) -> float | None: ...
+
+    def spent(self, provider: str) -> float: ...
+
+    def add(self, payer: Payer, usd: float | None) -> None: ...
+
+    def add_outside(self, provider: str, usd: float, note: str) -> None:
+        """Write a line for money spent on `provider` that the book did not see."""
+        ...
+
+    def set_cap(self, provider: str, usd: float | None) -> None:
+        """Set the cap of `provider`, or remove it with None."""
+        ...
+
+    def providers(self) -> dict[str, ProviderSpend]:
+        """Every provider that has a cap or a line, by name."""
+        ...
+
+    def run_spent(self, run_id: str) -> float:
+        """The known amounts of the lines of run `run_id` added up."""
+        ...
 
 
 class RunStore(Protocol):
