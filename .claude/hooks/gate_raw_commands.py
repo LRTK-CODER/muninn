@@ -13,6 +13,7 @@ builds it, a program that is not named as one) gets through. No environment vari
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -470,9 +471,30 @@ def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0
     return None
 
 
+_RECORDS = Refusal(
+    "Blocked: `.audit/gates/` holds the records of the gates, and only `devgates` writes them "
+    "(decision 0067). There is no tool to use instead: run the `devgates` command that makes the "
+    "record."
+)
+
+
+def is_a_record(file_path: str, cwd: str) -> bool:
+    """Whether the path lies under a `.audit/gates` folder, in the main checkout or a worktree."""
+    joined = os.path.normpath(Path(cwd) / Path(file_path).expanduser())
+    for candidate in {joined, os.path.realpath(joined)}:
+        parts = Path(candidate).parts
+        # The system python3 that runs this hook may be 3.9, which has no itertools.pairwise.
+        if any(a == ".audit" and b == "gates" for a, b in zip(parts, parts[1:])):  # noqa: B905, RUF007
+            return True
+    return False
+
+
 def decide(tool: str, arguments: dict[str, object], cwd: str) -> Refusal | None:
     if tool == "Bash":
         return judge_text(str(arguments.get("command", "")), cwd)
+    file_path = arguments.get("file_path")
+    if tool in ("Write", "Edit") and file_path and is_a_record(str(file_path), cwd):
+        return _RECORDS
     return None
 
 

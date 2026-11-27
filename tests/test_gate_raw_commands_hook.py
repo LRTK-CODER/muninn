@@ -493,3 +493,71 @@ def test_a_program_that_is_a_file_is_not_read_as_a_script() -> None:
     result = bash("/bin/ls /tmp && /usr/bin/env true && /usr/bin/git status")
 
     assert result.returncode == 0, result.stderr
+
+
+WORKTREE = REPOSITORY / ".claude" / "worktrees" / "g99-other"
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+@pytest.mark.parametrize(
+    ("file_path", "cwd"),
+    [
+        (str(REPOSITORY / ".audit" / "gates" / "rounds" / "x" / "verdict.json"), REPOSITORY),
+        (str(REPOSITORY / ".audit" / "gates" / "rounds" / "x" / "verdict.json"), WORKTREE),
+        (".audit/gates/rounds/x/verdict.json", REPOSITORY),
+        ("rounds/x/verdict.json", REPOSITORY / ".audit" / "gates"),
+        ("../gates/ledger.jsonl", REPOSITORY / ".audit" / "other"),
+        (".audit/other/../gates/rounds/x/rule.md", REPOSITORY),
+        (str(REPOSITORY / ".audit" / "gates" / "slots.json"), REPOSITORY / "src"),
+        (str(WORKTREE / ".audit" / "gates" / "x.json"), WORKTREE),
+    ],
+)
+def test_writing_the_records_of_the_gates_is_refused(tool: str, file_path: str, cwd: Path) -> None:
+    result = run_hook(tool, {"file_path": file_path}, cwd=cwd)
+
+    assert result.returncode == BLOCKED, file_path
+    assert "devgates" in result.stderr
+    assert ".audit/gates/" in result.stderr
+
+
+def test_writing_through_a_symlink_into_the_records_is_refused(tmp_path: Path) -> None:
+    records = tmp_path / ".audit" / "gates"
+    records.mkdir(parents=True)
+    (tmp_path / "shortcut").symlink_to(records)
+
+    result = run_hook("Write", {"file_path": str(tmp_path / "shortcut" / "x.json")}, cwd=tmp_path)
+
+    assert result.returncode == BLOCKED
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+@pytest.mark.parametrize(
+    ("file_path", "cwd"),
+    [
+        (str(REPOSITORY / ".audit" / "other" / "x.txt"), REPOSITORY),
+        (".audit/other/x.txt", REPOSITORY),
+        (".audit/gates.txt", REPOSITORY),
+        (".audit/gates-notes/x.md", REPOSITORY),
+        ("gates/x.json", REPOSITORY / ".audit" / "other"),
+        ("src/devgates/gates/x.py", REPOSITORY),
+        ("devgates/round.py", REPOSITORY),
+        ("docs/audit/gates/x.md", REPOSITORY),
+        (str(WORKTREE / "tests" / "gates" / "test_x.py"), WORKTREE),
+    ],
+)
+def test_writing_anything_else_is_let_through(tool: str, file_path: str, cwd: Path) -> None:
+    result = run_hook(tool, {"file_path": file_path}, cwd=cwd)
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob"])
+def test_reading_the_records_is_let_through(tool: str) -> None:
+    arguments = {"file_path": ".audit/gates/rounds/x/verdict.json", "pattern": "x"}
+
+    assert run_hook(tool, arguments).returncode == 0
+
+
+def test_a_write_call_without_a_path_is_let_through() -> None:
+    assert run_hook("Write", {}).returncode == 0
+    assert run_hook("Write", {"file_path": None}).returncode == 0
