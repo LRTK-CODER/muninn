@@ -8,6 +8,7 @@ pytestmark = needs_node
 
 OWNED = [
     r"muninn\.db(-journal|-wal|-shm)?",
+    r"spend\.db(-journal|-wal|-shm)?",
     r"prices/litellm\.json",
     r"projects/[^/]+/(source/.*|runs/[^/]+/(flow\.json|run\.lock|nodes/[^/]+/"
     r"(result\.json|conversation\.jsonl|handles\.json|bookkeeping/.*|output/.*|"

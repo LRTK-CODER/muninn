@@ -32,6 +32,7 @@ from muninn.core.errors import BudgetReachedError, ModelCallError, UsageLimitErr
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
 from muninn.core.pricing import Price, Rates
+from muninn.flow.allowance import Allowance
 from muninn.flow.audit import _Meter
 from muninn.flow.ports import AgentConversation, AgentSpec, CallSource, ChatModel, RetryNotice
 from muninn.flow.transcript import Transcript
@@ -1149,18 +1150,21 @@ def test_a_failed_response_that_waiting_cannot_fix_ends_the_call_at_once(code: s
     assert sleeps == []
 
 
-def budgeted(model: ScriptedChatModel, sleeps: list[float]) -> tuple[Transcript, AgentConversation]:
+def budgeted(
+    model: ScriptedChatModel, sleeps: list[float]
+) -> tuple[Transcript, Allowance, AgentConversation]:
     transcript = Transcript(
         SimpleNamespace(append_message=lambda *args: None),
         "run",
         "node",
         Price(Rates(1.0, 1.0, 1.0)),
     )
-    transcript.allowance.limit = 5.0
+    allowance = Allowance(5.0)
+    transcript.allowance = allowance
     conversation = retrying_engine(sleeps).open(
         AgentSpec("main", chat(model), INSTRUCTIONS, []), _Meter(transcript)
     )
-    return transcript, conversation
+    return transcript, allowance, conversation
 
 
 def test_a_failure_of_the_last_try_that_may_have_been_billed_makes_the_cost_unknown() -> None:
@@ -1168,27 +1172,27 @@ def test_a_failure_of_the_last_try_that_may_have_been_billed_makes_the_cost_unkn
         *[api_error(503) for _ in range(5)], caused_by(httpx.ReadTimeout("timed out"))
     )
     sleeps: list[float] = []
-    transcript, conversation = budgeted(model, sleeps)
+    transcript, allowance, conversation = budgeted(model, sleeps)
 
     with pytest.raises(ModelCallError, match="timed out"):
         conversation.send("Start.")
 
     assert len(sleeps) == 5
     assert transcript.model_retries == 5
-    assert not transcript.allowance.cost_known
+    assert not allowance.cost_known
 
 
 def test_a_failure_that_ends_the_call_at_once_and_may_have_been_billed_makes_the_cost_unknown() -> (
     None
 ):
     failure = caused_by(httpx.DecodingError("garbled reply"))
-    transcript, conversation = budgeted(failing_then_answering(failure), [])
+    transcript, allowance, conversation = budgeted(failing_then_answering(failure), [])
 
     with pytest.raises(ModelCallError, match="garbled reply"):
         conversation.send("Start.")
 
     assert transcript.model_retries == 0
-    assert not transcript.allowance.cost_known
+    assert not allowance.cost_known
 
 
 @pytest.mark.parametrize(
@@ -1205,22 +1209,22 @@ def test_a_failure_that_ends_the_call_at_once_and_may_have_been_billed_makes_the
 def test_a_failure_that_did_not_cost_anything_keeps_the_cost_known(
     failure: Exception,
 ) -> None:
-    transcript, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
+    _, allowance, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
 
     with pytest.raises(type(failure)):
         conversation.send("Start.")
 
-    assert transcript.allowance.cost_known
+    assert allowance.cost_known
 
 
 def test_a_504_may_have_been_billed_so_the_budget_stops_the_next_try() -> None:
-    transcript, conversation = budgeted(failing_then_answering(api_error(504)), [])
+    transcript, allowance, conversation = budgeted(failing_then_answering(api_error(504)), [])
 
     with pytest.raises(BudgetReachedError, match="unknown"):
         conversation.send("Start.")
 
     assert transcript.model_retries == 1
-    assert not transcript.allowance.cost_known
+    assert not allowance.cost_known
 
 
 def test_a_429_whose_two_delays_disagree_waits_for_the_longer_one() -> None:
@@ -1358,9 +1362,9 @@ def test_an_error_with_another_provider_code_and_no_status_ends_the_call_at_once
 )
 def test_a_failure_the_provider_reported_itself_keeps_the_cost_known(cause: Exception) -> None:
     failure = caused_by(cause)
-    transcript, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
+    _, allowance, conversation = budgeted(failing_then_answering(*[failure for _ in range(6)]), [])
 
     with pytest.raises(ModelCallError):
         conversation.send("Start.")
 
-    assert transcript.allowance.cost_known
+    assert allowance.cost_known

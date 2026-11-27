@@ -52,10 +52,11 @@ from muninn.core.models import (
     new_run_id,
     update_note,
 )
-from muninn.core.ports import RunStore
+from muninn.core.ports import RunStore, SpendBook
 from muninn.core.pricing import Price
 from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult, ResultInParts
 from muninn.core.skills import skill_digest, skill_path
+from muninn.core.spend import Payer
 from muninn.core.tool_execution import ToolExecution, tool_output
 from muninn.flow.agent import (
     AgentAnswer,
@@ -195,6 +196,7 @@ class Engine:
     tool_runner: ToolRunner = field(default_factory=NoToolRunner)
     prices: Mapping[str, Price] = field(kw_only=True)
     budget: float | None = field(default=None, kw_only=True)
+    spend_book: SpendBook | None = field(default=None, kw_only=True)
     agent_engine: AgentEngine | None = field(default=None, kw_only=True)
     skill_scripts: Callable[[Path], SkillScripts] | None = field(default=None, kw_only=True)
 
@@ -334,7 +336,7 @@ class Engine:
             status=RunStatus.RUNNING,
             started_at=_now(),
         )
-        allowance = Allowance(self.budget)
+        allowance = Allowance(self.budget, book=self.spend_book)
         reply: str | None = None
         with ExitStack() as held:
             run = self._create_run(held, run)
@@ -442,7 +444,7 @@ class Engine:
         node, chat = step.node, resolved.chat
         transcript = Transcript(self.store, run.id, node.id, resolved.price, self.observer)
         transcript.usage = chat.usage
-        transcript.allowance = allowance
+        transcript.allowance = allowance.paid_by(_payer(step.spec, chat, run.id, node.id))
         transcript.messages = earlier_messages
         started = _now()
         issues = kept.issues if task is None else []
@@ -694,7 +696,9 @@ class Engine:
     ) -> Run:
         status, reason = RunStatus.SUCCEEDED, None
         try:
-            graph = self._graph(run.id, steps, allowance or Allowance(self.budget))
+            graph = self._graph(
+                run.id, steps, allowance or Allowance(self.budget, book=self.spend_book)
+            )
             graph.invoke(graph_input, config, durability="sync")
         except KeyboardInterrupt:
             status, reason = RunStatus.STOPPED, "interrupted"
@@ -956,7 +960,7 @@ class Engine:
             self.store.reset_node(run_id, node.id)
             transcript = Transcript(self.store, run_id, node.id, resolved.price, self.observer)
             transcript.usage = chat.usage
-            transcript.allowance = allowance
+            transcript.allowance = allowance.paid_by(_payer(step.spec, chat, run_id, node.id))
             started = _now()
 
             def record(status: NodeStatus, error: str | None = None, issues: int = 0) -> None:
@@ -1036,6 +1040,10 @@ def _pending(run_id: str, step: Step) -> NodeRun:
                 kind=step.node.kind,
                 status=NodeStatus.PENDING,
             )
+
+
+def _payer(spec: str, chat: ChatModel, run_id: str, node_id: str) -> Payer:
+    return Payer(ModelSpec.parse(spec).provider, chat.billing, run_id, node_id)
 
 
 def _execution_record(execution: ToolExecution) -> JsonObject:

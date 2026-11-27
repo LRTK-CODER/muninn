@@ -4,11 +4,12 @@ from functools import partial
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
-from muninn.core.models import JsonObject
+from muninn.core.models import Billing, JsonObject
 from muninn.core.ports import RunStore
 from muninn.core.pricing import Price, TokenUsage
+from muninn.core.spend import Payer
 from muninn.core.usage import Usage
-from muninn.flow.allowance import Allowance
+from muninn.flow.allowance import Allowance, PaidAllowance
 from muninn.flow.ports import NodeProgress, RunObserver, ignore_events, not_measured
 
 
@@ -40,7 +41,7 @@ class Transcript:
         self._price = price
         self._write: Callable[[JsonObject], None] = partial(store.append_message, run_id, node_id)
         self._node: Transcript = self
-        self.allowance = Allowance()
+        self.allowance: Allowance | PaidAllowance = Allowance()
         self.usage: Callable[[], Usage | None] = not_measured
         self.messages: list[BaseMessage] = []
         self.input_tokens = 0
@@ -53,18 +54,26 @@ class Transcript:
         self.cost_usd: float | None = 0.0
 
     def subagent(
-        self, number: int, price: Price, usage: Callable[[], Usage | None]
+        self,
+        number: int,
+        price: Price,
+        usage: Callable[[], Usage | None],
+        provider: str,
+        billing: Billing,
     ) -> "Transcript":
-        """The transcript of sub-agent `number`, which shares this transcript's allowance.
+        """The transcript of sub-agent `number`, which shares this transcript's allowance and
+        charges its calls to the model it runs on.
 
-        `usage` is the usage reader of the model the sub-agent runs on.
+        `usage` is the usage reader of that model, `provider` and `billing` say who it bills.
         """
         conversation = Transcript(self._store, self._run_id, self._node_id, price, self._observer)
         conversation._write = partial(
             self._store.append_subagent_message, self._run_id, self._node_id, number
         )
         conversation._node = self._node
-        conversation.allowance = self.allowance
+        conversation.allowance = self.allowance.paid_by(
+            Payer(provider, billing, self._run_id, self._node_id)
+        )
         conversation.usage = usage
         return conversation
 

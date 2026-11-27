@@ -14,6 +14,7 @@ from demo import create_project
 from fakes import FakeProvider, ScriptedChatModel, chat_for, provider_for, text
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.adapters.run_store import LocalRunStore
+from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli.app import app
 from muninn.core import skills
 from muninn.core.models import Billing, RunStatus
@@ -379,6 +380,40 @@ def test_the_cost_of_a_run_names_the_billing_of_its_sub_agents_too(
     assert match is not None, shown.output
     assert match.group(1).endswith("(api; subscription, API list price)")
     assert match.group(1) in project.output
+
+
+@pytest.mark.usefixtures("skill_copy")
+def test_the_spending_book_charges_the_main_agent_and_the_sub_agents_to_their_own_providers(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    model = spawning_auditor()
+    flow = flow_file(tmp_path, "openai:scripted")
+    flow.write_text(flow.read_text().replace("codex:scripted", "anthropic:scripted"))
+    provider = FakeProvider(
+        chat_for(model, Billing.API),
+        providers=frozenset({"anthropic", "openai"}),
+        named={"openai:scripted": chat_for(model, Billing.API)},
+    )
+    store = LocalRunStore(muninn_home)
+    create_project(store, tmp_path)
+
+    started = runner.invoke(
+        app, ["run", "start", "demo", "--flow", str(flow)], obj={"model_provider": provider}
+    )
+
+    assert started.exit_code == 0, started.output
+    [run] = store.list_runs()
+    [node] = store.list_node_runs(run.id)
+    subagents = store.list_subagents(run.id, "audit")
+    assert node.cost_usd is not None
+    sub_cost = sum(s.cost_usd or 0.0 for s in subagents)
+    assert len(subagents) >= 3
+    assert sub_cost > 0
+    book = LocalSpendBook(muninn_home).providers()
+    assert set(book) == {"anthropic", "openai"}
+    assert book["openai"].spent_usd == pytest.approx(sub_cost), "the sub-agents ran on openai"
+    assert book["anthropic"].spent_usd == pytest.approx(node.cost_usd - sub_cost), "main agent"
+    assert LocalSpendBook(muninn_home).run_spent(run.id) == pytest.approx(node.cost_usd)
 
 
 @pytest.mark.usefixtures("skill_copy")
