@@ -134,6 +134,26 @@ def test_table_refuses_an_answer_that_does_not_list_the_records_of_the_run(
     )
 
 
+def test_table_refuses_an_answer_that_puts_one_note_in_two_pairs(
+    two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "match"
+    folder.mkdir()
+    (folder / "assignment.json").write_text(json.dumps({"reference": "A"}), encoding="utf-8")
+    answer = {
+        "pairs": [{"a": "A1", "b": "B1"}, {"a": "A1", "b": "B2"}],
+        "unpaired_a": [],
+        "unpaired_b": [],
+    }
+    (folder / "answer.txt").write_text(json.dumps(answer), encoding="utf-8")
+
+    assert main(["table", RUN_ID, "--match", f"{RUN_ID}={folder / 'answer.txt'}"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "error: the answer names note A1 more than once\n"
+
+
 def test_table_refuses_an_answer_file_with_no_assignment_beside_it(
     two_runs: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
