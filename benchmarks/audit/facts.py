@@ -78,7 +78,7 @@ class PhaseTime:
 class AuditRun:
     """One audit run as the run store and the node folder say it. `end`, `reason`, `records` and
     `refused_hunters` are None when the node saved no result or the flow has no hunting limit;
-    `deferred_units` is None when the output folder has no ledger."""
+    `deferred_units` is None when the output folder has no ledger or the ledger cannot be read."""
 
     project: str
     run_id: str
@@ -177,11 +177,13 @@ def _deferred_units(output: Path | None) -> int | None:
     path = None if output is None else output / LEDGER_FILE
     if path is None or not path.is_file():
         return None
-    return sum(
-        1
-        for unit in json.loads(path.read_text(encoding="utf-8"))
-        if is_deferred_for_the_limit(unit)
-    )
+    try:
+        units = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(units, list) or not all(isinstance(unit, dict) for unit in units):
+            return None
+        return sum(1 for unit in units if is_deferred_for_the_limit(unit))
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def _kind(agent_id: str | None) -> str:
