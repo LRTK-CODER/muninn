@@ -1,6 +1,9 @@
+import shlex
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from devgates import checks
 from devgates.documents import is_document
 from devgates.merge_model import ChangedFile, MergeFacts, Refusal, ReviewRecord
 
@@ -50,11 +53,28 @@ def checks_rule(facts: MergeFacts) -> Refusal | None:
             f"no record of the five checks for the head commit {facts.head[:12]}",
             RUN_CHECKS,
         )
+    expected = [shlex.join(command) for command in checks.COMMANDS]
+    seen = Counter(result.command for result in record.results)
+    missing = [command for command in expected if seen[command] == 0]
+    repeated = [command for command in expected if seen[command] > 1]
+    unknown = [command for command in seen if command not in expected]
     failed = [result.command for result in record.results if result.exit_code != 0]
-    if not record.results or failed:
-        what = ", ".join(failed) if failed else "no command in the record"
+    problems = [
+        f"{what}: {', '.join(commands)}"
+        for what, commands in (
+            ("missing", missing),
+            ("more than once", repeated),
+            ("not one of the five", unknown),
+            ("did not pass", failed),
+        )
+        if commands
+    ]
+    if problems:
         return Refusal(
-            "checks", f"the checks did not pass at {facts.head[:12]}: {what}", RUN_CHECKS
+            "checks",
+            f"the record of the checks at {facts.head[:12]} is not the five checks passing "
+            f"({'; '.join(problems)})",
+            RUN_CHECKS,
         )
     return None
 
