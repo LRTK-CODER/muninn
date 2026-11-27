@@ -110,7 +110,7 @@ def cap(provider: ProviderArgument, usd: DollarsArgument) -> None:
     """Stop runs before a model call once what the provider's API replies cost reaches DOLLARS."""
     book = _book()
     book.set_cap(_billed(provider), usd)
-    typer.echo(_line(provider, book.providers()[provider]))
+    typer.echo(_line(provider, book.provider_spend(provider)))
 
 
 @spend_app.command("uncap")
@@ -132,4 +132,4 @@ def add(
         fail("--note must not be empty")
     book = _book()
     book.add_outside(_billed(provider), usd, note)
-    typer.echo(_line(provider, book.providers()[provider]))
+    typer.echo(_line(provider, book.provider_spend(provider)))
