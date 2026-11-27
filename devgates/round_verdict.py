@@ -1,4 +1,5 @@
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,8 +34,26 @@ class Evidence:
     required_runs: tuple[str, ...] = ()
 
 
+NOT_FINITE = "The reader printed a number that is not finite (NaN, an infinity, or too large)."
+
+
+class _NotFiniteError(ValueError):
+    pass
+
+
+def _refuse_constant(name: str) -> float:
+    raise _NotFiniteError(name)
+
+
 def _is_number(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_finite(value: int | float) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def parse_reader_output(stdout: str) -> ReaderOutput | str:
@@ -43,7 +62,9 @@ def parse_reader_output(stdout: str) -> ReaderOutput | str:
     if not lines:
         return "The reader printed nothing, so there is no JSON object on its last line."
     try:
-        data = json.loads(lines[-1])
+        data = json.loads(lines[-1], parse_constant=_refuse_constant)
+    except _NotFiniteError:
+        return NOT_FINITE
     except json.JSONDecodeError:
         return "The last line of the reader's output is not a JSON object."
     if not isinstance(data, dict):
@@ -60,6 +81,9 @@ def parse_reader_output(stdout: str) -> ReaderOutput | str:
         return "The reader's 'per_app' is not an object of objects of numbers."
     if not isinstance(runs, list) or not all(isinstance(run, str) for run in runs):
         return "The reader's JSON has no 'runs' list of run ids."
+    numbers = [*metrics.values(), *(value for app in per_app.values() for value in app.values())]
+    if not all(_is_finite(value) for value in numbers):
+        return NOT_FINITE
     return ReaderOutput(
         metrics={key: float(value) for key, value in metrics.items()},
         per_app={
