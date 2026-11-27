@@ -101,6 +101,7 @@ TARGET = {
     ),
 }
 
+INHERITED_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE")
 INCOMPLETE_REASON = "the audit stopped after the first wave"
 OPEN_WORK_REASON = "validation was not run"
 
@@ -505,11 +506,7 @@ class Scratch:
         self.source = root / "target"
         assert self.home.resolve().is_relative_to(root.resolve()), self.home
         assert self.home.resolve() != (Path.home() / ".muninn").resolve(), self.home
-        inherited = {
-            k: v
-            for k, v in os.environ.items()
-            if k != "VIRTUAL_ENV" and not k.endswith(("_API_KEY", "_BASE_URL"))
-        }
+        inherited = {k: os.environ[k] for k in INHERITED_ENV if k in os.environ}
         self.env = {
             **inherited,
             "MUNINN_HOME": str(self.home),
