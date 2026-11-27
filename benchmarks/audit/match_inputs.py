@@ -1,6 +1,5 @@
 import json
 import random
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +76,3 @@ def findings_file(output: Path | None, run_id: str) -> Path:
     if path is None or not path.is_file():
         raise AuditRunError(f"run {run_id} has no {FINDINGS_FILE} in its output folder")
     return path
-
-
-__all__: Sequence[str] = ["coin", "findings_file", "notes", "write_match_inputs"]
