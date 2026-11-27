@@ -635,3 +635,42 @@ def test_the_spending_cap_stops_the_batch_at_the_first_run_it_stops_without_wait
     assert "spending cap of $0.00013 for openai reached" in result.stderr
     assert "muninn spend cap openai" in result.stderr
     assert re.search(r"started\s+│ stopped", result.output)
+
+
+def test_a_spending_cap_that_stops_the_last_allowed_resume_is_named(
+    store: LocalRunStore,
+    data_root: Path,
+    tmp_path: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    muninn_home: Path,
+) -> None:
+    flow = write_flow(tmp_path / "api-flow", "openai:scripted")
+    provider = FakeProvider(chat_for(model, Billing.API), providers=frozenset({"openai"}))
+    model.limited.add("AUTH")
+    slept: list[float] = []
+
+    def wait(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 12:
+            model.limited.clear()
+            LocalSpendBook(muninn_home).set_cap("openai", 0.00001)
+
+    monkeypatch.setattr(bench_scan, "sleep", wait)
+
+    result = runner.invoke(
+        app,
+        ["bench", "scan", "--set", "dev", "--flow", str(flow), "--data-root", str(data_root)],
+        obj={"model_provider": provider},
+        env={"COLUMNS": "200"},
+    )
+
+    assert result.exit_code == 1, result.output
+    assert len(slept) == 12
+    [run] = store.list_runs()
+    assert run.status is RunStatus.STOPPED
+    assert (run.stop_reason or "").startswith("spending cap of $0.00001 for openai reached")
+    assert "The scan stops here. Raise the cap with `muninn spend cap openai <dollars>`" in (
+        result.stderr
+    )
