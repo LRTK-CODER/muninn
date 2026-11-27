@@ -37,6 +37,7 @@ GitHub 무료 계정의 비공개 저장소라 GitHub 브랜치 보호를 쓸 �
 - Issue를 해결하는 PR은 본문에 `Closes #<번호>`를 넣는다.
 - draft로 열지 않는다.
 - **squash 머지**한다. PR 본문이 그대로 main의 커밋 메시지가 된다.
+- PR은 `uv run python -m devgates.post -- pr create ... --body-file <파일>`로 열고 `uv run python -m devgates.merge <PR>`로 머지한다. `gh pr create`와 `gh pr merge`를 직접 부르면 훅이 막는다(결정 0067, `pstack-workflow.md` "문").
 
 ## Issue
 
@@ -45,6 +46,7 @@ GitHub 무료 계정의 비공개 저장소라 GitHub 브랜치 보호를 쓸 �
   - 조사가 필요한 일
   - PR 여러 개로 나뉘는 큰 작업
 - 작은 수정은 Issue 없이 PR만 연다.
+- Issue와 코멘트는 `uv run python -m devgates.post -- issue create|comment ... --body-file <파일>`로 올린다. 글에 숫자가 있으면 `--source`로 근거 파일을 댄다.
 
 ## 로드맵
 
