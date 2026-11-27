@@ -81,3 +81,11 @@ def test_trailing_sentence_punctuation_is_not_part_of_the_path() -> None:
 )
 def test_methods_formatted_one_by_one_name_one_endpoint_each(text: str) -> None:
     assert count_named_endpoints(text) == 2, text
+
+
+@pytest.mark.parametrize("label", ["path", "Path", "PATH"])
+def test_the_path_label_of_the_two_line_form_is_read_in_any_case(label: str) -> None:
+    text = (
+        f"- GET\n  {label}: /users\n- POST\n  {label}: /users\n- DELETE\n  {label}: /users/{{id}}"
+    )
+    assert count_named_endpoints(text) == 3, text
