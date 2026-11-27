@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from devgates.gh import GhError, gh
-from devgates.post import post
+from devgates.post import Checked, check
 from devgates.rule import BLOCK
 
 COMMENT_URL = re.compile(r"issuecomment-(\d+)")
@@ -85,6 +86,15 @@ def rule_settings(text: str) -> str:
     return "\n".join(settings)
 
 
+def _found_in(checked: Checked) -> str:
+    return "".join(
+        f"{found.document}:{found.line}  {found.number.text}  <-  "
+        f"{found.origin.source}:{found.origin.line}\n"
+        for found in checked.findings
+        if found.origin is not None
+    )
+
+
 def post_text(
     issue: int,
     body_file: Path,
@@ -93,7 +103,9 @@ def post_text(
 ) -> str:
     """Every text of the gates that goes to an issue goes through here, and only here, and through
     the check of its numbers. It gives what gh printed, which is the URL of the comment."""
-    return post(["issue", "comment", str(issue), "--body-file", str(body_file)], sources, declared)
+    arguments = ["issue", "comment", str(issue), "--body-file", str(body_file)]
+    sys.stdout.write(_found_in(check(arguments, sources, declared)))
+    return gh(*arguments)
 
 
 def post_comment(
