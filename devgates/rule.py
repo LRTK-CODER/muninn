@@ -54,6 +54,7 @@ class RoundRule:
     no_floor: str | None
     act: Act
     merge_branch: str | None
+    may_fail: int = 0
 
     def to_yaml(self) -> str:
         """The block of the rule, so that parsing it gives this rule back."""
@@ -66,6 +67,8 @@ class RoundRule:
             runs["apps"] = list(self.apps)
         if self.label is not None:
             runs["label"] = self.label
+        if self.may_fail:
+            runs["may_fail"] = self.may_fail
         data: dict[str, Any] = {
             "round": self.name,
             "issue": self.issue,
@@ -133,6 +136,7 @@ class _Reader:
         rounds = self._positive_int(runs.get("rounds", 1), "runs.rounds")
         parallel = self._positive_int(runs.get("parallel", 1), "runs.parallel")
         label = self._optional_text(runs.get("label"), "runs.label")
+        may_fail = self._may_fail(runs.get("may_fail", 0))
         self._check_command(command, apps, label)
         ceiling = self._ceiling(data.get("ceiling_usd"))
         script, also = self._reader(data.get("reader"))
@@ -167,6 +171,7 @@ class _Reader:
             no_floor=no_floor,
             act=act,
             merge_branch=merge_branch,
+            may_fail=may_fail,
         )
 
     def _name(self, value: object) -> str:
@@ -182,6 +187,12 @@ class _Reader:
             return value
         self.problems.append(f"{field} must be a whole number above 0.")
         return None
+
+    def _may_fail(self, value: object) -> int:
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        self.problems.append("runs.may_fail must be a whole number of 0 or more.")
+        return 0
 
     def _optional_text(self, value: object, field: str) -> str | None:
         if value is None:

@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from devgates.round_model import Verdict
@@ -28,6 +28,7 @@ class Evidence:
     baseline_runs: frozenset[str]
     run_starts: Mapping[str, datetime | None]
     frozen_at: datetime
+    failed: Mapping[str, int] = field(default_factory=dict)
 
 
 def _is_number(value: object) -> bool:
@@ -111,10 +112,7 @@ def _holding(lines: tuple[Line, ...], kind: str) -> tuple[str, ...]:
 def _reasons_for_none(rule: RoundRule, evidence: Evidence) -> list[str]:
     reasons = list(evidence.integrity)
     reasons += [f"Slot {slot} is not finished." for slot in evidence.unfinished]
-    reasons += [
-        f"Slot {slot} was lost: its process was gone and it is not run again."
-        for slot in evidence.lost
-    ]
+    reasons += _missing_slots(rule, evidence)
     if not rule.pass_lines:
         reasons.append("The rule has no pass line, so the round decides nothing.")
     reader = evidence.reader
@@ -127,6 +125,25 @@ def _reasons_for_none(rule: RoundRule, evidence: Evidence) -> list[str]:
     reasons += _early_runs(evidence)
     reasons += _missing_numbers(rule, reader)
     return reasons
+
+
+def _missing_slots(rule: RoundRule, evidence: Evidence) -> list[str]:
+    """A slot that was lost or exited with a code other than 0 is missing. A round may miss as
+    many as the rule's may_fail allows, and no more."""
+    missing = [
+        f"Slot {slot} was lost: its process was gone and it is not run again."
+        for slot in evidence.lost
+    ]
+    missing += [
+        f"Slot {slot} exited with code {code}, so it is missing."
+        for slot, code in evidence.failed.items()
+    ]
+    if len(missing) <= rule.may_fail:
+        return []
+    return [
+        *missing,
+        f"{len(missing)} slots are missing, and runs.may_fail allows {rule.may_fail}.",
+    ]
 
 
 def _unknown_runs(reader: ReaderOutput, evidence: Evidence) -> list[str]:

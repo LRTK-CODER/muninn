@@ -65,9 +65,15 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
         slot.id for slot in manifest.slots if slot.state in (SlotState.PENDING, SlotState.RUNNING)
     )
     lost = tuple(slot.id for slot in manifest.slots if slot.state is SlotState.LOST)
+    failed = {
+        slot.id: slot.exit_code
+        for slot in manifest.slots
+        if slot.state is SlotState.DONE and slot.exit_code not in (None, 0)
+    }
+    too_few = len(lost) + len(failed) > manifest.rule.may_fail
     reader: ReaderOutput | str | None = None
-    printed = "The reader did not run: " + _why_not(integrity, unfinished, lost) + "\n"
-    if not (integrity or unfinished or lost):
+    printed = "The reader did not run: " + _why_not(integrity, unfinished, too_few=too_few) + "\n"
+    if not (integrity or unfinished or too_few):
         reader, printed = run_reader(manifest, paths)
     round_runs = frozenset(manifest.run_ids())
     store = lookup or StoreLookup()
@@ -76,6 +82,7 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
         integrity=integrity,
         unfinished=unfinished,
         lost=lost,
+        failed=failed,
         reader=reader,
         round_runs=round_runs,
         baseline_runs=baseline_run_ids(manifest),
@@ -90,9 +97,9 @@ def read_round(name: str, lookup: RunLookup | None = None) -> tuple[Verdict, boo
     return verdict, True
 
 
-def _why_not(integrity: tuple[str, ...], unfinished: tuple[str, ...], lost: tuple[str, ...]) -> str:
+def _why_not(integrity: tuple[str, ...], unfinished: tuple[str, ...], *, too_few: bool) -> str:
     if integrity:
         return "the frozen rule changed."
     if unfinished:
         return "a slot is not finished."
-    return "a slot was lost." if lost else "unknown."
+    return "more slots are missing than the rule allows." if too_few else "unknown."
