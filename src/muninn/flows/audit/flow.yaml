@@ -7,3 +7,4 @@ nodes:
     skill: security-audit
     task: task.md
     critic_rounds: 2
+    bookkeeping: muninn

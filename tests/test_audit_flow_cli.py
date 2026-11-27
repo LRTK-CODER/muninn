@@ -14,9 +14,14 @@ from langchain_openai.chatgpt_oauth import _ChatGPTToken, _FileChatGPTOAuthToken
 from typer.testing import CliRunner, Result
 
 from audit_fixtures import (
+    ALL_REFS,
     confirmed_record,
+    hunter_candidate,
+    hunter_entry,
+    hunter_reply,
     needs_node,
     needs_validation_record,
+    new_unit_arguments,
     valid_ledger,
     valid_records,
 )
@@ -66,21 +71,62 @@ def tool_results(payload: dict[str, Any]) -> list[str]:
     ]
 
 
-def output_files(metadata: dict[str, Any], report: str) -> dict[str, str]:
-    scripts = NodeSkillScripts(skill_path("security-audit"))
+SCRIPTS = NodeSkillScripts(skill_path("security-audit"))
+UNIT_IDS = [SCRIPTS.coverage_id(refs) for refs in ALL_REFS]
+HUNTER_REPLY = json.dumps(
+    hunter_reply(
+        [
+            hunter_entry(unit, "candidate", (fingerprint,))
+            for unit, fingerprint in zip(UNIT_IDS, FINGERPRINTS, strict=True)
+        ],
+        [hunter_candidate(fingerprint) for fingerprint in FINGERPRINTS],
+    )
+)
+HUNTER_UNITS_SPAWN = {
+    "role": "research",
+    "prompt": SUB_PROMPT,
+    "attachments": [{"path": "/target/api_views/users.py"}],
+    "agent_id": "hunter-1",
+    "units": UNIT_IDS,
+}
+
+
+def agent_output_files(metadata: dict[str, Any], report: str) -> dict[str, str]:
     return {
         "run-metadata.json": json.dumps(metadata),
-        "coverage-ledger.json": valid_ledger(scripts, FINGERPRINTS),
+        "coverage-ledger.json": valid_ledger(SCRIPTS, FINGERPRINTS),
         "findings.json": json.dumps(valid_records()),
         "architecture.md": "# Architecture\n",
         REPORT_NAME: report,
     }
 
 
-def auditor(files: dict[str, str]) -> Callable[[dict[str, Any]], Reply]:
-    writes = [
+def output_files(metadata: dict[str, Any], report: str) -> dict[str, str]:
+    files = agent_output_files(metadata, report)
+    del files["coverage-ledger.json"], files["findings.json"]
+    return files
+
+
+def scripted(
+    after: dict[str | None, Reply | None], hunter: str
+) -> Callable[[dict[str, Any]], Reply]:
+    def script(payload: dict[str, Any]) -> Reply:
+        if str(payload["instructions"]).startswith("You are a research sub-agent"):
+            critic = "final-clean coverage critic" in str(payload["input"][0]["content"])
+            return text_reply(CLEAN_CRITIC if critic else hunter)
+        reply = after[last_call(payload)]
+        return text_reply("The audit is finished.") if reply is None else reply
+
+    return script
+
+
+def writes_of(files: dict[str, str]) -> list[tuple[str, dict[str, Any]]]:
+    return [
         ("write_file", {"path": f"/output/{name}", "content": body}) for name, body in files.items()
     ]
+
+
+def agent_auditor(files: dict[str, str]) -> Callable[[dict[str, Any]], Reply]:
     spawn = {
         "role": "research",
         "prompt": SUB_PROMPT,
@@ -90,22 +136,31 @@ def auditor(files: dict[str, str]) -> Callable[[dict[str, Any]], Reply]:
     after: dict[str | None, Reply | None] = {
         None: batched_call_reply([("read_file", {"path": SKILL_FILE, "end_line": 5})]),
         "read_file": batched_call_reply([("spawn_subagent", spawn)]),
-        "spawn_subagent": batched_call_reply(writes),
+        "spawn_subagent": batched_call_reply(writes_of(files)),
         "write_file": batched_call_reply([("sort_coverage_ledger", {})]),
         "sort_coverage_ledger": batched_call_reply(
             [("validate_coverage_ledger", {}), ("validate_findings", {})]
         ),
         "validate_findings": None,
     }
+    return scripted(after, SUB_RESULT)
 
-    def script(payload: dict[str, Any]) -> Reply:
-        if str(payload["instructions"]).startswith("You are a research sub-agent"):
-            critic = "final-clean coverage critic" in str(payload["input"][0]["content"])
-            return text_reply(CLEAN_CRITIC if critic else SUB_RESULT)
-        reply = after[last_call(payload)]
-        return text_reply("The audit is finished.") if reply is None else reply
 
-    return script
+def auditor(files: dict[str, str]) -> Callable[[dict[str, Any]], Reply]:
+    records = [("put_record", {"record": record}) for record in valid_records()]
+    seeds = [("add_units", {"units": [new_unit_arguments(refs) for refs in ALL_REFS]})]
+    after: dict[str | None, Reply | None] = {
+        None: batched_call_reply([("read_file", {"path": SKILL_FILE, "end_line": 5})]),
+        "read_file": batched_call_reply(seeds),
+        "add_units": batched_call_reply([("spawn_subagent", HUNTER_UNITS_SPAWN)]),
+        "spawn_subagent": batched_call_reply(records),
+        "put_record": batched_call_reply(writes_of(files)),
+        "write_file": batched_call_reply(
+            [("validate_coverage_ledger", {}), ("validate_findings", {})]
+        ),
+        "validate_findings": None,
+    }
+    return scripted(after, HUNTER_REPLY)
 
 
 @pytest.fixture
@@ -140,18 +195,47 @@ class Audited:
         return folder
 
 
+AGENT_FLOW = """\
+name: audit
+model: codex:gpt-6-luna
+nodes:
+  - id: audit
+    kind: audit
+    model: codex:gpt-6-luna
+    skill: security-audit
+    task: task.md
+    critic_rounds: 2
+    bookkeeping: agent
+"""
+
+
+def agent_flow(directory: Path) -> Path:
+    directory.mkdir()
+    (directory / "task.md").write_text("Audit the code and write every file.\n", encoding="utf-8")
+    path = directory / "flow.yaml"
+    path.write_text(AGENT_FLOW, encoding="utf-8")
+    return path
+
+
 def run_audit_flow(
     server: FakeCodex,
     muninn_home: Path,
     tmp_path: Path,
     files: dict[str, str] | None = None,
+    *,
+    agent_keeps_the_files: bool = False,
 ) -> Audited:
     store = LocalRunStore(muninn_home)
     create_project(store, tmp_path)
-    server.script = auditor(files or output_files({"run_status": "complete"}, REPORT))
+    if agent_keeps_the_files:
+        server.script = agent_auditor(files or {})
+        flow = str(agent_flow(tmp_path / "agent-flow"))
+    else:
+        server.script = auditor(files or output_files({"run_status": "complete"}, REPORT))
+        flow = "audit"
     provider = CodexProvider(muninn_home, server.client(), server.token_url)
     result = runner.invoke(
-        app, ["run", "start", "demo", "--flow", "audit"], obj={"model_provider": provider}
+        app, ["run", "start", "demo", "--flow", flow], obj={"model_provider": provider}
     )
     match = re.search(r"Run (\d{8}-\d{6}-[0-9a-f]{4}):", result.output)
     assert match, result.output
@@ -238,7 +322,12 @@ def test_the_sub_agent_gets_its_prompt_and_the_attached_file_and_the_main_agent_
         for payload in requests
         if str(payload["instructions"]).startswith("You are the main agent")
     ][-1]
-    assert any(SUB_RESULT in result for result in tool_results(last_main))
+    [applied] = [
+        r for r in tool_results(last_main) if r.startswith("applied the reply of hunter-1")
+    ]
+    assert "applied the reply of hunter-1 to 3 units" in applied
+    assert "u1 candidate (fp: src-handler-missing-check)" in applied
+    assert "the whole reply is /replies/hunter-1.json" in applied
     validator_results = [r for r in tool_results(last_main) if r.startswith("exit code")]
     assert [result.splitlines()[0] for result in validator_results] == ["exit code 0"] * 2
 
@@ -378,9 +467,9 @@ def refused_for_a_control_character(
 ) -> Audited:
     records = valid_records()
     records[0]["fingerprint"] = CONTROLLED
-    files = output_files({"run_status": "complete"}, REPORT)
+    files = agent_output_files({"run_status": "complete"}, REPORT)
     files["findings.json"] = json.dumps(records)
-    audited = run_audit_flow(server, muninn_home, tmp_path, files)
+    audited = run_audit_flow(server, muninn_home, tmp_path, files, agent_keeps_the_files=True)
     assert audited.run.status is RunStatus.FAILED, audited.result.output
     [node] = audited.store.list_node_runs(audited.run.id)
     assert CONTROLLED in (node.error or "")
@@ -978,7 +1067,7 @@ def test_a_confirmed_record_with_a_lone_surrogate_fingerprint_still_gets_its_cor
         REPORT_NAME: REPORT,
     }
 
-    audited = run_audit_flow(server, muninn_home, tmp_path, files)
+    audited = run_audit_flow(server, muninn_home, tmp_path, files, agent_keeps_the_files=True)
 
     refused_with_a_lone_surrogate(audited)
 
@@ -987,10 +1076,10 @@ def test_a_confirmed_record_with_a_lone_surrogate_fingerprint_still_gets_its_cor
 def test_a_record_with_a_lone_surrogate_fingerprint_that_no_unit_lists_still_gets_its_corrections(
     server: FakeCodex, muninn_home: Path, tmp_path: Path
 ) -> None:
-    files = output_files({"run_status": "complete"}, REPORT)
+    files = agent_output_files({"run_status": "complete"}, REPORT)
     records = [*valid_records()[:2], needs_validation_record(LONE_SURROGATE)]
     files["findings.json"] = json.dumps(records)
 
-    audited = run_audit_flow(server, muninn_home, tmp_path, files)
+    audited = run_audit_flow(server, muninn_home, tmp_path, files, agent_keeps_the_files=True)
 
     refused_with_a_lone_surrogate(audited)

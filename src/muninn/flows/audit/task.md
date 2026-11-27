@@ -14,5 +14,10 @@ How this platform maps to the skill:
 - Where the skill tells you to copy a file or a block into a prompt verbatim, you may attach the file or the line range to `spawn_subagent` instead. muninn appends the attached text to the prompt unchanged.
 - `node <skill-dir>/validate-coverage-ledger.cjs <output-dir>/coverage-ledger.json` is the tool `validate_coverage_ledger`.
 - `node <skill-dir>/validate-findings.cjs <output-dir>/findings.json` is the tool `validate_findings`.
-- The tool `coverage_id` derives a unit's `coverage_id` from its `canonical_refs` by the skill's rule. The tool `sort_coverage_ledger` sorts /output/coverage-ledger.json by `coverage_id`.
-- You cannot run any other code. Do other bookkeeping by writing the files yourself.
+- muninn keeps /output/coverage-ledger.json and /output/findings.json. Where the skill tells the parent to write or update either file, use the ledger tools instead. muninn derives every `coverage_id`, keeps both files sorted, and saves a change only when the skill's validator accepts it.
+- Seed the ledger and add later units with `add_units`. Mark a unit `deferred`, `out_of_scope` or `not_applicable`, or change any other field, with `update_unit`. Use `reassign_unit` for a unit that a critic asks you to reassign.
+- Start each hunter with `spawn_subagent` and give its units in `units`. That is the skill's step before launch and its "Parent consolidation and ledger update": muninn marks the units, applies the hunter's result when it returns, and gives you a summary. The whole reply is in /replies.
+- When a candidate verifier or a record verifier returns, call `apply_reply` with its `agent_id`. That writes or replaces the record in findings.json and adds the verifier's check to each unit that lists the fingerprint.
+- Attach a reply from /replies, or a range of its lines, when a sub-agent needs what another sub-agent returned. Do not retype it.
+- `ledger_overview` shows both files in a few lines. Use it instead of reading them.
+- You cannot run any other code.
