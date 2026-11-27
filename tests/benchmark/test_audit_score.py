@@ -502,3 +502,33 @@ def test_the_recall_by_sink_is_also_given_for_each_kind_of_answer() -> None:
     assert (result.answers_hardening, result.found_hardening) == (3, 2)
     assert result.recall_findings == 1 / 2
     assert result.recall_hardening == 2 / 3
+
+
+def test_a_whole_number_written_with_a_fraction_part_is_a_line() -> None:
+    records: list[object] = [
+        {
+            "verdict": "confirmed",
+            "trace": [{"file": "a.py", "line": 20.0}, {"file": "b.py", "line": 1e2}],
+            "evidence": [{"file": "c.py", "line": 7.0}],
+        }
+    ]
+
+    [found] = audit_items(records)
+
+    assert found.places == (("a.py", 20), ("b.py", 100), ("c.py", 7))
+    assert found.sink == ("b.py", 100)
+    assert all(type(line) is int for _, line in found.places), "a line is an int"
+
+
+@pytest.mark.parametrize("line", [20.5, 0.0, -3.0, float("inf"), float("nan"), True, "20"])
+def test_a_fraction_a_non_positive_number_a_boolean_and_a_string_are_not_a_line(
+    line: object,
+) -> None:
+    records: list[object] = [
+        {"verdict": "confirmed", "trace": [{"file": "a.py", "line": line}], "evidence": []}
+    ]
+
+    [found] = audit_items(records)
+
+    assert found.places == ()
+    assert found.sink is None
