@@ -1,0 +1,85 @@
+import subprocess
+from pathlib import Path
+
+from devgates.merge_model import ChangedFile
+
+DOCUMENT_PATHSPECS = (":(top,exclude)docs", ":(top,exclude).claude/rules", ":(top,exclude)*.md")
+EMPTY_PATCH_ID = ""
+
+
+class GitError(Exception):
+    pass
+
+
+def git(repo: Path, *arguments: str, stdin: str | None = None) -> str:
+    result = subprocess.run(
+        ["git", *arguments],
+        cwd=repo,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        said = result.stderr.strip() or f"exit code {result.returncode}"
+        raise GitError(f"git {' '.join(arguments)}: {said}")
+    return result.stdout
+
+
+def has_ref(repo: Path, ref: str) -> bool:
+    found = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        cwd=repo,
+        capture_output=True,
+        check=False,
+    )
+    return found.returncode == 0
+
+
+def toplevel(start: Path) -> Path:
+    return Path(git(start, "rev-parse", "--show-toplevel").strip())
+
+
+def head_commit(repo: Path) -> str:
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def current_branch(repo: Path) -> str:
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+
+
+def is_clean(repo: Path) -> bool:
+    return git(repo, "status", "--porcelain").strip() == ""
+
+
+def resolve_base(repo: Path, base: str) -> str:
+    """The remote's copy of the base when there is one, because a rebase goes onto that copy."""
+    remote = f"origin/{base}"
+    return remote if has_ref(repo, remote) else base
+
+
+def merge_base(repo: Path, base: str, head: str) -> str:
+    return git(repo, "merge-base", resolve_base(repo, base), head).strip()
+
+
+def changed_files(repo: Path, base_commit: str, head: str) -> tuple[ChangedFile, ...]:
+    raw = git(repo, "diff", "--numstat", "-z", "--no-renames", base_commit, head)
+    files = []
+    for entry in raw.split("\0"):
+        if not entry:
+            continue
+        added, deleted, path = entry.split("\t", 2)
+        files.append(ChangedFile(path, _count(added), _count(deleted)))
+    return tuple(files)
+
+
+def _count(text: str) -> int:
+    return 0 if text == "-" else int(text)
+
+
+def patch_id_outside_documents(repo: Path, base_commit: str, head: str) -> str:
+    diff = git(
+        repo, "diff", "--no-renames", "--no-ext-diff", base_commit, head, "--", *DOCUMENT_PATHSPECS
+    )
+    printed = git(repo, "patch-id", "--stable", stdin=diff).split()
+    return printed[0] if printed else EMPTY_PATCH_ID
