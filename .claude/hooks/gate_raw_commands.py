@@ -456,6 +456,113 @@ def runs_a_shell(text: str) -> bool:
     return any(basename(word) in _SHELLS for word in text.split())
 
 
+_WORD_START = " \t\n;&|("
+
+
+def line_end(text: str, start: int) -> int:
+    found = text.find("\n", start)
+    return len(text) if found < 0 else found
+
+
+def backtick_end(text: str, start: int) -> int:
+    """The index after the backtick that closes the one at `start`, or the end of the text."""
+    index = start + 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == "`":
+            return index + 1
+        else:
+            index += 1
+    return len(text)
+
+
+def ansi_quote_end(text: str, start: int) -> int:
+    """The index after the `$'...'` that begins at `start`."""
+    index = start + 2
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == "'":
+            return index + 1
+        else:
+            index += 1
+    return len(text)
+
+
+def substitution(text: str, start: int) -> tuple[str, int] | None:
+    """The `$(...)` or backtick substitution at `start` with its comments cut, and its end."""
+    if text.startswith("$(", start):
+        inner, end = scan_shell(text, start + 2, ")")
+        return f"$({inner})", end
+    if text[start] == "`":
+        end = backtick_end(text, start)
+        return text[start:end], end
+    return None
+
+
+def double_quote(text: str, start: int) -> tuple[str, int]:
+    """The double-quoted word at `start` with the comments cut out of its substitutions, and the
+    index after it."""
+    out = ['"']
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        piece = (text[index : index + 2], index + 2) if char == "\\" else substitution(text, index)
+        if piece:
+            out.append(piece[0])
+            index = piece[1]
+            continue
+        out.append(char)
+        index += 1
+        if char == '"':
+            return "".join(out), index
+    return "".join(out), len(text)
+
+
+def quoted(text: str, start: int) -> tuple[str, int] | None:
+    """The backslash pair, quoted word or substitution at `start`, and the index after it."""
+    char = text[start]
+    if char == "\\":
+        return text[start : start + 2], start + 2
+    if char == "'":
+        end = text.find("'", start + 1) + 1 or len(text)
+        return text[start:end], end
+    if char == '"':
+        return double_quote(text, start)
+    if text.startswith("$'", start):
+        end = ansi_quote_end(text, start)
+        return text[start:end], end
+    return substitution(text, start)
+
+
+def scan_shell(text: str, start: int = 0, close: str = "") -> tuple[str, int]:
+    """The shell text from `start` with its comments cut out, and the index after `close`.
+
+    A `#` at the start of a word, outside quotes, begins a comment that runs to the end of the
+    line. Single quotes, double quotes, `$'...'`, `$(...)`, backticks and a backslash are walked
+    over, so a `#` or a quote inside them does not count.
+    """
+    out: list[str] = []
+    index = start
+    depth = 0
+    while index < len(text):
+        char = text[index]
+        piece = quoted(text, index)
+        if piece:
+            out.append(piece[0])
+            index = piece[1]
+        elif char == "#" and (index == start or text[index - 1] in _WORD_START):
+            index = line_end(text, index)
+        elif close and char == ")" and depth == 0:
+            return "".join(out), index + 1
+        else:
+            depth += (char == "(") - (char == ")") if close else 0
+            out.append(char)
+            index += 1
+    return "".join(out), len(text)
+
+
 def split_heredocs(text: str) -> tuple[str, list[str]]:
     """The text without heredoc bodies, and the bodies that a shell reads as commands."""
     bodies: list[str] = []
@@ -514,6 +621,7 @@ def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0
         found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1)
         if found:
             return found
+    text, _ = scan_shell(text)
     try:
         commands = list(simple_commands(text, cwd))
     except ValueError:
