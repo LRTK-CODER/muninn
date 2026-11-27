@@ -40,6 +40,7 @@ _EXPRESS_PARAMETER = re.compile(r"(?:^|/):[A-Za-z_]")
 
 SHORT_LIST_MIN_NAMED = 10
 SHORT_LIST_SHARE = 0.8
+SHORT_LIST_SHOWN = 10
 
 _VECTORS = (("cvss_v3_1", CvssVersion.V3_1), ("cvss_v4_0", CvssVersion.V4_0))
 _REPORT_TEXTS = ("cvss_reason", "impact", "reproduction", "remediation")
@@ -68,16 +69,20 @@ def check_result(
 def _short_list_issues(result: Endpoints, said: str) -> list[Issue]:
     named = named_endpoints(said)
     listed = {endpoint_key(entry.method, entry.path) for entry in result.endpoints}
-    present = sum(endpoint_key(method, path) in listed for method, path in named)
+    missing = [(method, path) for method, path in named if endpoint_key(method, path) not in listed]
+    present = len(named) - len(missing)
     if not listed or len(named) < SHORT_LIST_MIN_NAMED or present >= SHORT_LIST_SHARE * len(named):
         return []
+    shown = ", ".join(f"{method} {path}" for method, path in missing[:SHORT_LIST_SHOWN])
+    more = len(missing) - SHORT_LIST_SHOWN
     return [
         Issue(
             "endpoints",
             f"the message you wrote before this answer names {len(named)} endpoints, each with a "
-            f"method and a path, but the result lists {result.entry_count()}; write every "
-            "endpoint of that message into this structured answer itself, in full, because a "
-            "list in an earlier message does not count",
+            f"method and a path, and {len(missing)} of them are missing from this result: {shown}"
+            f"{f' and {more} more' if more > 0 else ''}. Write every endpoint the service serves "
+            "into this structured answer itself, in full, because a list in an earlier message "
+            "does not count. Leave out an endpoint that you named only to rule it out.",
         )
     ]
 

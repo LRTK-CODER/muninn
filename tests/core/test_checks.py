@@ -112,8 +112,8 @@ def test_a_short_endpoints_list_after_a_message_naming_many_has_one_issue_with_b
     issues = check_result(listed_routes(3), {}, lines, said_pairs(12))
 
     assert places(issues) == ["endpoints"]
-    assert "12" in issues[0].message
-    assert "3" in issues[0].message
+    assert "names 12 endpoints" in issues[0].message
+    assert "9 of them are missing" in issues[0].message
     assert "structured answer itself" in issues[0].message
 
 

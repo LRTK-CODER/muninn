@@ -501,7 +501,7 @@ def test_a_short_endpoints_answer_after_a_longer_message_goes_back_and_the_full_
 
     assert len(seen) == 2
     assert "names 12 endpoints" in seen[1][-1].text
-    assert "lists 3" in seen[1][-1].text
+    assert "9 of them are missing" in seen[1][-1].text
     assert env.store.read_node_result(run_id, "endpoints") == {
         "schema": "endpoints/2",
         **routes_listed(12),
