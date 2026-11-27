@@ -75,10 +75,15 @@ def test_hunting_minutes_are_a_positive_finite_number(tmp_path: Path, value: obj
         load_flow(write_flow(tmp_path / "flow", text))
 
 
-def test_no_bundled_flow_sets_hunting_minutes() -> None:
-    for name in bundled_flow_names():
-        flow = load_flow(resolve_flow(name))
-        assert "hunting_minutes" not in flow_text(flow)
+def test_only_the_bundled_audit_flow_sets_hunting_minutes() -> None:
+    limits = {
+        name: json.loads(flow_text(load_flow(resolve_flow(name)))) for name in bundled_flow_names()
+    }
+
+    for name, dump in limits.items():
+        nodes_with_a_limit = [node for node in dump["nodes"] if "hunting_minutes" in node]
+        assert bool(nodes_with_a_limit) == (name == "audit"), name
+    assert only_node(load_flow(resolve_flow("audit"))).hunting_minutes == 10
 
 
 def result(**extra: object) -> AuditOutput:

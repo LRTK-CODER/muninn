@@ -187,7 +187,8 @@ def test_the_bundled_audit_flow_has_one_audit_node_with_the_bundled_skill_and_it
     assert node.skill.digest == skill_digest(skill_path("security-audit"))
     assert node.task == (BUNDLED_FLOWS / "audit" / "task.md").read_text(encoding="utf-8")
     assert "validate_coverage_ledger" in node.task
-    assert node.max_subagents == 4
+    assert node.max_subagents == 8
+    assert node.hunting_minutes == 10
 
 
 def test_an_audit_node_has_no_critic_rounds_unless_the_flow_gives_them(tmp_path: Path) -> None:

@@ -17,7 +17,9 @@ How this platform maps to the skill:
 - muninn keeps /output/coverage-ledger.json and /output/findings.json. Where the skill tells the parent to write or update either file, use the ledger tools instead. muninn derives every `coverage_id`, keeps both files sorted, and saves a change only when the skill's validator accepts it.
 - Seed the ledger and add later units with `add_units`. Mark a unit `deferred`, `out_of_scope` or `not_applicable`, or change any other field, with `update_unit`. Use `reassign_unit` for a unit that a critic asks you to reassign.
 - Start each hunter with `spawn_subagent` and give its units in `units`. That is the skill's step before launch and its "Parent consolidation and ledger update": muninn marks the units, applies the hunter's result when it returns, and gives you a summary. The whole reply is in /replies.
-- When a candidate verifier or a record verifier returns, call `apply_reply` with its `agent_id`. That writes or replaces the record in findings.json and adds the verifier's check to each unit that lists the fingerprint.
+- For the skill's Phase 3, call `verify_candidates` once. Give it the skill's candidate-verifier prompt and the blocks the skill copies into every verifier prompt, as the prompt and its attachments. muninn starts one fresh verifier for each candidate with no record, adds that candidate to its prompt, and applies each reply.
+- For the skill's Phase 5, call `verify_records` once in the same way. muninn starts one fresh verifier for each record and adds that record to its prompt. It applies no replacement: you decide each one as the skill says.
+- For a single verifier, start it with `spawn_subagent` and call `apply_reply` with its `agent_id` when it returns. That writes or replaces the record in findings.json and adds the verifier's check to each unit that lists the fingerprint.
 - Attach a reply from /replies, or a range of its lines, when a sub-agent needs what another sub-agent returned. Do not retype it.
 - `ledger_overview` shows both files in a few lines. Use it instead of reading them.
 - You cannot run any other code.
