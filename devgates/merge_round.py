@@ -10,14 +10,21 @@ from devgates.round_model import Manifest, Verdict, manifest_from_json, verdict_
 FLOWS = "src/muninn/flows/"
 
 
-def _read_round(directory: Path) -> tuple[Manifest, Verdict | None]:
+def _read_manifest(directory: Path) -> Manifest:
     try:
-        manifest = manifest_from_json((directory / "manifest.json").read_text(encoding="utf-8"))
-        path = directory / "verdict.json"
-        verdict = verdict_from_json(path.read_text(encoding="utf-8")) if path.is_file() else None
+        return manifest_from_json((directory / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise RecordError(f"the round in {directory} cannot be read: {error!r}") from error
-    return manifest, verdict
+
+
+def _read_verdict(directory: Path) -> Verdict | None:
+    path = directory / "verdict.json"
+    try:
+        return verdict_from_json(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RecordError(
+            f"the verdict of the round in {directory} cannot be read: {error!r}"
+        ) from error
 
 
 def _frozen(manifest: Manifest) -> datetime:
@@ -31,14 +38,17 @@ def _frozen(manifest: Manifest) -> datetime:
 
 def newest_round_fact(repo: Path, base_oid: str, branch: str) -> RoundFact | None:
     """The newest round, by frozen_at, whose rule names the branch in merge_gate."""
-    naming = [
-        found
-        for directory in sorted((gates_home() / "rounds").glob("*/manifest.json"))
-        if (found := _read_round(directory.parent))[0].rule.merge_branch == branch
+    manifests = [
+        (directory, _read_manifest(directory))
+        for directory in sorted(
+            path.parent for path in (gates_home() / "rounds").glob("*/manifest.json")
+        )
     ]
+    naming = [found for found in manifests if found[1].rule.merge_branch == branch]
     if not naming:
         return None
-    manifest, verdict = max(naming, key=lambda found: _frozen(found[0]))
+    directory, manifest = max(naming, key=lambda found: _frozen(found[1]))
+    verdict = _read_verdict(directory)
     commit = manifest.commit
     patch_id = None
     if commit is not None and has_ref(repo, commit):

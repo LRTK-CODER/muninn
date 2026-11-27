@@ -228,3 +228,18 @@ def test_an_unreadable_verdict_of_a_round_of_another_branch_does_not_stop_the_me
 
     assert scenario.merge() == 0
     assert len(scenario.merge_calls) == 1
+
+
+def test_an_unreadable_verdict_of_the_round_that_gates_the_branch_refuses_the_merge(
+    scenario: Scenario, gates_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    measured = commit_code(scenario)
+    scenario.pass_checks()
+    a_round("mine", measured, "pass")
+    break_verdict(gates_home, "mine")
+
+    assert scenario.merge() != 0
+    err = capsys.readouterr().err
+    assert "verdict of the round" in err
+    assert "mine" in err
+    assert scenario.merge_calls == []
