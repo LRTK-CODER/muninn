@@ -19,15 +19,17 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
   - `audit`: 아래 "`audit` Flow"를 본다.
   - "기본 Flow 다섯 개"는 `auth`, `authorize`, `detect`, `detect-controls`, `scan`이다.
 - 실행기는 노드마다 대화, 비용, 결과를 남긴다. 에이전트 노드의 결과는 코드로 검사하고, 걸리면 그 노드에 최대 2번 돌려보낸다(결정 0016, 0039).
-- 명령은 `project create|list|show|delete`, `run start|resume|rerun|list|show|export`, `node show|chat`, `bench fetch|scan|run|rerun|report`, `auth login|logout|status`다.
+- 명령은 `project create|list|show|delete`, `run start|resume|rerun|list|show|export`, `node show|chat`, `bench fetch|scan|run|rerun|report`, `auth login|logout|status`, `spend status|cap|uncap|add`다.
   - `--budget`(결정 0046), `--repeat`(결정 0037), `node chat --update`(결정 0048, 0055, 0056).
-  - `--budget`은 저장되지 않는다. `run resume`에 다시 준다. `bench scan`과 `bench rerun`에는 상한이 없다.
+  - `--budget`은 저장되지 않는다. `run resume`에 다시 준다. `bench scan`과 `bench rerun`은 받지 않는다.
+  - 지출 장부와 상한(결정 0066): API로 청구되는 답의 값을 홈의 `spend.db`에 적고, provider의 상한에 닿으면 호출 전에 멈춘다. `bench scan`과 `--budget` 없는 실행에도 걸린다. 상한을 넣지 않으면 멈추는 것은 없다. 구독으로 도는 호출은 적지 않는다.
   - `run export --format sarif --fail-on findings|all`(결정 0047). 발견은 Findings와 Hardening 두 목록으로 나눠 보여 준다(결정 0040).
 - 도구 노드는 Docker 컨테이너에서 돈다(결정 0041~0043).
 - 모델 경로는 Codex 구독, OpenAI API, Anthropic API다(결정 0015).
 - 벤치마크는 dev 앱 9개와 holdout 앱 32개다. 실행은 Flow 해시로 판을 가린다(결정 0035). 해시는 Flow 파일의 내용(프롬프트, 도구 정의, 모델, `repeat` 같은 설정)을 본다. muninn의 코드는 보지 않는다.
   - 이전 판의 라벨과 견줄 때는 그 판의 Flow 파일을 `--flow`로 준다. 새 판으로 스캔하려면 `--again`을 준다.
 - `benchmarks/audit`은 `audit` 실행을 읽어 결과 글의 표를 찍고(`table`), dev 정답으로 채점한다(`score`, 결정 0065). `bench run`은 `audit` 실행을 다루지 않는다.
+- `devgates`(저장소 맨 위의 패키지, 제품에 들지 않는다)가 작업 규칙을 쥔 문이다(결정 0067). `round`는 규칙을 Issue에 얼리고 그 아래에서 실제 실행을 띄우고 판정을 낸다. `post`는 올리는 글의 숫자를 근거 파일과 견준다. `checks`, `review`, `merge`는 머지 전에 본다. 훅 `gate_raw_commands.py`가 원래 명령을 막는다. 부르는 법은 `pstack-workflow.md` "문"에 있다.
 
 ### 점수
 
@@ -59,31 +61,32 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 
 ### 사용자가 정할 것
 
-- **가장 먼저: 사냥꾼을 muninn이 한꺼번에 띄우는 도구를 만들지(#306).** Claude는 만들기를 권한다. 정하지 않으면 번들 `audit`은 Codex 로그인에서 지금처럼 얕게 돈다.
+- **가장 먼저: 지출 상한의 숫자.** 사용자가 `uv run muninn spend cap openai <달러>`로 넣는다. Claude는 넣지 않는다. 넣기 전에는 API로 도는 실제 실행을 띄울 수 없다. 장부에는 2026-11-26과 11-27에 쓴 OpenAI API $16.32가 적혀 있다. 이틀의 $30이 한 주머니인지는 이 숫자로 정해진다.
+- 사냥꾼을 muninn이 한꺼번에 띄우는 도구를 만들지(#306). Claude는 만들기를 권한다. 정하지 않으면 번들 `audit`은 Codex 로그인에서 지금처럼 얕게 돈다.
 - `audit`: 싱크 기준 읽기를 채점 방법으로 삼을지(Claude가 골랐다, 결정 0065, #137), 사냥 상한 10분과 번들 구성을 그대로 둘지, 미룬 단위가 있을 때 `complete`를 허용할지(#308), 기본 Flow로 삼을지, 메인 에이전트의 모델.
 - 벤치마크가 어느 목록을 채점할지, 변경을 F3 하나로 고를지(#137). 채점기가 무엇을 받아 줄지(#67).
 - 통제 표를 기본 Flow에 넣을지. 정밀도가 62% 아래다(#108, 결정 0033).
 - `endpoints`의 짧은 목록을 돌려보내는 검사를 판정 없이 넣을지(#104). 재생은 통과했고 해는 보이지 않았다.
 - holdout 실행. 권한 검사 누락 점수는 실행 직전까지 만들어져 있다(#83).
 - 멈췄다 이어 돌린 노드의 비용을 기록에 어떻게 남길지(#193). 방법 둘이 Issue에 있다.
-- 이틀의 지출 상한 $30이 한 주머니인지. 연계 확인(#160), Jev의 지출 상한(#147), Shynet에서 나온 항목을 메인테이너에게 알릴지.
+- 연계 확인(#160), Jev의 지출 상한(#147), Shynet에서 나온 항목을 메인테이너에게 알릴지.
 - 정답 훅의 허용 목록에 `benchmarks/audit`을 넣을지. 머지 안 된 worktree 8개와 원격 브랜치 지우기, `~/.local/bin/codex`가 가리키는 판.
 - Claude가 정했고 사용자가 읽지 않은 결정이 많다. 0006부터의 결정 파일은 `Decided by`에 누가 정했는지 적는다.
 
 ### 일할 때
 
-- 지출 상한(사용자, 2026-11-26과 11-27): OpenAI API $30, 모자라면 Anthropic API $50. 그 안에서는 묻지 않고 쓴다. 2026-11-27 저녁까지 OpenAI API $16.32를 썼고 Anthropic API는 쓰지 않았다(`.audit/delegated-run-1126-spend.tsv`, `.audit/delegated-run-1127-spend.tsv`, `.audit/delegated-run-1127b-spend.tsv`, 로컬). 이틀의 $30이 같은 주머니라는 것은 Claude의 해석이다. 실행 기록의 비용은 실제로 쓴 것보다 적을 수 있다(#193).
-- 규칙은 돌리기 전에 Issue에 적고, 첫 실행 뒤에는 바꾸지 않는다. 선에 걸린 값은 판정 없음이다(`pstack-workflow.md` "통과 규칙을 적을 때").
-- 결과 글의 표는 명령이 찍은 것을 붙인다. 결정 기록의 Codex 검토는 마지막 결과 글보다 먼저 돌린다(`pstack-workflow.md` "실제 실행의 결과를 올릴 때").
-- 실제 `audit` 실행은 `nohup`으로 떼어서, 잴 커밋의 worktree에서 돌린다. 백그라운드 명령은 2시간에 멈추고, 멈춘 `audit`은 처음부터 다시 돈다. 실행이 쓰는 작업 폴더의 코드는 고치지 않는다. 띄우는 스크립트는 `.audit/retro-1127/`(로컬)에 있다. 실행마다의 `--budget`만으로는 판 전체의 지출 상한이 지켜지지 않는다. `round.sh`에 상한을 다섯째 인자로 준다.
-- `--budget` 없는 `audit`은 멈추는 장치가 없다.
+- 지출 상한은 muninn이 쥔다. `uv run muninn spend status`가 상한과 쓴 돈을 보여 준다. 사용자가 말한 숫자는 OpenAI API $30, 모자라면 Anthropic API $50이다(2026-11-26과 11-27). 실행 기록의 비용은 실제로 쓴 것보다 적을 수 있다(#193). 장부는 답을 셀 때 적는다.
+- 실제 실행은 `devgates.round`의 판으로만 띄운다. 규칙 파일을 Issue에 얼린 뒤에 돌고, 판정은 `round read`가 낸다(`pstack-workflow.md` "문", "통과 규칙을 적을 때").
+- GitHub에 올리는 글은 `devgates.post`로 올린다. 머지는 `devgates.checks`와 `devgates.review`를 돌린 뒤 `devgates.merge`로 한다. 결정 기록의 Codex 검토는 마지막 결과 글보다 먼저 돌린다.
+- 판은 `nohup uv run python -m devgates.round start <이름> --checkout <잴 커밋의 worktree>`로 떼어서 띄운다. 백그라운드 명령은 2시간에 멈춘다. 자리는 한 번만 돌고 다시 띄우지 않는다. 실행이 쓰는 작업 폴더의 코드는 고치지 않는다. `.audit/` 아래의 옛 스크립트(`round.sh`, `drive-one.sh`)는 훅이 막는다.
+- 판의 자리는 `--budget`이 있어야 한다. 사용자가 직접 띄운 `--budget` 없는 `audit`은 상한을 넣었을 때만 멈춘다.
 - `audit`의 닫기 전 확인은 `tests/closing/`의 테스트 41개다. `uv run pytest`가 돌린다.
-- Codex 7일 사용량은 2026-11-27 17시 30분에 73%였다(11-30 16:29 초기화). 70%를 넘어서 구독 경로의 실험은 돌리지 않는다. API로 도는 실험은 계속했는데, 이것은 Claude의 해석이다(`pstack-workflow.md` "점수 실험"). 번들 `audit` 한 번이 7일 사용량을 1~2점 쓴다.
-- Codex 리뷰는 0.167.0을 경로로 부른다. PATH의 `codex`는 0.147.0이라 `gpt-6.2-sol`을 거절한다.
+- Codex 7일 사용량은 2026-11-27 23시 51분에 85%였다(11-30 16:29 초기화). 17시 30분에는 73%였고, 그 사이에 Codex 리뷰를 9번 돌렸다. 70%를 넘어서 Codex 로그인으로 도는 판은 자리를 띄우지 않는다. API로 도는 실험을 계속해도 되는지는 Claude의 해석으로 남아 있다(`pstack-workflow.md` "점수 실험"). 번들 `audit` 한 번이 7일 사용량을 1~2점 쓴다.
+- Codex 리뷰는 `devgates.review`가 가장 새 Codex를 찾아 돌린다. PATH의 `codex`는 0.147.0이라 `gpt-6.2-sol`을 거절한다.
 - 정답 훅은 Bash 명령의 글자도 본다. `benchmarks/audit`을 적은 명령이 막히면 `benchmarks.audit`으로 적는다.
-- 남은 버그: `endpoints` 노드가 가끔 엔드포인트를 훨씬 적게 낸다(#104). 짧은 목록을 돌려보내는 검사가 브랜치 `fix/endpoints-short-list-goes-back`에 있다. 저장된 결과의 재생은 통과했고, 모델 실행 27번에서는 짧은 목록이 나오지 않아 판정이 없어서 머지하지 않았다. 멈췄다 이어 돌린 노드는 첫 시도의 비용을 기록에서 잃는다(#193, 기록 양식인 결정 0006을 건드린다). #306, #308.
+- 남은 버그: `endpoints` 노드가 가끔 엔드포인트를 훨씬 적게 낸다(#104). 짧은 목록을 돌려보내는 검사가 브랜치 `fix/endpoints-short-list-goes-back`에 있다. 저장된 결과의 재생은 통과했고, 모델 실행 27번에서는 짧은 목록이 나오지 않아 판정이 없어서 머지하지 않았다. 멈췄다 이어 돌린 노드는 첫 시도의 비용을 기록에서 잃는다(#193, 기록 양식인 결정 0006을 건드린다). 일반 에이전트 노드의 실패한 호출은 청구됐을 수 있어도 장부에 남지 않는다(#320). #306, #308.
 - 가장 최근 인수인계서: `docs/handoff/`(로컬 전용). 세션을 시작하면 먼저 읽는다.
-- 모든 PR이 같은 검사를 통과해야 한다: `uv run ruff check`, `uv run ruff format --check`, `uv run mypy --strict`, `uv run lint-imports`, `uv run pytest`.
+- 모든 PR이 같은 검사를 통과해야 한다. `uv run python -m devgates.checks`가 다섯을 돌리고 기록을 남긴다: `ruff check`, `ruff format --check`, `mypy --strict`, `lint-imports`, `pytest`.
 - 설계는 초안이다: `docs/superpowers/specs/2026-11-14-muninn-design.md`. 초안의 항목은 조사를 거쳐 결정 파일이 생겨야 확정된다.
 - 확정된 결정: `docs/decisions/`. 코드를 짜기 전에 먼저 확인한다.
 - 진행 중인 조사: GitHub Issue 중 `research` 라벨.
