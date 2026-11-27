@@ -197,3 +197,41 @@ def test_a_floor_spelled_with_a_minus_after_a_comma_is_declared_as_it_is_spelled
 
     assert main(["freeze", str(path)]) == 0
     assert len(comment_calls(fake_gh)) == 1
+
+
+def test_freeze_prints_the_file_and_the_line_each_measured_number_was_found_in_before_the_comment(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = rule_with_prose(world, "The baseline scored 0.221 on the sink reading.")
+    source = tmp_path / "baseline-table.txt"
+    source.write_text("a header\nsink F3 0.221\n")
+    world.gh_posts(RULE_URL)
+    world.comment_says(path.read_text())
+
+    assert main(["freeze", str(path), "--source", str(source)]) == 0
+
+    out = capsys.readouterr().out
+    found = [line for line in out.splitlines() if "0.221" in line and f"{source}:2" in line]
+    assert len(found) == 1, out
+    assert f"{path}:1" in found[0]
+    assert out.index(found[0]) < out.index("Frozen round")
+
+
+def test_post_prints_the_file_and_the_line_each_measured_number_was_found_in_before_the_url(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    read_round(world)
+    capsys.readouterr()
+    notes = tmp_path / "notes.md"
+    notes.write_text("Found 9 of 15 on the sink reading.\n")
+    table = tmp_path / "table.txt"
+    table.write_text("a header\nvampi 9/15\n")
+    world.gh_posts(RESULT_URL)
+
+    assert main(["post", "probe-314", "--notes", str(notes), "--source", str(table)]) == 0
+
+    out = capsys.readouterr().out
+    found = [line for line in out.splitlines() if "9 of 15" in line and f"{table}:2" in line]
+    assert len(found) == 1, out
+    assert out.index(found[0]) < out.index(f"Posted: {RESULT_URL}")
+    assert (world.round_directory / "posted.txt").read_text().strip() == RESULT_URL
