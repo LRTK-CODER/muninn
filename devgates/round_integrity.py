@@ -6,6 +6,7 @@ from devgates.gh import GhError
 from devgates.paths import main_checkout
 from devgates.round_model import Manifest
 from devgates.round_post import Comment, fetch_comment, sha256_text
+from devgates.round_store import RefusedError
 
 
 def resolve(file_name: str) -> Path:
@@ -28,27 +29,24 @@ def current_hashes(manifest: Manifest) -> dict[str, str | None]:
 
 
 def integrity_problems(
-    manifest: Manifest, comment: Comment | str, hashes: Mapping[str, str | None]
+    manifest: Manifest, comment: Comment, hashes: Mapping[str, str | None]
 ) -> list[str]:
-    """Pure: what changed since the freeze. The comment is a string when it could not be read."""
+    """Pure: what changed since the freeze."""
     problems: list[str] = []
-    if isinstance(comment, str):
-        problems.append(comment)
-    else:
-        if comment.updated_at != comment.created_at:
-            problems.append(
-                f"The rule comment {manifest.comment_url} was edited after the freeze "
-                f"(created {comment.created_at}, updated {comment.updated_at})."
-            )
-        if sha256_text(comment.body) != manifest.body_sha256:
-            problems.append(
-                f"The text of the rule comment {manifest.comment_url} is not the frozen text."
-            )
-        if comment.created_at != manifest.frozen_at:
-            problems.append(
-                f"The rule comment was created at {comment.created_at}, "
-                f"not at the frozen {manifest.frozen_at}."
-            )
+    if comment.updated_at != comment.created_at:
+        problems.append(
+            f"The rule comment {manifest.comment_url} was edited after the freeze "
+            f"(created {comment.created_at}, updated {comment.updated_at})."
+        )
+    if sha256_text(comment.body) != manifest.body_sha256:
+        problems.append(
+            f"The text of the rule comment {manifest.comment_url} is not the frozen text."
+        )
+    if comment.created_at != manifest.frozen_at:
+        problems.append(
+            f"The rule comment was created at {comment.created_at}, "
+            f"not at the frozen {manifest.frozen_at}."
+        )
     for name, frozen in manifest.files.items():
         now = hashes.get(name)
         if now is None:
@@ -59,8 +57,13 @@ def integrity_problems(
 
 
 def check_integrity(manifest: Manifest) -> list[str]:
+    """What changed since the freeze. A comment that cannot be read is no finding: nothing was
+    checked, so the command is refused and decides nothing."""
     try:
-        comment: Comment | str = fetch_comment(manifest.comment_id)
+        comment = fetch_comment(manifest.comment_id)
     except GhError as error:
-        comment = f"The rule comment cannot be read from GitHub: {error}"
+        raise RefusedError(
+            f"The rule comment cannot be read from GitHub, so nothing was checked and nothing "
+            f"was decided or stored. Try again when GitHub can be reached. {error}"
+        ) from error
     return integrity_problems(manifest, comment, current_hashes(manifest))
