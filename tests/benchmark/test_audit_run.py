@@ -12,8 +12,10 @@ from benchmark.audit_run_support import (
     OTHER_RUN_ID,
     RUN_ID,
     Sub,
+    ToolCall,
     deferred_unit,
     record_audit_run,
+    reply_path,
 )
 from benchmarks.audit.facts import (
     AuditRunError,
@@ -208,6 +210,67 @@ def test_a_hunter_that_was_refused_for_the_time_is_in_no_phase_and_does_not_shor
         "record verification",
     ]
     assert run.after_last_subagent_seconds == 75
+
+
+def test_a_sub_agent_started_by_spawn_subagent_is_not_a_verifier_of_a_tool(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    subs = (
+        Sub("candidate-verifier-1", 100, 160),
+        Sub("candidate-verifier-2", 100, 170),
+        Sub("candidate-verifier-3", 300, 400, manual=True),
+        Sub("record-verifier-email", 500, 560, manual=True),
+    )
+    record_audit_run(store, tmp_path, subs=subs)
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert run.subagents == 4
+    assert run.candidate_verifiers == VerifierUse(verifiers=2, seconds=70)
+    assert run.record_verifiers is None
+
+
+def test_a_run_with_no_call_of_a_verifier_tool_has_no_verifier_rows(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    subs = (Sub("candidate-verifier-1", 100, 160), Sub("record-verifier-1", 200, 260))
+    record_audit_run(store, tmp_path, subs=subs, calls=())
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert (run.candidate_verifiers, run.record_verifiers) == (None, None)
+
+
+def test_the_verifiers_that_a_cut_answer_leaves_out_are_found_by_when_they_started(
+    store: LocalRunStore, tmp_path: Path
+) -> None:
+    subs = (
+        Sub("candidate-verifier-1", 100, 160),
+        Sub("candidate-verifier-2", 101, 170),
+        Sub("candidate-verifier-3", 102, 180),
+        Sub("candidate-verifier-4", 103, 175, manual=True),
+        Sub("candidate-verifier-5", 400, 450),
+    )
+    answer = (
+        "verify_candidates: 3 verifiers ran: 3 applied\n"
+        f"fp-1 | candidate-verifier-1 | applied | {reply_path('candidate-verifier-1')}\n"
+        "left out, no action needed: 2 applied"
+    )
+    calls = (
+        ToolCall("verify_candidates", {"prompt": "verify"}, 95, 185, answer),
+        ToolCall(
+            "spawn_subagent",
+            {"prompt": "check", "agent_id": "candidate-verifier-4"},
+            102,
+            175,
+            "{}",
+        ),
+    )
+    record_audit_run(store, tmp_path, subs=subs, calls=calls)
+
+    run = read_audit_run(store, RUN_ID)
+
+    assert run.candidate_verifiers == VerifierUse(verifiers=3, seconds=80)
 
 
 def test_a_sub_agent_without_an_id_is_in_no_verifier_row_and_in_the_count(
