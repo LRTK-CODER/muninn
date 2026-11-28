@@ -35,6 +35,11 @@ RECORDING = (
     "usable result, set the unit back to planned as the skill says and give it to a new hunter "
     "with a new agent_id."
 )
+RECORDING_BY_MUNINN = (
+    "Record the result of each in_progress unit's agent in the ledger. Where that agent gave no "
+    "usable result, set the unit back to planned as the skill says and call hunt_units to start "
+    "a hunter for it again."
+)
 VALIDATING = (
     "Validate each fingerprint with no record as the skill's Phase 3 says: give the candidate to "
     "a fresh "
@@ -67,8 +72,8 @@ def work_message(
 ) -> str:
     """The next task for a main agent that stopped with work still open. It has a step for each
     kind of work that is listed. When muninn keeps the ledger, the step for a fingerprint with no
-    record names verify_candidates, and when muninn starts the hunters, the step for a planned
-    unit names hunt_units."""
+    record names verify_candidates, and when muninn starts the hunters, the steps for a planned
+    unit and for an in_progress unit name hunt_units."""
     steps = []
     if ARCHITECTURE_FILE in work.missing:
         steps.append(RECONNAISSANCE)
@@ -77,7 +82,7 @@ def work_message(
     if any(unit.status == "planned" for unit in work.units):
         steps.append(HUNTING_BY_MUNINN if muninn_starts_hunters else HUNTING)
     if any(unit.status == "in_progress" for unit in work.units):
-        steps.append(RECORDING)
+        steps.append(RECORDING_BY_MUNINN if muninn_starts_hunters else RECORDING)
     if work.fingerprints:
         steps.append(VALIDATING_KEPT if muninn_keeps_ledger else VALIDATING)
     if (

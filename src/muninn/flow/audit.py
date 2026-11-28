@@ -50,6 +50,7 @@ from muninn.flow.audit_check import (
 )
 from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
 from muninn.flow.audit_work import (
+    HUNTING_BY_MUNINN,
     MAX_IDLE_WORK_ROUNDS,
     MAX_WORK_ROUNDS,
     last_work_message,
@@ -1192,7 +1193,15 @@ def _critic_section(source: Path) -> tuple[int, int | None]:
     return first + 1, after
 
 
-def _critic_correction(reply: _CriticReply, round_number: int, rounds: int) -> str:
+def _critic_correction(
+    reply: _CriticReply, round_number: int, rounds: int, *, muninn_starts_hunters: bool = False
+) -> str:
+    hunting = (
+        HUNTING_BY_MUNINN
+        if muninn_starts_hunters
+        else "Start a hunter sub-agent for each planned unit, or for closely related units, and "
+        "record each hunter's result in the ledger."
+    )
     return (
         "muninn ran the final coverage critic after you stopped, and the critic did not accept "
         f"the coverage. Its reply:\n\n{reply.text}\n\n"
@@ -1201,8 +1210,7 @@ def _critic_correction(reply: _CriticReply, round_number: int, rounds: int) -> s
         "Derive its id with the coverage_id tool. A unit that is outside the review scope of this "
         "audit, or outside the source boundary, goes in as out_of_scope with the critic's reason "
         "instead, and gets no hunter.\n"
-        "- Start a hunter sub-agent for each planned unit, or for closely related units, and "
-        "record each hunter's result in the ledger.\n"
+        f"- {hunting}\n"
         "- Validate any candidate as the skill says.\n"
         "- Handle each id in reassign_ids as the skill says.\n"
         "- Finish again. muninn runs the critic again after you stop.\n\n"
@@ -1333,7 +1341,14 @@ class _StopGate:
                 check = self._end_with_critic_not_clean(check, reply, corrections)
                 return self._ended(check, work_rounds, corrections, reply)
             corrections += 1
-            check = self._send(_critic_correction(reply, corrections, self._rounds))
+            check = self._send(
+                _critic_correction(
+                    reply,
+                    corrections,
+                    self._rounds,
+                    muninn_starts_hunters=self._task.node.hunters == "muninn",
+                )
+            )
 
     def _read_work(self) -> OpenWork:
         if self._subagents.main_stopped():
