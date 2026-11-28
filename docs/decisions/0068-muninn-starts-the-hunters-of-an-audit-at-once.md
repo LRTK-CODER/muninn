@@ -9,8 +9,8 @@
 
 An `audit` node gets the flow option `hunters`, `agent` (the default) or `muninn`. `muninn` needs `bookkeeping: muninn`. With it:
 
-- The main agent gets `hunt_units`. It takes one prompt and attachments, starts one `general` hunter for each `planned` unit in the order of the ledger, and runs them together up to `max_subagents`. muninn adds the hunter's agent ID and the unit's assignment from the ledger to each prompt. Each hunter goes down the path of `spawn_subagent` with `units`: the unit is claimed, the reply is checked and applied, and the tool returns one summary.
-- `spawn_subagent` takes no `units`, so a hunter starts through `hunt_units` only.
+- The main agent gets `hunt_units`. It takes one prompt and attachments, starts one `general` hunter for each `planned` unit in the order the units were added, and runs them together up to `max_subagents`. muninn adds the hunter's agent ID and the unit's assignment from the ledger to each prompt. Each hunter goes down the path of `spawn_subagent` with `units`: the unit is claimed, the reply is checked and applied, and the tool returns one summary.
+- `spawn_subagent` takes no `units`. A hunter whose unit muninn claims and whose reply muninn applies starts through `hunt_units` only.
 - `hunt_units` takes no list of units. The main agent defers a unit it does not want hunted.
 
 The main agent still decides what is planned and when a wave starts. muninn now decides how the units are split among the hunters and which wait for a slot, which 0061 left with the main agent. The design is `docs/superpowers/specs/2026-11-28-audit-hunters-at-once-design.md`. No bundled flow takes the option now. Section 6 of the design has the rounds that come first.
@@ -26,4 +26,5 @@ The main agent still decides what is planned and when a wave starts. muninn now 
 
 - One hunter runs for each unit. The ledgers of the two API runs hold 22 and 21 units, where the Codex runs started 4, 3 and 2 hunters and the API runs 16 and 7. How much more subscription usage a run takes was not measured.
 - The main agent no longer writes a prompt for each hunter. The unit's entry in the ledger carries the assignment.
-- muninn does not know the skill's priority order. When the hunting limit cuts a wave, the units that are last in the ledger are deferred.
+- muninn does not know the skill's priority order. When the hunting limit cuts a wave, the units that were added last are deferred.
+- `apply_reply` still applies a hunter's reply of a sub-agent that the main agent started with `spawn_subagent`. That path is not closed.
