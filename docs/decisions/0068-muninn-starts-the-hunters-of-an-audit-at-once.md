@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-28
 - Issue: #306
-- Decided by: The user decided to build it. On 2026-11-28 Claude asked whether muninn should start the hunters of the bundled `audit` at once and recommended it, and the user answered yes. The shape of the tool, the option and the order are Claude's, and the user has not read this text.
+- Decided by: The user decided to build it. On 2026-11-28 Claude asked whether muninn should start the hunters of the bundled `audit` at once and recommended it, and the user answered with four times the Korean letter that stands for yes. Claude reads that as yes to this one question and to nothing else. The shape of the tool, the option and the order are Claude's, and the user has not read this text.
 
 ## Decision
 
