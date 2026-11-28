@@ -31,6 +31,7 @@ from muninn.core.models import Run, RunStatus
 from muninn.flow.audit import run_audit
 from muninn.flow.hunters import NO_UNIT, Hunters
 from muninn.flow.hunting import HUNTING_TIME_OVER
+from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS
 
 FIFTH_REFS = {
     "surface": "src/reports.ts#GET /reports",
@@ -210,7 +211,7 @@ def test_the_summary_names_each_unit_with_its_hunter_and_the_line_about_the_time
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     reply = tool_reply(env, 2)
-    assert reply.splitlines()[0] == "hunt_units: 5 hunters ran, one for each planned unit"
+    assert reply.splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
     for number in range(1, 6):
         assert (
             f"u{number} | hunter-{number}\napplied the reply of hunter-{number} to 1 unit:" in reply
@@ -387,7 +388,7 @@ def test_a_planned_again_unit_is_hunted_by_the_next_call(env: Env) -> None:
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert statuses(env, run) == ["covered"] * 5
     again = tool_reply(env, 3)
-    assert again.splitlines()[0] == "hunt_units: 1 hunter ran, one for each planned unit"
+    assert again.splitlines()[0] == "hunt_units: 1 unit planned, 1 hunter ran"
     assert "u3 | hunter-6" in again
 
 
@@ -564,8 +565,118 @@ def test_two_calls_in_one_reply_give_no_unit_two_hunters(
     assert len(env.requests("general")) == 5
     replies = sorted(reply.text for reply in tool_outputs(env.requests("main")[2].messages)[-2:])
     assert NO_UNIT in replies
-    assert sum(reply.startswith("hunt_units: 5 hunters ran") for reply in replies) == 1
+    assert (
+        sum(reply.startswith("hunt_units: 5 units planned, 5 hunters ran") for reply in replies)
+        == 1
+    )
     assert sorted(str(agent) for agent in owners(env, run).values()) == [
         f"hunter-{n}" for n in range(1, 6)
     ]
     assert statuses(env, run) == ["covered"] * 5
+
+
+def long_hardening(label: str) -> list[str]:
+    return [f"{label} entry {number}: " + "x" * 2_900 for number in range(2)]
+
+
+def hardening_hunter(long_for: Sequence[str], failing: str | None = None) -> Turn:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        agent = agent_of(messages)
+        if agent == failing:
+            raise ModelCallError("API call failed: the model is overloaded\nsecond line")
+        entry = hunter_entry(unit_of(messages), agent_id=agent)
+        reply = hunter_reply([entry], hardening=long_hardening(agent) if agent in long_for else [])
+        return text(json.dumps(reply))
+
+    return answer
+
+
+@needs_node
+def test_a_call_whose_hunters_report_long_entries_stays_within_the_limit_and_keeps_each_unit(
+    env: Env,
+) -> None:
+    agents = [f"hunter-{number}" for number in range(1, 6)]
+    env.script.sub = hardening_hunter(agents, failing="hunter-3")
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    assert len(reply) <= MAX_REPORTED_CHARACTERS
+    assert reply.splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
+    blocks = {block.splitlines()[0]: block for block in reply.split("\n\n")}
+    for number in range(1, 6):
+        assert f"u{number} | hunter-{number}" in blocks, f"unit {number} keeps its line"
+    for number in (1, 2, 4, 5):
+        block = blocks[f"u{number} | hunter-{number}"]
+        assert block.splitlines()[1] == f"applied the reply of hunter-{number} to 1 unit:"
+        assert "more characters left out" in block, f"the part of unit {number} says it was cut"
+        assert f"the whole reply is /replies/hunter-{number}.json" in block
+    failed = blocks["u3 | hunter-3"]
+    assert "error: the sub-agent failed: API call failed: the model is overloaded" in failed
+    assert "u3 planned again with no owner" in failed
+    assert "left out" not in failed
+    assert "Call hunt_units again" in reply
+    assert reply.splitlines()[-1].startswith("hunting time left:")
+
+
+@needs_node
+def test_a_call_whose_parts_fit_cuts_nothing(env: Env) -> None:
+    agents = ["hunter-1", "hunter-2", "hunter-3"]
+    env.script.sub = hardening_hunter(agents)
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    assert 6_000 < len(reply) <= MAX_REPORTED_CHARACTERS
+    assert "left out" not in reply
+    for agent in agents:
+        for entry in long_hardening(agent):
+            assert f"- {entry}" in reply, f"{agent} keeps its whole entry"
+
+
+@needs_node
+def test_a_hunter_that_fails_after_the_hunting_time_gets_no_call_again_note(
+    env: Env, clock: Clock
+) -> None:
+    together = threading.Barrier(5, timeout=5)
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        together.wait()
+        if agent_of(messages) == "hunter-3":
+            clock.pass_minutes(11)
+            raise ModelCallError("API call failed: the model is overloaded")
+        return covers(messages)
+
+    env.script.sub = answer
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env, max_subagents=5, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    assert "Call hunt_units again" not in reply
+    assert reply.splitlines()[-1].startswith("the hunting time of 10 minutes is over")
+    assert "hunting time left" not in reply
+
+
+@needs_node
+def test_the_head_line_counts_the_hunters_the_hunting_time_stopped_as_not_started(
+    env: Env, clock: Clock
+) -> None:
+    def slow(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return covers(messages)
+
+    env.script.sub = slow
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env, max_subagents=1, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert tool_reply(env, 2).splitlines()[0] == (
+        "hunt_units: 5 units planned, 1 hunter ran, 4 not started"
+    )
