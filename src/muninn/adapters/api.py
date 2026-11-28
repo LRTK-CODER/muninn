@@ -1,6 +1,6 @@
-import json
 import os
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -66,47 +66,68 @@ def _failed_response(error: ValueError) -> ResponseFailedError | None:
     return ResponseFailedError(error.args[0].code, error.args[0].message)
 
 
-def _raise_if_unreadable(error: Exception) -> None:
-    """Raise a core error when the provider answered and the reply could not be read, so the call
-    may have been billed. LangChain's OpenAI model attaches the HTTP response to any error that
-    comes after the reply arrived. Its Anthropic model attaches nothing, so a JSON decode error is
-    told by its class. An error with neither came from before the request was sent."""
-    if getattr(error, "response", None) is None and not isinstance(error, json.JSONDecodeError):
-        return
-    raise ModelCallError(f"API call failed: the reply could not be read ({error})") from error
+def _unreadable(error: Exception) -> ModelCallError:
+    return ModelCallError(f"API call failed: the reply could not be read ({error})")
 
 
 def _raise_if_failed_or_unreadable(error: Exception) -> None:
     """For the OpenAI model, on both ways of calling it: a response the API answered as failed
-    keeps the provider's code, and any other error after the reply arrived is a reply that could
-    not be read."""
+    keeps the provider's code. LangChain's OpenAI model attaches the HTTP response to any other
+    error that comes after the reply arrived, so that is a reply that could not be read. An error
+    with no response came from before the request was sent."""
     if isinstance(error, ValueError) and (failed := _failed_response(error)) is not None:
         raise ModelCallError(f"API call failed: {failed}") from failed
-    _raise_if_unreadable(error)
+    if getattr(error, "response", None) is not None:
+        raise _unreadable(error) from error
+
+
+_PROVIDER_ANSWERED: ContextVar[bool] = ContextVar("provider_answered", default=False)
 
 
 class ApiChatAnthropic(ChatAnthropic):
-    """ChatAnthropic with provider errors mapped to core errors."""
+    """ChatAnthropic with provider errors mapped to core errors.
+
+    LangChain's Anthropic model attaches nothing to an error that comes after the reply arrived,
+    so the model notes in `_PROVIDER_ANSWERED` that `_create` or `_acreate` returned. The note
+    belongs to one call, because one model object serves several calls at once."""
 
     key_variable: ClassVar[str] = "ANTHROPIC_API_KEY"
 
+    def _create(self, payload: dict[str, Any]) -> Any:
+        raw_response = super()._create(payload)
+        _PROVIDER_ANSWERED.set(True)
+        return raw_response
+
+    async def _acreate(self, payload: dict[str, Any]) -> Any:
+        raw_response = await super()._acreate(payload)
+        _PROVIDER_ANSWERED.set(True)
+        return raw_response
+
     def _generate(self, *args: Any, **kwargs: Any) -> ChatResult:
+        token = _PROVIDER_ANSWERED.set(False)
         try:
             return super()._generate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
         except Exception as error:
-            _raise_if_unreadable(error)
+            if _PROVIDER_ANSWERED.get():
+                raise _unreadable(error) from error
             raise
+        finally:
+            _PROVIDER_ANSWERED.reset(token)
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
+        token = _PROVIDER_ANSWERED.set(False)
         try:
             return await super()._agenerate(*args, **kwargs)
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
         except Exception as error:
-            _raise_if_unreadable(error)
+            if _PROVIDER_ANSWERED.get():
+                raise _unreadable(error) from error
             raise
+        finally:
+            _PROVIDER_ANSWERED.reset(token)
 
 
 class ApiChatOpenAI(ChatOpenAI):
