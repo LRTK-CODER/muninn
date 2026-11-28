@@ -26,5 +26,6 @@ The main agent still decides what is planned and when a wave starts. muninn now 
 
 - One hunter runs for each unit. The ledgers of the two API runs hold 22 and 21 units, where the Codex runs started 4, 3 and 2 hunters and the API runs 16 and 7. How much more subscription usage a run takes was not measured.
 - The main agent no longer writes a prompt for each hunter. The unit's entry in the ledger carries the assignment.
-- muninn does not know the skill's priority order. When the hunting limit cuts a wave, the units that were added last are deferred.
+- muninn does not know the skill's priority order. When the hunting limit cuts a wave, the hunters that have not started do not start, and those are the units that were added last. Hunters that start at the moment the limit ends are cut in no fixed order.
+- A sub-agent that the main agent starts by hand with an ID of the form `hunter-<n>`, in the same reply as `hunt_units`, can take an ID the tool had picked. That hunter does not start, its unit stays planned, and the reply of the tool says so.
 - `apply_reply` still applies a hunter's reply of a sub-agent that the main agent started with `spawn_subagent`. That path is not closed.
