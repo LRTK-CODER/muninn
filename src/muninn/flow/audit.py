@@ -140,7 +140,7 @@ requires. No other code runs."""
 
 REPLIES = "/replies"
 
-BOOKKEEPING_NOTICE = f"""
+BOOKKEEPING_HEAD = f"""
 
 In this audit muninn keeps {OUTPUT}/coverage-ledger.json and {OUTPUT}/findings.json. \
 write_file and edit_file refuse both. Read them with read_file or ledger_overview, and change \
@@ -173,7 +173,9 @@ decides no verdict. A reply that is not applied is kept at the path in the summa
 muninn keeps the last reply of each sub-agent that you started with an agent_id, in {REPLIES}, a \
 fourth folder that only you can see, read-only. A reply that is one JSON value is \
 {REPLIES}/<agent_id>.json, pretty-printed, and any other reply is {REPLIES}/<agent_id>.md. Read \
-it with read_file, or attach it, or a range of its lines, to another sub-agent.
+it with read_file, or attach it, or a range of its lines, to another sub-agent."""
+
+SPAWN_UNITS_NOTICE = """
 
 spawn_subagent also takes units: handles or coverage_ids of planned units, with an agent_id. \
 muninn marks them in_progress for that agent before it starts. When the sub-agent returns, \
@@ -184,6 +186,31 @@ still wrong goes back to planned. muninn applies the reply and gives you the sum
 path of the whole reply, not the reply itself. A sub-agent that fails puts its units back to \
 planned. A sub-agent started without units gives you its whole reply, and you apply it with \
 apply_reply."""
+
+BOOKKEEPING_NOTICE = BOOKKEEPING_HEAD + SPAWN_UNITS_NOTICE
+
+HUNT_UNITS_NOTICE = """
+
+hunt_units starts one general hunter, agent_id hunter-<n>, for each unit that is planned, runs \
+them together, and returns one summary with a part for each: the unit's handle, the hunter's \
+agent_id and what muninn did with its reply. You give it the prompt and the attachments that all \
+hunters share, and muninn adds each hunter's agent_id, its unit from the ledger and the shape of \
+its reply. It takes no list of units: defer a unit with update_unit before the call when no \
+hunter should start for it, and plan a unit again with reassign_unit to have the next call hunt \
+it. muninn marks a hunter's unit in_progress for that hunter before it starts. When a hunter \
+returns, muninn reads its reply as the hunter's reply for that unit: it must name the unit once \
+and no other. A reply that cannot be applied goes back to the hunter, twice at most, and then a \
+unit that is still wrong goes back to planned. muninn applies the reply and gives you the \
+summary and the path of the whole reply, not the reply itself. A hunter that fails puts its unit \
+back to planned. spawn_subagent takes no units, so a hunter starts only through hunt_units. A \
+sub-agent that spawn_subagent starts gives you its whole reply, and you apply it with \
+apply_reply."""
+
+
+def bookkeeping_notice(hunters: str) -> str:
+    """What the main agent is told about the tools of the ledger, and how a hunter starts."""
+    return BOOKKEEPING_HEAD + (HUNT_UNITS_NOTICE if hunters == "muninn" else SPAWN_UNITS_NOTICE)
+
 
 STOP_NOTICE = f"""
 
@@ -400,9 +427,9 @@ def run_audit(  # noqa: PLR0913
     subagents = _Subagents(task, engine, meter, save_subagent, ledger, replies, hunting)
     instructions = MAIN_INSTRUCTIONS.format(skill=task.skill_root, limit=task.node.max_subagents)
     if ledger is not None:
-        instructions += BOOKKEEPING_NOTICE
+        instructions += bookkeeping_notice(task.node.hunters)
     if hunting is not None:
-        instructions += hunting_notice(hunting.minutes)
+        instructions += hunting_notice(hunting.minutes, hunters=task.node.hunters)
     watch = _ReportWatch(task.output) if task.node.critic_rounds > 0 else None
     if watch is not None:
         instructions += STOP_NOTICE
@@ -1284,8 +1311,15 @@ class _StopGate:
                     return self._ended(check, work_rounds, corrections, reply)
                 work_rounds += 1
                 listed = work.keys
-                keeps = self._task.node.bookkeeping == "muninn"
-                check = self._send(work_message(work, work_rounds, muninn_keeps_ledger=keeps))
+                node = self._task.node
+                check = self._send(
+                    work_message(
+                        work,
+                        work_rounds,
+                        muninn_keeps_ledger=node.bookkeeping == "muninn",
+                        muninn_starts_hunters=node.hunters == "muninn",
+                    )
+                )
                 continue
             listed = None
             idle = 0

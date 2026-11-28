@@ -25,6 +25,11 @@ HUNTING = (
     "Start a hunter sub-agent for each planned unit, or for closely related units, with "
     "spawn_subagent and an agent_id, and record each hunter's result in the ledger."
 )
+HUNTING_BY_MUNINN = (
+    "Call hunt_units with the hunter's prompt. It starts one hunter for each planned unit and "
+    "applies the reply of each. Defer a planned unit that needs no hunter before the call, and "
+    "deal with each part of its summary that reports a hunter that failed."
+)
 RECORDING = (
     "Record the result of each in_progress unit's agent in the ledger. Where that agent gave no "
     "usable result, set the unit back to planned as the skill says and give it to a new hunter "
@@ -53,17 +58,24 @@ FINGERPRINTS_REST = (
 FINISHING = "Finish again. muninn reads the output folder again after you stop."
 
 
-def work_message(work: OpenWork, round_number: int, *, muninn_keeps_ledger: bool = False) -> str:
+def work_message(
+    work: OpenWork,
+    round_number: int,
+    *,
+    muninn_keeps_ledger: bool = False,
+    muninn_starts_hunters: bool = False,
+) -> str:
     """The next task for a main agent that stopped with work still open. It has a step for each
     kind of work that is listed. When muninn keeps the ledger, the step for a fingerprint with no
-    record names verify_candidates."""
+    record names verify_candidates, and when muninn starts the hunters, the step for a planned
+    unit names hunt_units."""
     steps = []
     if ARCHITECTURE_FILE in work.missing:
         steps.append(RECONNAISSANCE)
     if MISSING_UNITS in work.missing:
         steps.append(SEEDING)
     if any(unit.status == "planned" for unit in work.units):
-        steps.append(HUNTING)
+        steps.append(HUNTING_BY_MUNINN if muninn_starts_hunters else HUNTING)
     if any(unit.status == "in_progress" for unit in work.units):
         steps.append(RECORDING)
     if work.fingerprints:

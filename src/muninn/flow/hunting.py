@@ -133,7 +133,7 @@ HUNTING_NOTICE = """
 This audit has a hunting time of {minutes} minutes, counted from the start of the audit. \
 ledger_overview and the summary of a hunter say how much of it is left. When it is over, muninn \
 does this itself:
-- spawn_subagent refuses a call that gives units. A hunter that is running ends as before.
+- {refuses}. A hunter that is running ends as before.
 - muninn defers every planned unit with the reason {reason} each time it handles a ledger tool \
 call, and a unit that add_units adds later is deferred at once. After you stop, it defers a unit \
 that is in_progress too.
@@ -144,6 +144,14 @@ replies of verifiers.
 The result of the audit says that the limit was reached and how many units are deferred for it."""
 
 
-def hunting_notice(minutes: float) -> str:
-    """The part of the main agent's instructions that says what muninn does at the limit."""
-    return HUNTING_NOTICE.format(minutes=_minutes_text(minutes), reason=HUNTING_TIME_OVER)
+def hunting_notice(minutes: float, *, hunters: str = "agent") -> str:
+    """The part of the main agent's instructions that says what muninn does at the limit. With
+    `hunters` muninn, the hunters start through hunt_units, so that is the tool that refuses."""
+    refuses = (
+        "hunt_units starts no hunter"
+        if hunters == "muninn"
+        else "spawn_subagent refuses a call that gives units"
+    )
+    return HUNTING_NOTICE.format(
+        minutes=_minutes_text(minutes), reason=HUNTING_TIME_OVER, refuses=refuses
+    )
