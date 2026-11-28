@@ -68,20 +68,31 @@ def address_without_scheme() -> ModelCallError:
     return on_the_wire(httpx2.UnsupportedProtocol("the request URL has no http:// or https://"))
 
 
-def reply_that_cannot_be_read() -> Exception:
+def reply_that_cannot_be_read_by_openai() -> Exception:
     cut_off = Reply(200, b'{"id": "resp_1", "object": "response", "outp', "application/json")
+    return error_of_the_adapter("openai", cut_off, "{url}/v1")
+
+
+def reply_that_cannot_be_read_by_anthropic() -> Exception:
+    return error_of_the_adapter("anthropic", Reply(200, b"{}", "application/json"), "{url}")
+
+
+def error_of_the_adapter(provider: str, reply: Reply, base_url: str) -> Exception:
+    variable = f"{provider.upper()}_API_KEY"
     with fake_api() as server:
-        server.replies.append(cut_off)
-        provider = ApiProvider(
-            "openai",
+        server.replies.append(reply)
+        api = ApiProvider(
+            provider,
             home=Path("unused-home"),
-            environ={"OPENAI_API_KEY": "not-a-real-key"},
-            base_url=f"{server.url}/v1",
+            environ={variable: "not-a-real-key"},
+            base_url=base_url.format(url=server.url),
         )
-        model = provider.chat_model(ModelSpec.parse("openai:gpt-fake")).model
-        with pytest.raises((ModelCallError, ValueError), match=r"reply|Unterminated") as caught:
+        model = api.chat_model(ModelSpec.parse(f"{provider}:model-fake")).model
+        try:
             model.invoke([HumanMessage("hi")])
-    return caught.value
+        except Exception as error:  # noqa: BLE001
+            return error
+    pytest.fail("the call did not fail")
 
 
 def fail_node(model: ScriptedChatModel, prompt: str, site: str, error: Exception) -> None:
@@ -169,8 +180,15 @@ def test_a_read_timeout_of_a_call_billed_to_an_api_leaves_a_line_of_unknown_cost
 
 
 @pytest.mark.parametrize("site", [TOOL_CALLS, STRUCTURED_ANSWER])
-def test_a_200_reply_that_cannot_be_read_leaves_a_line_of_unknown_cost(env: Env, site: str) -> None:
-    fail_node(env.model, "LIST", site, reply_that_cannot_be_read())
+@pytest.mark.parametrize(
+    "unreadable",
+    [reply_that_cannot_be_read_by_openai, reply_that_cannot_be_read_by_anthropic],
+    ids=["openai", "anthropic"],
+)
+def test_a_200_reply_that_cannot_be_read_leaves_a_line_of_unknown_cost(
+    env: Env, site: str, unreadable: Any
+) -> None:
+    fail_node(env.model, "LIST", site, unreadable())
 
     run = env.start()
 

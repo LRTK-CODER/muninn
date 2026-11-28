@@ -18,6 +18,7 @@ from fake_api import (
     fake_api,
     openai_failed_reply,
     openai_reply,
+    openai_text_reply,
 )
 from fake_codex import Reply
 from folder_cases import list_files_tool, list_with_unencodable_name, strings_in
@@ -383,13 +384,84 @@ def test_a_response_the_api_answered_as_failed_keeps_the_providers_code_and_cost
     assert not may_have_been_billed(caught.value), "a failed response carries the provider's code"
 
 
+UNREADABLE_BODIES = {
+    "{}": Reply(200, b"{}", "application/json"),
+    "[]": Reply(200, b"[]", "application/json"),
+    "null": Reply(200, b"null", "application/json"),
+    "a string": Reply(200, b'"text"', "application/json"),
+    "a number": Reply(200, b"42", "application/json"),
+    "an HTML page": Reply(200, b"<html><body>gateway</body></html>", "text/html"),
+    "bytes that are not UTF-8": Reply(200, b"\xff\xfe\xfa", "application/json"),
+}
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+@pytest.mark.parametrize("body", UNREADABLE_BODIES.values(), ids=UNREADABLE_BODIES.keys())
+def test_a_200_reply_from_anthropic_that_cannot_be_read_may_have_been_billed(
+    body: Reply, way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(body)
+
+    with pytest.raises(ModelCallError, match="reply could not be read") as caught:
+        way("anthropic", server)
+
+    assert may_have_been_billed(caught.value), "the provider answered, so the call may be billed"
+    assert len(server.requests) == 1
+
+
+def invoke_with_bad_argument(chat: Any) -> Any:
+    return chat.invoke([HumanMessage("hi")], tool_choice=object())
+
+
+def ainvoke_with_bad_argument(chat: Any) -> Any:
+    return asyncio.run(chat.ainvoke([HumanMessage("hi")], tool_choice=object()))
+
+
+WAYS_OF_ASKING_WITH_A_BAD_ARGUMENT = [invoke_with_bad_argument, ainvoke_with_bad_argument]
+
+
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
+@pytest.mark.parametrize("way", WAYS_OF_ASKING_WITH_A_BAD_ARGUMENT, ids=["sync", "async"])
 def test_an_error_with_no_reply_behind_it_passes_the_adapter_unchanged(
-    name: str, server: FakeApi
+    name: str, way: Callable[[Any], Any], server: FakeApi
 ) -> None:
     chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
 
     with pytest.raises(TypeError, match="not JSON serializable"):
-        chat.model.invoke([HumanMessage("hi")], tool_choice=object())
+        way(chat.model)
 
     assert server.requests == [], "the request was never sent"
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+@pytest.mark.parametrize("way", WAYS_OF_ASKING_WITH_A_BAD_ARGUMENT, ids=["sync", "async"])
+def test_a_call_that_was_answered_does_not_make_the_next_call_with_a_bad_argument_a_reply_error(
+    name: str, way: Callable[[Any], Any], server: FakeApi
+) -> None:
+    server.replies.append(
+        anthropic_text_reply("done") if name == "anthropic" else openai_text_reply("done")
+    )
+    chat = provider_for(name, server).chat_model(ModelSpec.parse(f"{name}:claude-fake"))
+    chat.model.invoke([HumanMessage("hi")])
+
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        way(chat.model)
+
+    assert len(server.requests) == 1, "only the first call reached the server"
+
+
+def test_two_calls_at_once_on_one_model_are_told_apart(server: FakeApi) -> None:
+    server.replies.append(UNREADABLE_BODIES["{}"])
+    chat = provider_for("anthropic", server).chat_model(ModelSpec.parse("anthropic:claude-fake"))
+
+    async def both() -> tuple[Any, Any]:
+        answered = chat.model.ainvoke([HumanMessage("hi")])
+        never_sent = chat.model.ainvoke([HumanMessage("hi")], tool_choice=object())
+        return await asyncio.gather(answered, never_sent, return_exceptions=True)
+
+    answered, never_sent = asyncio.run(both())
+
+    assert isinstance(answered, ModelCallError), f"the answered call raised {answered!r}"
+    assert may_have_been_billed(answered), "the provider answered the first call"
+    assert isinstance(never_sent, TypeError), f"the call never sent raised {never_sent!r}"
+    assert len(server.requests) == 1
