@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from langchain_core.tools import BaseTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from muninn.core.ledger import EVIDENCE_FIELDS, Unit
 from muninn.core.results import plural
@@ -26,6 +27,15 @@ RETRY_NOTE = (
     "A unit whose hunter failed is planned again with no owner. Call hunt_units again to start a "
     "fresh hunter for each unit that is planned."
 )
+NO_UNITS_FOR_HUNT = (
+    "hunt_units takes no units: it starts a hunter for every planned unit. To give a unit no "
+    "hunter, defer it with update_unit before the call."
+)
+NO_UNITS_FOR_SPAWN = (
+    "spawn_subagent takes no units here, because muninn starts the hunters. The tool that does "
+    f"it is {HUNT_TOOL}."
+)
+_LEFT_OUT = "{count} left out to keep this reply within the limit: ledger_overview shows the units"
 _UNIT_FIELDS_LEFT_OUT = ("status", "agent_id", *EVIDENCE_FIELDS)
 
 
@@ -35,6 +45,11 @@ class Hunted(Started, Protocol):
 
     @property
     def refused(self) -> bool: ...
+
+    @property
+    def started(self) -> bool:
+        """Whether a sub-agent was started for the hunter, whatever became of it."""
+        ...
 
 
 class Subagents(Protocol):
@@ -59,6 +74,19 @@ class Subagents(Protocol):
         ...
 
 
+def refuse_units(data: Any, message: str) -> Any:
+    """Refuse a call that gives `units` with `message`: the schema shown to the model has no such
+    argument, and validation would otherwise drop it and start work the call did not ask for. The
+    refusal is an error located at `units`, since the tool node leaves out an error with no
+    location when it tells the model what to fix."""
+    if isinstance(data, dict) and data.get("units") is not None:
+        refusal = InitErrorDetails(
+            type=PydanticCustomError("units_refused", message), loc=("units",), input=data["units"]
+        )
+        raise ValidationError.from_exception_data("arguments", [refusal])
+    return data
+
+
 class HuntArguments(BaseModel):
     prompt: str = Field(
         description="The task every hunter gets, as the skill's hunter prompt says. muninn adds "
@@ -69,6 +97,11 @@ class HuntArguments(BaseModel):
         description="Files, or line ranges of files, whose text muninn appends once to the "
         "prompt of every hunter, as spawn_subagent does.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_units(cls, data: Any) -> Any:
+        return refuse_units(data, NO_UNITS_FOR_HUNT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +121,7 @@ class _Part:
     rest: str
     where: str | None
     cut_last: bool
+    ran_and_failed: bool
 
     def text(self, cap: int) -> str:
         """The part with at most `cap` characters of the rest. A cut says how many characters it
@@ -198,37 +232,47 @@ class Hunters:
         )
 
     def _summary(self, ran: Sequence[_Ran], notes: Sequence[str]) -> str:
-        started = sum(not item.hunted.refused for item in ran)
+        started = sum(item.hunted.started for item in ran)
         head = f"{HUNT_TOOL}: {plural(len(ran), 'unit')} planned, {plural(started, 'hunter')} ran"
         if started < len(ran):
             head += f", {len(ran) - started} not started"
         parts = [self._part(item) for item in ran]
-        over = self._hunting is not None and self._hunting.over()
-        refused = [item.hunted for item in ran if item.hunted.refused]
+        hunting = self._hunting
+        over = hunting is not None and hunting.over()
+        refused = any(item.hunted.refused for item in ran)
         tail: list[str] = []
-        if refused:
-            tail.append(refused[-1].text)
+        if refused and hunting is not None:
+            tail.append(hunting.refusal())
         elif not over and any(item.hunted.failed for item in ran):
             tail.append(RETRY_NOTE)
         tail += [f"muninn: {note}" for note in notes]
-        if self._hunting is not None and not refused:
-            tail.append(self._hunting.line())
+        if hunting is not None and not refused:
+            tail.append(hunting.line())
         return _fit(head, parts, tail)
 
     def _part(self, item: _Ran) -> _Part:
         header = f"{item.unit.handle} | {item.agent_id}"
         if item.hunted.refused:
-            return _Part(header, NOT_STARTED, "", None, cut_last=True)
+            return _Part(header, NOT_STARTED, "", None, cut_last=True, ran_and_failed=False)
         first, _, rest = item.hunted.text.partition("\n")
         where = self._subagents.reply_path(item.agent_id)
-        return _Part(header, first, rest, where, cut_last=item.hunted.failed)
+        failed = item.hunted.failed
+        return _Part(
+            header,
+            first,
+            rest,
+            where,
+            cut_last=failed,
+            ran_and_failed=failed and item.hunted.started,
+        )
 
 
 def _fit(head: str, parts: Sequence[_Part], tail: Sequence[str]) -> str:
     """The reply with all parts whole when it is no longer than MAX_REPORTED_CHARACTERS. When it
     is, the rest of each part is cut to one length, as long as the reply still fits with it, and
     the parts of hunters that failed or did not start stay whole. They are cut only when the
-    first lines and the tail do not fit with every other part cut to its first line."""
+    first lines and the tail do not fit with every other part cut to its first line. When even
+    the first lines do not fit, the head and the tail stay whole and parts are left out."""
 
     def render(cap: int, last_cap: int) -> str:
         texts = [part.text(last_cap if part.cut_last else cap) for part in parts]
@@ -241,7 +285,33 @@ def _fit(head: str, parts: Sequence[_Part], tail: Sequence[str]) -> str:
     cap = _longest(lambda cap: len(render(cap, top)), top)
     if cap is not None:
         return render(cap, top)
-    return render(0, _longest(lambda cap: len(render(0, cap)), top) or 0)
+    last_cap = _longest(lambda cap: len(render(0, cap)), top)
+    if last_cap is not None:
+        return render(0, last_cap)
+    return _with_parts_left_out(head, parts, tail)
+
+
+def _with_parts_left_out(head: str, parts: Sequence[_Part], tail: Sequence[str]) -> str:
+    """The head, as many parts cut to their first line as fit, a line that says how many were
+    left out, and the tail. The parts of hunters that ran and failed come first, then the others
+    in the order of the units, until one does not fit. The parts kept stay in the order of the
+    units."""
+    texts = [part.text(0) for part in parts]
+    order = [i for i, part in enumerate(parts) if part.ran_and_failed]
+    order += [i for i, part in enumerate(parts) if not part.ran_and_failed]
+
+    def render(kept: set[int]) -> str:
+        shown = [texts[i] for i in range(len(parts)) if i in kept]
+        left = len(parts) - len(kept)
+        note = [_LEFT_OUT.format(count=plural(left, "part"))] if left else []
+        return "\n\n".join([head, *shown, *note, *tail])
+
+    kept: set[int] = set()
+    for i in order:
+        if len(render(kept | {i})) > MAX_REPORTED_CHARACTERS:
+            break
+        kept.add(i)
+    return render(kept)
 
 
 def _longest(size: Callable[[int], int], top: int) -> int | None:

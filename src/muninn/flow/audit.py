@@ -66,7 +66,7 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
-from muninn.flow.hunters import Hunters
+from muninn.flow.hunters import NO_UNITS_FOR_SPAWN, Hunters, refuse_units
 from muninn.flow.hunting import HuntingTime, hunting_notice
 from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 from muninn.flow.ports import (
@@ -339,6 +339,16 @@ class SpawnArguments(BaseModel):
         "Each agent_id can be used once in a run. The coverage ledger may only name an agent "
         "that was started with that agent_id.",
     )
+
+
+class SpawnWithoutUnits(SpawnArguments):
+    """The arguments of spawn_subagent when muninn starts the hunters. A call that gives units is
+    refused, as the schema shown to the model has no such argument."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_units(cls, data: Any) -> Any:
+        return refuse_units(data, NO_UNITS_FOR_SPAWN)
 
 
 class SpawnWithUnits(SpawnArguments):
@@ -683,6 +693,7 @@ class _Spawned:
     text: str
     failed: bool
     refused: bool = False
+    started: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -896,7 +907,7 @@ class _Subagents:
                 first_line = (str(error).splitlines() or [""])[0]
                 failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
                 failure += self._released(given)
-                return _Spawned(failure + self._hunting_note(start), failed=True)
+                return _Spawned(failure + self._hunting_note(start), failed=True, started=True)
             except BaseException as error:
                 end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
@@ -909,8 +920,8 @@ class _Subagents:
             if given is not None and self._ledger is not None:
                 summary = self._ledger.settle(reply, given.agent_id, given.coverage_ids)
                 summary += self._hunting_note(start)
-                return _Spawned(_noted(start.notes, None, summary), failed=False)
-            return _Spawned(_noted(start.notes, problem, reply), failed=False)
+                return _Spawned(_noted(start.notes, None, summary), failed=False, started=True)
+            return _Spawned(_noted(start.notes, problem, reply), failed=False, started=True)
 
     def refused_for_time(self) -> _Spawned | None:
         """The refusal of a hunter after the hunting time, which also defers the planned units, or
@@ -1036,7 +1047,7 @@ class _Subagents:
                 func=self.spawn,
                 name=SPAWN_TOOL,
                 description=description,
-                args_schema=SpawnArguments,
+                args_schema=SpawnWithoutUnits if self._ledger is not None else SpawnArguments,
             )
         return StructuredTool.from_function(
             func=self.spawn_for_units,
