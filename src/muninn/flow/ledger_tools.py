@@ -110,6 +110,15 @@ class _Applied:
     unreadable: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PlannedUnit:
+    """A unit that is planned: its coverage ID, its handle and the unit as the ledger holds it."""
+
+    coverage_id: str
+    handle: str
+    unit: Unit
+
+
 class LedgerTools:
     """The tools that change coverage-ledger.json and findings.json for the main agent, in an
     audit whose files muninn keeps.
@@ -150,6 +159,18 @@ class LedgerTools:
         records = self._records(self._read(FINDINGS_FILE))
         text = overview(units, records, self._table().with_units(units), self._replies.candidates())
         return text if self._hunting is None else f"{text}\n{self._hunting.line()}"
+
+    def planned_units(self) -> list[PlannedUnit]:
+        """The units that are planned now, in the order of their handles, which is the order the
+        agent added them in."""
+        units = self._units(self._read(LEDGER_FILE))
+        table = self._table().with_units(units)
+        planned = [unit for unit in units if unit.get("status") == "planned"]
+        planned.sort(key=lambda unit: table.number(unit["coverage_id"]))
+        return [
+            PlannedUnit(unit["coverage_id"], table.handle(unit["coverage_id"]) or "?", unit)
+            for unit in planned
+        ]
 
     def defer_after_limit(self, *, running: bool = False) -> int:
         """After the hunting time, defer every planned unit with the reason hunting_time_over. With

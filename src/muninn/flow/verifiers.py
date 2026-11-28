@@ -1,11 +1,8 @@
 import json
-import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
-from itertools import count
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -21,6 +18,7 @@ from muninn.flow.audit_check import read_units_and_records
 from muninn.flow.folders import Attached, Attachment, reply_tool
 from muninn.flow.ledger_tools import MAX_REASON_CHARACTERS, MAX_REPORTED_CHARACTERS, LedgerTools
 from muninn.flow.replies import Replies, loads_strict
+from muninn.flow.together import Together
 
 CANDIDATE_VERIFIER = "candidate-verifier"
 RECORD_VERIFIER = "record-verifier"
@@ -514,9 +512,10 @@ class Verifiers:
         self._replies = replies
         self._ledger = ledger
         self._subagents = subagents
-        self._limit = limit
-        self._handed_out: set[str] = set()
-        self._ids_lock = threading.Lock()
+        self._together = Together(self._used_ids, limit)
+
+    def _used_ids(self) -> frozenset[str]:
+        return self._subagents.agent_ids()
 
     def verify_candidates(
         self,
@@ -585,7 +584,7 @@ class Verifiers:
         if not targets:
             return tool.nothing
         attached = self._subagents.attach(attachments or [])
-        ids = self._ids(tool.prefix, len(targets))
+        ids = self._together.ids(tool.prefix, len(targets))
         ran = self._start_all(
             tool,
             [(target, agent_id) for target, agent_id in zip(targets, ids, strict=True)],
@@ -596,27 +595,10 @@ class Verifiers:
         ]
         return summary(tool.name, outcomes, attached.notes)
 
-    def _ids(self, prefix: str, number: int) -> list[str]:
-        """The agent IDs of the next verifiers: `<prefix>-1` and on, leaving out an ID the run
-        used already or another call of these tools holds. The IDs are held from here on, since
-        a verifier takes its ID only when it starts."""
-        with self._ids_lock:
-            used = self._subagents.agent_ids() | self._handed_out
-            free = (name for n in count(1) if (name := f"{prefix}-{n}") not in used)
-            ids = [next(free) for _ in range(number)]
-            self._handed_out.update(ids)
-        return ids
-
     def _start_all(
         self, tool: _Tool, jobs: Sequence[tuple[Target, str]], shared: str
     ) -> list[_Ran]:
-        """Run the verifiers of `jobs` together, and return them in the order given. An error
-        that is not a failed model call, such as the budget or a usage limit, lets the others
-        finish and is raised afterwards, the first one that happened."""
-        errors: list[BaseException] = []
-        lock = threading.Lock()
-
-        def work(job: tuple[Target, str]) -> _Ran | None:
+        def work(job: tuple[Target, str]) -> _Ran:
             target, agent_id = job
             fingerprint = target.fingerprint
             shape = tool.shape(fingerprint)
@@ -626,19 +608,10 @@ class Verifiers:
             message = (
                 f"{shared}\n\n{target.material}\n\nmuninn adds the shape of your reply:\n{shape}"
             )
-            try:
-                started = self._subagents.start_verifier(tool.role, message, agent_id, check)
-            except BaseException as error:  # noqa: BLE001
-                with lock:
-                    errors.append(error)
-                return None
+            started = self._subagents.start_verifier(tool.role, message, agent_id, check)
             return _Ran(target, agent_id, started)
 
-        with ThreadPoolExecutor(max_workers=max(1, min(self._limit, len(jobs)))) as pool:
-            finished = list(pool.map(work, jobs))
-        if errors:
-            raise errors[0]
-        return [item for item in finished if item is not None]
+        return self._together.run(jobs, work)
 
     def _candidate_outcome(self, ran: _Ran) -> Outcome:
         read = self._read_reply(ran, ReplyKind.CANDIDATE_VERIFIER)
