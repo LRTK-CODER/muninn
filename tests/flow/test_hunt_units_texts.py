@@ -3,13 +3,21 @@ import hashlib
 import pytest
 from langchain_core.messages import SystemMessage
 from test_hunt_units import five_units
-from test_running_audit_nodes import SKILL, Env, muninn_messages, stops_open
+from test_hunting_audit import not_hunted, writes
+from test_running_audit_nodes import (
+    SKILL,
+    Env,
+    critic_reply,
+    muninn_messages,
+    stop,
+    stops_open,
+)
 from test_running_audit_nodes import env as running_env  # noqa: F401
 
 from audit_fixtures import needs_node
 from muninn.core.audit import OpenUnit, OpenWork
 from muninn.core.flow import Flow
-from muninn.core.models import RunStatus
+from muninn.core.models import Run, RunStatus
 from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, bookkeeping_notice
 from muninn.flow.audit_work import HUNTING, HUNTING_BY_MUNINN, work_message
 from muninn.flow.hunting import hunting_notice
@@ -116,3 +124,68 @@ def test_the_work_message_a_gated_audit_gets_names_the_tool_that_starts_the_hunt
     assert (f"with {tool} and an agent_id" in first) == (hunters == "agent")
     assert ("Call hunt_units with the hunter's prompt" in first) == (hunters == "muninn")
     assert (tool in first) is True
+
+
+def start_with_critic(env: Env, hunters: str) -> tuple[Run, str]:
+    data = env.flow(4, critic_rounds=2, bookkeeping="muninn").model_dump()
+    data["nodes"][0]["hunters"] = hunters
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md"), stop]
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    run = env.engine().start(env.project, Flow.model_validate(data))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, correction] = muninn_messages(env, run)
+    assert "coverage round 1 of 2" in correction
+    return run, correction
+
+
+AGENT_CRITIC_LINE = (
+    "- Start a hunter sub-agent for each planned unit, or for closely related units, and "
+    "record each hunter's result in the ledger.\n"
+)
+
+
+@needs_node
+def test_with_agent_hunters_the_critic_correction_tells_the_agent_to_start_a_hunter(
+    env: Env,
+) -> None:
+    _, correction = start_with_critic(env, "agent")
+
+    assert AGENT_CRITIC_LINE in correction
+    assert "hunt_units" not in correction
+
+
+@needs_node
+def test_with_muninn_hunters_the_critic_correction_tells_the_agent_to_call_hunt_units(
+    env: Env,
+) -> None:
+    _, correction = start_with_critic(env, "muninn")
+
+    assert f"- {HUNTING_BY_MUNINN}\n" in correction
+    assert "Start a hunter sub-agent" not in correction
+    assert "spawn_subagent" not in correction
+
+
+def test_with_agent_hunters_the_recording_step_is_what_it_was_before_the_option() -> None:
+    work = OpenWork((), (OpenUnit("u", "in_progress", "hunter-1"),), ())
+    recording = (
+        "- Record the result of each in_progress unit's agent in the ledger. Where that agent "
+        "gave no usable result, set the unit back to planned as the skill says and give it to a "
+        "new hunter with a new agent_id.\n"
+    )
+
+    assert recording in work_message(work, 1)
+    assert recording in work_message(work, 1, muninn_starts_hunters=False)
+
+
+def test_with_muninn_hunters_the_recording_step_says_to_plan_the_unit_and_call_hunt_units() -> None:
+    work = OpenWork((), (OpenUnit("u", "in_progress", "hunter-1"),), ())
+
+    message = work_message(work, 1, muninn_keeps_ledger=True, muninn_starts_hunters=True)
+
+    assert "- Record the result of each in_progress unit's agent in the ledger." in message
+    assert "hunt_units" in message
+    assert "give it to a new hunter" not in message
+    assert "new agent_id" not in message
+    assert "Start a hunter" not in message
