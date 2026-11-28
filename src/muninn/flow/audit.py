@@ -753,6 +753,10 @@ class _Subagents:
         with self._lock:
             return frozenset(self._numbers)
 
+    def reply_path(self, agent_id: str) -> str | None:
+        """The path the main agent reads the kept reply of the sub-agent at, or None."""
+        return None if self._replies is None else self._replies.path_of(agent_id)
+
     def hunting_over(self) -> bool:
         return self._hunting is not None and self._hunting.over()
 

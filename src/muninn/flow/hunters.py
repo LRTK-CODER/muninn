@@ -1,6 +1,6 @@
 import json
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -11,7 +11,7 @@ from muninn.core.ledger import EVIDENCE_FIELDS, Unit
 from muninn.core.results import plural
 from muninn.flow.folders import Attached, Attachment, reply_tool
 from muninn.flow.hunting import HuntingTime
-from muninn.flow.ledger_tools import LedgerTools, PlannedUnit
+from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, LedgerTools, PlannedUnit
 from muninn.flow.together import Together
 from muninn.flow.verifiers import Started
 
@@ -44,6 +44,10 @@ class Subagents(Protocol):
         """The text of the attachments. Raises ValueError for one muninn cannot attach."""
         ...
 
+    def reply_path(self, agent_id: str) -> str | None:
+        """The path the main agent reads the kept reply of the sub-agent at, or None."""
+        ...
+
     def refused_for_time(self) -> Hunted | None:
         """The refusal of a hunter once the hunting time is over, which also defers the planned
         units, or None while the time is open."""
@@ -72,6 +76,30 @@ class _Ran:
     unit: PlannedUnit
     agent_id: str
     hunted: Hunted
+
+
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """The part of one hunter in the reply: its unit and agent, the first line of its text, which
+    says what was applied or why it failed, and the rest of the text."""
+
+    header: str
+    first: str
+    rest: str
+    where: str | None
+    cut_last: bool
+
+    def text(self, cap: int) -> str:
+        """The part with at most `cap` characters of the rest. A cut says how many characters it
+        left out and where the whole reply is, and is made only when it makes the part shorter."""
+        whole = f"{self.header}\n{self.first}" + (f"\n{self.rest}" if self.rest else "")
+        if len(self.rest) <= cap:
+            return whole
+        where = f"; the whole reply is {self.where}" if self.where else ""
+        marker = f"[{len(self.rest) - cap} more characters left out{where}]"
+        kept = f"{self.rest[:cap]}\n" if cap else ""
+        cut = f"{self.header}\n{self.first}\n{kept}{marker}"
+        return cut if len(cut) < len(whole) else whole
 
 
 def assignment(unit: Unit) -> dict[str, Any]:
@@ -170,20 +198,62 @@ class Hunters:
         )
 
     def _summary(self, ran: Sequence[_Ran], notes: Sequence[str]) -> str:
-        parts = [
-            f"{HUNT_TOOL}: {plural(len(ran), 'hunter')} ran, one for each planned unit",
-            *(f"{item.unit.handle} | {item.agent_id}\n{_part(item.hunted)}" for item in ran),
-        ]
+        started = sum(not item.hunted.refused for item in ran)
+        head = f"{HUNT_TOOL}: {plural(len(ran), 'unit')} planned, {plural(started, 'hunter')} ran"
+        if started < len(ran):
+            head += f", {len(ran) - started} not started"
+        parts = [self._part(item) for item in ran]
+        over = self._hunting is not None and self._hunting.over()
         refused = [item.hunted for item in ran if item.hunted.refused]
+        tail: list[str] = []
         if refused:
-            parts.append(refused[-1].text)
-        elif any(item.hunted.failed for item in ran):
-            parts.append(RETRY_NOTE)
-        parts += [f"muninn: {note}" for note in notes]
+            tail.append(refused[-1].text)
+        elif not over and any(item.hunted.failed for item in ran):
+            tail.append(RETRY_NOTE)
+        tail += [f"muninn: {note}" for note in notes]
         if self._hunting is not None and not refused:
-            parts.append(self._hunting.line())
-        return "\n\n".join(parts)
+            tail.append(self._hunting.line())
+        return _fit(head, parts, tail)
+
+    def _part(self, item: _Ran) -> _Part:
+        header = f"{item.unit.handle} | {item.agent_id}"
+        if item.hunted.refused:
+            return _Part(header, NOT_STARTED, "", None, cut_last=True)
+        first, _, rest = item.hunted.text.partition("\n")
+        where = self._subagents.reply_path(item.agent_id)
+        return _Part(header, first, rest, where, cut_last=item.hunted.failed)
 
 
-def _part(hunted: Hunted) -> str:
-    return NOT_STARTED if hunted.refused else hunted.text
+def _fit(head: str, parts: Sequence[_Part], tail: Sequence[str]) -> str:
+    """The reply with all parts whole when it is no longer than MAX_REPORTED_CHARACTERS. When it
+    is, the rest of each part is cut to one length, as long as the reply still fits with it, and
+    the parts of hunters that failed or did not start stay whole. They are cut only when the
+    first lines and the tail do not fit with every other part cut to its first line."""
+
+    def render(cap: int, last_cap: int) -> str:
+        texts = [part.text(last_cap if part.cut_last else cap) for part in parts]
+        return "\n\n".join([head, *texts, *tail])
+
+    top = max((len(part.rest) for part in parts), default=0)
+    whole = render(top, top)
+    if len(whole) <= MAX_REPORTED_CHARACTERS:
+        return whole
+    cap = _longest(lambda cap: len(render(cap, top)), top)
+    if cap is not None:
+        return render(cap, top)
+    return render(0, _longest(lambda cap: len(render(0, cap)), top) or 0)
+
+
+def _longest(size: Callable[[int], int], top: int) -> int | None:
+    """The largest cap from 0 to `top` whose reply fits, or None when even 0 does not. The size
+    never falls as the cap grows."""
+    if size(0) > MAX_REPORTED_CHARACTERS:
+        return None
+    low, high = 0, top
+    while low < high:
+        middle = (low + high + 1) // 2
+        if size(middle) <= MAX_REPORTED_CHARACTERS:
+            low = middle
+        else:
+            high = middle - 1
+    return low
