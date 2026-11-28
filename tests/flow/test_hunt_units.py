@@ -25,13 +25,15 @@ from test_running_audit_nodes import env as running_env  # noqa: F401
 
 from audit_fixtures import UNIT_REFS, hunter_entry, hunter_reply, needs_node, new_unit_arguments
 from fakes import ScriptedChatModel, text
+from muninn.core.audit import is_agent_id
 from muninn.core.errors import ModelCallError, UsageLimitError
 from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
 from muninn.flow.audit import run_audit
 from muninn.flow.hunters import NO_UNIT, Hunters
 from muninn.flow.hunting import HUNTING_TIME_OVER
-from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS
+from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, LedgerTools
+from muninn.flow.together import Together
 
 FIFTH_REFS = {
     "surface": "src/reports.ts#GET /reports",
@@ -680,3 +682,243 @@ def test_the_head_line_counts_the_hunters_the_hunting_time_stopped_as_not_starte
     assert tool_reply(env, 2).splitlines()[0] == (
         "hunt_units: 5 units planned, 1 hunter ran, 4 not started"
     )
+
+
+def many_units(count: int) -> Turn:
+    refs = [
+        {
+            "surface": f"src/route{number}.ts#GET /route{number}",
+            "boundary": "src/authz.ts#requireAnalyst",
+            "subsystem": f"packages/part{number}",
+            "attack_class": "ATTACK-CLASSES.md#Access control",
+        }
+        for number in range(count)
+    ]
+    return lambda messages: calls(("add_units", {"units": [new_unit_arguments(r) for r in refs]}))
+
+
+def hunters_started(env: Env) -> list[str]:
+    return sorted(agent_of(request.messages) for request in env.requests("general"))
+
+
+@needs_node
+def test_hunt_units_given_units_refuses_before_any_hunter_starts_and_a_later_call_works(
+    env: Env,
+) -> None:
+    env.script.sub = covers
+    env.script.main = [
+        five_units,
+        lambda messages: calls(("hunt_units", {"prompt": HUNT, "units": ["u1"]})),
+        hunt(),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    refusal = tool_reply(env, 2)
+    assert "hunt_units takes no units" in refusal, refusal
+    assert "update_unit" in refusal, refusal
+    assert hunters_started(env) == [f"hunter-{n}" for n in range(1, 6)]
+    assert tool_reply(env, 3).splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
+    assert statuses(env, run) == ["covered"] * 5
+
+
+@needs_node
+def test_spawn_subagent_given_units_under_hunters_muninn_refuses_and_names_hunt_units(
+    env: Env,
+) -> None:
+    env.script.sub = lambda messages: (
+        covers(messages) if messages[1].text.startswith(HUNT) else text("noted")
+    )
+    env.script.main = [
+        five_units,
+        lambda messages: calls(spawn("NOTE", role="general", agent_id="note-1", units=["u1"])),
+        hunt(),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    refusal = tool_reply(env, 2)
+    assert "spawn_subagent takes no units here" in refusal, refusal
+    assert "hunt_units" in refusal, refusal
+    assert hunters_started(env) == [f"hunter-{n}" for n in range(1, 6)]
+    assert [sub.agent_id for sub in env.store.list_subagents(run.id, "audit")].count("note-1") == 0
+    assert statuses(env, run) == ["covered"] * 5
+
+
+@needs_node
+def test_with_hunters_agent_spawn_subagent_given_units_still_claims_the_unit(env: Env) -> None:
+    env.script.sub = lambda messages: text(hunter_reply_for(FIVE_IDS[0], "hunter-1"))
+    env.script.main = [
+        five_units,
+        lambda messages: calls(spawn("HUNT u1", role="general", agent_id="hunter-1", units=["u1"])),
+        stops_open,
+    ]
+
+    run = env.engine().start(env.project, env.flow(4, bookkeeping="muninn"))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ledger = ledger_of_run(env, run)
+    assert (ledger[FIVE_IDS[0]]["status"], ledger[FIVE_IDS[0]]["agent_id"]) == (
+        "covered",
+        "hunter-1",
+    )
+
+
+@needs_node
+def test_a_call_whose_first_lines_alone_pass_the_limit_keeps_head_failed_part_and_tail(
+    env: Env, clock: Clock
+) -> None:
+    passed = threading.Event()
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if agent_of(messages) == "hunter-1":
+            assert passed.wait(5)
+            return covers(messages)
+        clock.pass_minutes(11)
+        passed.set()
+        raise ModelCallError("API call failed: the model is overloaded")
+
+    env.script.sub = answer
+    env.script.main = [many_units(200), hunt(), stops_open]
+
+    run = start(env, max_subagents=2, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    assert len(reply) <= MAX_REPORTED_CHARACTERS, len(reply)
+    lines = reply.splitlines()
+    assert lines[0] == "hunt_units: 200 units planned, 2 hunters ran, 198 not started"
+    assert lines[-1].startswith(
+        "error: no sub-agent started: the hunting time of 10 minutes is over"
+    )
+    kept = [int(number) for number in re.findall(r"^u(\d+) \| hunter-", reply, re.MULTILINE)]
+    assert kept[:2] == [1, 2]
+    assert kept == list(range(1, len(kept) + 1)), "the parts kept follow the order of the units"
+    [omitted] = [line for line in lines if re.fullmatch(r"\d+ parts? left out.*", line)]
+    assert "ledger_overview" in omitted
+    assert len(kept) + int(omitted.split()[0]) == 200
+    [two] = [block for block in reply.split("\n\n") if block.startswith("u2 | hunter-2")]
+    assert "error: the sub-agent failed: API call failed: the model is overloaded" in two
+
+
+@needs_node
+def test_the_head_line_does_not_count_a_hunter_whose_agent_id_was_taken_as_having_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawn = threading.Event()
+    taken = threading.Event()
+    draw = Together.ids
+
+    @functools.wraps(draw)
+    def ids_then_signal(self: Together, prefix: str, number: int) -> list[str]:
+        ids = draw(self, prefix, number)
+        drawn.set()
+        assert taken.wait(5)
+        return ids
+
+    def spawn_waits_for_the_ids(agent_id: str) -> bool:
+        assert drawn.wait(5)
+        return is_agent_id(agent_id)
+
+    monkeypatch.setattr(Together, "ids", ids_then_signal)
+    monkeypatch.setattr("muninn.flow.audit.is_agent_id", spawn_waits_for_the_ids)
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if messages[1].text.startswith(HUNT):
+            return covers(messages)
+        taken.set()
+        return text("noted")
+
+    env.script.sub = answer
+    env.script.main = [
+        five_units,
+        lambda messages: calls(
+            ("hunt_units", {"prompt": HUNT}), spawn("NOTE", role="general", agent_id="hunter-1")
+        ),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = next(
+        output.text
+        for output in tool_outputs(env.requests("main")[2].messages)
+        if output.text.startswith("hunt_units:")
+    )
+    [one] = [block for block in reply.split("\n\n") if block.startswith("u1 | hunter-1")]
+    assert "error: no sub-agent started: agent_id hunter-1 was already used" in one
+    assert reply.splitlines()[0] == "hunt_units: 5 units planned, 4 hunters ran, 1 not started"
+
+
+@needs_node
+def test_the_head_line_does_not_count_a_hunter_whose_unit_was_no_longer_planned_when_claimed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = LedgerTools.planned_units
+    changed: list[bool] = []
+
+    @functools.wraps(original)
+    def then_defer_the_first(self: LedgerTools) -> Any:
+        planned = original(self)
+        if planned and not changed:
+            changed.append(True)
+            self.update_unit("u1", {"status": "deferred", "unresolved": ["Not worth a hunter."]})
+        return planned
+
+    monkeypatch.setattr(LedgerTools, "planned_units", then_defer_the_first)
+    env.script.sub = covers
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    [one] = [block for block in reply.split("\n\n") if block.startswith("u1 | ")]
+    assert "error: no sub-agent started:" in one
+    assert reply.splitlines()[0] == "hunt_units: 5 units planned, 4 hunters ran, 1 not started"
+
+
+@needs_node
+def test_the_last_lines_count_a_unit_a_running_hunter_deferred_after_another_was_refused(
+    env: Env, clock: Clock
+) -> None:
+    first_done = threading.Event()
+    both_running = threading.Barrier(2, timeout=5)
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        both_running.wait()
+        if agent_of(messages) == "hunter-1":
+            clock.pass_minutes(11)
+            first_done.set()
+            return covers(messages)
+        assert first_done.wait(5)
+        time.sleep(0.5)
+        raise ModelCallError("API call failed: the model is overloaded")
+
+    env.script.sub = answer
+    env.script.main = [
+        lambda messages: calls(
+            ("add_units", {"units": [new_unit_arguments(r) for r in FIVE_REFS[:3]]})
+        ),
+        hunt(),
+        stops_open,
+    ]
+
+    run = start(env, max_subagents=2, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    assert reply.splitlines()[0] == "hunt_units: 3 units planned, 2 hunters ran, 1 not started"
+    deferred = [
+        unit
+        for unit in ledger_of_run(env, run).values()
+        if unit["unresolved"] == [HUNTING_TIME_OVER]
+    ]
+    assert len(deferred) == 2
+    assert reply.splitlines()[-1].count("muninn deferred 2 units") == 1, reply.splitlines()[-1]
+    assert reply.count("the hunting time of 10 minutes is over") == 1
