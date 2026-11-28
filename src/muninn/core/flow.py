@@ -138,6 +138,9 @@ class AuditNode(BaseModel):
     validators accept.
     `hunting_minutes` is when muninn ends the hunt of the audit, counted from the start of the
     node. It needs `bookkeeping: muninn`, because muninn can only defer the units it keeps.
+    `hunters` says who starts the hunters: the main agent, with spawn_subagent, or muninn, which
+    starts one for each planned unit when the agent calls hunt_units. It needs
+    `bookkeeping: muninn`, because muninn can only hand out the units it keeps.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -160,6 +163,18 @@ class AuditNode(BaseModel):
     hunting_minutes: float | None = Field(
         default=None, strict=True, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
+    hunters: Literal["agent", "muninn"] = Field(
+        default="agent", exclude_if=lambda value: value == "agent"
+    )
+
+    @model_validator(mode="after")
+    def _hunters_need_muninn_bookkeeping(self) -> Self:
+        if self.hunters == "muninn" and self.bookkeeping != "muninn":
+            raise ValueError(
+                "hunters: muninn needs bookkeeping: muninn on the same node; either set "
+                "bookkeeping: muninn or remove hunters"
+            )
+        return self
 
     @model_validator(mode="after")
     def _hunting_needs_muninn_bookkeeping(self) -> Self:

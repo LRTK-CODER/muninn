@@ -118,3 +118,55 @@ def test_an_audit_result_keeps_the_hunting_limit_in_its_json() -> None:
         "refused_hunters": 1,
     }
     assert AuditOutput.from_json(saved).hunting == limit
+
+
+def test_a_node_has_agent_hunters_unless_the_flow_says_muninn(tmp_path: Path) -> None:
+    flow = load_flow(write_flow(tmp_path / "flow", KEPT))
+
+    assert only_node(flow).hunters == "agent"
+    assert "hunters" not in json.loads(flow_text(flow))["nodes"][0]
+
+
+def test_hunters_agent_is_the_same_flow_as_no_option(tmp_path: Path) -> None:
+    plain = load_flow(write_flow(tmp_path / "plain", KEPT))
+    named = load_flow(write_flow(tmp_path / "named", KEPT + "    hunters: agent\n"))
+
+    assert flow_digest(named) == flow_digest(plain)
+    assert flow_text(named) == flow_text(plain)
+
+
+def test_hunters_muninn_load_with_muninn_bookkeeping_and_are_part_of_the_stored_flow(
+    tmp_path: Path,
+) -> None:
+    plain = load_flow(write_flow(tmp_path / "plain", KEPT))
+    started = load_flow(write_flow(tmp_path / "started", KEPT + "    hunters: muninn\n"))
+
+    assert only_node(started).hunters == "muninn"
+    assert json.loads(flow_text(started))["nodes"][0]["hunters"] == "muninn"
+    assert Flow.model_validate_json(flow_text(started)) == started
+    assert flow_digest(started) != flow_digest(plain)
+    [difference] = flow_differences(plain, started)
+    assert difference.startswith("audit: hunters")
+
+
+@pytest.mark.parametrize("bookkeeping", ["", "    bookkeeping: agent\n"])
+def test_hunters_muninn_without_muninn_bookkeeping_are_refused_naming_both_options(
+    tmp_path: Path, bookkeeping: str
+) -> None:
+    with pytest.raises(FlowLoadError) as refused:
+        load_flow(write_flow(tmp_path / "flow", FLOW + bookkeeping + "    hunters: muninn\n"))
+
+    assert "hunters" in str(refused.value)
+    assert "bookkeeping: muninn" in str(refused.value)
+
+
+@pytest.mark.parametrize("value", ["other", "''", "true", "1", "[]"])
+def test_hunters_are_agent_or_muninn(tmp_path: Path, value: str) -> None:
+    with pytest.raises(FlowLoadError, match=r"nodes\.0\.hunters"):
+        load_flow(write_flow(tmp_path / "flow", KEPT + f"    hunters: {value}\n"))
+
+
+def test_no_bundled_flow_sets_hunters() -> None:
+    for name in bundled_flow_names():
+        dump = json.loads(flow_text(load_flow(resolve_flow(name))))
+        assert all("hunters" not in node for node in dump["nodes"]), name
