@@ -65,6 +65,7 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
+from muninn.flow.hunters import Hunters
 from muninn.flow.hunting import HuntingTime, hunting_notice
 from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 from muninn.flow.ports import (
@@ -408,6 +409,9 @@ def run_audit(  # noqa: PLR0913
     tools = main_tools(folders, task.output, scripts, subagents.tool(), ledger)
     if ledger is not None and replies is not None:
         tools += Verifiers(task.output, replies, ledger, subagents, task.node.max_subagents).tools()
+        if task.node.hunters == "muninn":
+            hunters = Hunters(ledger, subagents, task.node.max_subagents, hunting)
+            tools += hunters.tools()
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
     check = _settled(
@@ -650,6 +654,7 @@ def _again(failure: BaseException) -> Exception:
 class _Spawned:
     text: str
     failed: bool
+    refused: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -671,6 +676,7 @@ class _Start:
     agent_id: str | None
     given: _Given | None
     check: ReplyCheck | None = None
+    note_hunting: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -755,6 +761,7 @@ class _Subagents:
         units: Sequence[str] | None = None,
         *,
         check: ReplyCheck | None = None,
+        note_hunting: bool = True,
     ) -> _Spawned:
         """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
         says that this text reports a sub-agent that did not start or did not finish.
@@ -763,14 +770,16 @@ class _Subagents:
         they become in_progress for that agent before it starts, and `text` is the summary of what
         its reply did to them. With a `check`, its reply must be one JSON value from the first
         reply, as for a sub-agent that was given units, and the reply is sent back with the
-        reason and the shape of the check while the check finds it wrong."""
+        reason and the shape of the check while the check finds it wrong. A sub-agent that was
+        given units gets the line about the hunting time at the end of its text, unless
+        `note_hunting` is false."""
         if units and (self._ledger is None or agent_id is None):
             return _Spawned(
                 "error: no sub-agent started: units need an agent_id, and an audit whose ledger "
                 "muninn keeps",
                 failed=True,
             )
-        if units and (late := self._refused_for_time()) is not None:
+        if units and (late := self.refused_for_time()) is not None:
             return late
         if agent_id is not None and not is_agent_id(agent_id):
             return _Spawned(
@@ -806,7 +815,16 @@ class _Subagents:
             if agent_id is not None:
                 self._numbers[agent_id] = number
         return self._work(
-            _Start(role, prompt + attached.text, attached.notes, number, agent_id, given, check)
+            _Start(
+                role,
+                prompt + attached.text,
+                attached.notes,
+                number,
+                agent_id,
+                given,
+                check,
+                note_hunting,
+            )
         )
 
     def _work(self, start: _Start) -> _Spawned:
@@ -846,7 +864,7 @@ class _Subagents:
                 first_line = (str(error).splitlines() or [""])[0]
                 failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
                 failure += self._released(given)
-                return _Spawned(failure + self._hunting_note(given), failed=True)
+                return _Spawned(failure + self._hunting_note(start), failed=True)
             except BaseException as error:
                 end(SubagentStatus.FAILED, str(error) or type(error).__name__)
                 self._meter.fail(error)
@@ -858,11 +876,11 @@ class _Subagents:
                 self._replies.keep(agent_id, reply)
             if given is not None and self._ledger is not None:
                 summary = self._ledger.settle(reply, given.agent_id, given.coverage_ids)
-                summary += self._hunting_note(given)
+                summary += self._hunting_note(start)
                 return _Spawned(_noted(start.notes, None, summary), failed=False)
             return _Spawned(_noted(start.notes, problem, reply), failed=False)
 
-    def _refused_for_time(self) -> _Spawned | None:
+    def refused_for_time(self) -> _Spawned | None:
         """The refusal of a hunter after the hunting time, which also defers the planned units, or
         None while the time is open."""
         if self._hunting is None or not self._hunting.over():
@@ -873,7 +891,7 @@ class _Subagents:
         if self._ledger is not None:
             self._ledger.defer_after_limit()
         hunting.refuse_hunter()
-        return _Spawned(hunting.refusal(), failed=True)
+        return _Spawned(hunting.refusal(), failed=True, refused=True)
 
     def _not_started(self, start: _Start, model: SubagentModel, hunting: HuntingTime) -> _Spawned:
         """A hunter whose hunting time ended while it waited for a slot: its record is saved as
@@ -896,8 +914,8 @@ class _Subagents:
         self._released(start.given)
         return self._refusal(hunting)
 
-    def _hunting_note(self, given: _Given | None) -> str:
-        if given is None or self._hunting is None:
+    def _hunting_note(self, start: _Start) -> str:
+        if start.given is None or self._hunting is None or not start.note_hunting:
             return ""
         return f"\n{self._hunting.line()}"
 
@@ -971,12 +989,17 @@ class _Subagents:
         `check` finds fit, or is sent back."""
         return self.run(role, message, (), agent_id, check=check)
 
+    def start_hunter(self, message: str, agent_id: str, coverage_id: str) -> _Spawned:
+        """Start a general hunter for one planned unit, the way spawn_subagent does with `units`.
+        The message is complete: muninn attaches nothing, and the text has no hunting line."""
+        return self.run("general", message, (), agent_id, [coverage_id], note_hunting=False)
+
     def tool(self) -> BaseTool:
         description = (
             "Start a sub-agent and wait for its reply. It starts with no other "
             "context than its prompt and attachments, and can only read the three folders."
         )
-        if self._ledger is None:
+        if self._ledger is None or self._task.node.hunters == "muninn":
             return StructuredTool.from_function(
                 func=self.spawn,
                 name=SPAWN_TOOL,
