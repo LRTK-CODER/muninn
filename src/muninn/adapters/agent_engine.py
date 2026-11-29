@@ -38,6 +38,7 @@ SUMMARY_KEPT_MESSAGES = 20
 RECURSION_LIMIT = 1_000_000
 SUMMARY_SOURCE = "summarization"
 CONTEXT_LIMIT_CODE = "context_length_exceeded"
+THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
 TOO_LONG_TO_SUMMARIZE = (
     "Here is a summary of the conversation to date:\n\n"
     "The earlier conversation was too long to summarize and is not shown."
@@ -91,6 +92,22 @@ def _is_summary(message: BaseMessage) -> bool:
     return message.additional_kwargs.get("lc_source") == SUMMARY_SOURCE
 
 
+def _without_thinking(message: BaseMessage) -> BaseMessage:
+    """The message without its `thinking` and `redacted_thinking` blocks, or the same message when
+    it has none. Anthropic binds a thinking block to the messages before it, so once a summary
+    changed those, a request that sends the block back is refused."""
+    if isinstance(message.content, str):
+        return message
+    blocks = [
+        block
+        for block in message.content
+        if not (isinstance(block, dict) and block.get("type") in THINKING_BLOCKS)
+    ]
+    if len(blocks) == len(message.content):
+        return message
+    return message.model_copy(update={"content": blocks})
+
+
 def _refused_as_too_long(error: ModelCallError) -> bool:
     """Whether the provider refused the call for the context limit. The adapters keep the provider's
     error as the cause: LangChain's overflow error, or with status 400 an error that carries only
@@ -114,6 +131,9 @@ class _KeepsHumanMessages(SummarizationMiddleware):
     too long, the messages it would have replaced are dropped and a line that says so stands where
     the summary would.
 
+    Whenever the history is replaced, the messages that go on lose their `thinking` and
+    `redacted_thinking` blocks: see `_without_thinking`.
+
     The summarizer's model call is tried again by `retry` and not by LangChain, whose own retries
     send a call again whatever failed.
     """
@@ -128,6 +148,17 @@ class _KeepsHumanMessages(SummarizationMiddleware):
 
     @override
     def before_model(self, state: AgentState[Any], runtime: Runtime[Any]) -> dict[str, Any] | None:
+        update = self._replace_history(state, runtime)
+        if update is None:
+            return None
+        return {
+            **update,
+            "messages": [_without_thinking(message) for message in update["messages"]],
+        }
+
+    def _replace_history(
+        self, state: AgentState[Any], runtime: Runtime[Any]
+    ) -> dict[str, Any] | None:
         messages = state["messages"]
         said = [
             message

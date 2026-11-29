@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -443,8 +444,14 @@ def reader() -> BaseTool:
     return StructuredTool.from_function(func=read, name="read", description="Read a file.")
 
 
+def read_call(size: int, call_id: str) -> AIMessage:
+    return tool_call("read", {"size": size}, call_id)
+
+
 def reading_model(
-    plan: list[int], summarize: Callable[[], AIMessage] = lambda: text(SUMMARY)
+    plan: list[int],
+    summarize: Callable[[], AIMessage] = lambda: text(SUMMARY),
+    call: Callable[[int, str], AIMessage] = read_call,
 ) -> ScriptedChatModel:
     """An agent that reads one file of the next size in `plan` per call, then answers."""
 
@@ -453,7 +460,7 @@ def reading_model(
             return summarize()
         if not plan:
             return text("done")
-        return tool_call("read", {"size": plan.pop(0)}, f"c{len(model.requests)}")
+        return call(plan.pop(0), f"c{len(model.requests)}")
 
     model = ScriptedChatModel(respond=respond, answer=unused)
     return model
@@ -608,6 +615,90 @@ def test_a_summary_the_model_refuses_as_too_long_drops_the_older_messages_and_ke
     assert task < line
     assert len(last) < 2 * 8
     assert not any(holding(request, SUMMARY) for request in agent_requests(model))
+
+
+def reasoning_read_call(size: int, call_id: str) -> AIMessage:
+    """An Anthropic-style reply: an even size comes with a thinking block and a tool call, an odd
+    size with a redacted thinking block, a text block and a tool call."""
+    tool_use = {"type": "tool_use", "id": call_id, "name": "read", "input": {"size": size}}
+    blocks: list[str | dict[str, object]] = (
+        [{"type": "thinking", "thinking": f"plan {call_id}", "signature": f"sig-{call_id}"}]
+        if size % 2 == 0
+        else [
+            {"type": "redacted_thinking", "data": f"data-{call_id}"},
+            {"type": "text", "text": f"reading {size}"},
+        ]
+    )
+    return AIMessage(
+        content=[*blocks, tool_use],
+        tool_calls=[{"id": call_id, "name": "read", "args": {"size": size}}],
+    )
+
+
+def block_types(message: BaseMessage) -> list[str]:
+    if isinstance(message.content, str):
+        return []
+    return [block if isinstance(block, str) else str(block["type"]) for block in message.content]
+
+
+def dict_blocks(message: BaseMessage) -> list[dict[str, Any]]:
+    return [block for block in message.content if isinstance(block, dict)]
+
+
+def assistant_block_types(messages: Sequence[BaseMessage]) -> list[list[str]]:
+    return [block_types(message) for message in messages if isinstance(message, AIMessage)]
+
+
+def sent_without_thinking(messages: Sequence[BaseMessage]) -> None:
+    kept = [message for message in messages if isinstance(message, AIMessage)]
+    assert {"thinking", "redacted_thinking"}.isdisjoint(
+        block for message in messages for block in block_types(message)
+    ), "a thinking block was sent after the history was replaced"
+    assert sorted(assistant_block_types(messages)) == [["text", "tool_use"], ["tool_use"]]
+    for message in kept:
+        [call] = message.tool_calls
+        [tool_use] = [block for block in dict_blocks(message) if "input" in block]
+        assert (call["name"], tool_use["id"], tool_use["input"]) == (
+            "read",
+            call["id"],
+            call["args"],
+        )
+    [text_block] = [block for message in kept for block in dict_blocks(message) if "text" in block]
+    assert text_block["text"] == f"reading {LARGE + 1}"
+
+
+def test_after_a_summary_the_kept_messages_are_sent_without_thinking_blocks() -> None:
+    model = reading_model([LARGE, LARGE + 1] * 6, call=reasoning_read_call)
+
+    reading_conversation(model, kept=4).send(TASK)
+
+    after = request_after_first_summary(model)
+    assert holding(after, SUMMARY)
+    sent_without_thinking(after)
+
+
+def test_after_the_line_for_a_summary_that_was_too_long_the_kept_messages_lose_thinking() -> None:
+    model = reading_model([LARGE, LARGE + 1] * 4, summarize=too_long, call=reasoning_read_call)
+
+    reading_conversation(model, kept=4).send(TASK)
+
+    after = next(request for request in agent_requests(model) if holding(request, TOO_LONG))
+    sent_without_thinking(after)
+
+
+def test_without_a_summary_the_thinking_blocks_are_sent_back_to_the_model() -> None:
+    model = reading_model([100, 101, 100, 101], call=reasoning_read_call)
+
+    reading_conversation(model, kept=4).send(TASK)
+
+    last = agent_requests(model)[-1]
+    assert not [each for each in model.requests if is_summary_request(each.messages)]
+    assert assistant_block_types(last) == [
+        ["thinking", "tool_use"],
+        ["redacted_thinking", "text", "tool_use"],
+        ["thinking", "tool_use"],
+        ["redacted_thinking", "text", "tool_use"],
+    ]
 
 
 def test_a_summary_call_that_fails_for_another_reason_still_fails_the_conversation() -> None:
