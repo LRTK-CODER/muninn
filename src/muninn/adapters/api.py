@@ -11,6 +11,7 @@ import httpx
 import openai
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatResult
 from langchain_openai import ChatOpenAI
 from openai.types.responses import ResponseError
@@ -102,7 +103,8 @@ class ApiChatAnthropic(ChatAnthropic):
         counts = (getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None))
         if not all(isinstance(count, int) for count in counts):
             for generation in result.generations:
-                generation.message.usage_metadata = None  # type: ignore[attr-defined]
+                if isinstance(generation.message, AIMessage):
+                    generation.message.usage_metadata = None
         return result
 
     def _create(self, payload: dict[str, Any]) -> Any:
