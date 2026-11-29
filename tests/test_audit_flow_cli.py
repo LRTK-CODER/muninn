@@ -1227,6 +1227,157 @@ def test_run_rerun_with_hunting_minutes_zero_takes_the_limit_off_the_new_run(
     assert hunting_lines(new.show().output) == []
 
 
+TWO_AUDITS = """\
+name: audit
+model: codex:gpt-6-luna
+nodes:
+  - id: first
+    kind: audit
+    model: codex:gpt-6-luna
+    skill: security-audit
+    task: task.md
+    bookkeeping: {first}
+  - id: second
+    kind: audit
+    model: codex:gpt-6-luna
+    skill: security-audit
+    task: task.md
+    bookkeeping: muninn
+    hunting_minutes: 10
+"""
+
+
+def two_audits_flow(directory: Path, first: str) -> Path:
+    directory.mkdir()
+    (directory / "task.md").write_text("Audit the code and write every file.\n", encoding="utf-8")
+    path = directory / "flow.yaml"
+    path.write_text(TWO_AUDITS.format(first=first), encoding="utf-8")
+    return path
+
+
+def rerun_of(server: FakeCodex, muninn_home: Path, source: str, *options: str) -> Result:
+    return runner.invoke(
+        app,
+        ["run", "rerun", source, *options],
+        obj={"model_provider": CodexProvider(muninn_home, server.client(), server.token_url)},
+    )
+
+
+def source_run_of_two_audits(server: FakeCodex, muninn_home: Path, tmp_path: Path) -> Audited:
+    store = LocalRunStore(muninn_home)
+    create_project(store, tmp_path)
+    server.script = auditor(output_files({"run_status": "complete"}, REPORT))
+    flow = str(two_audits_flow(tmp_path / "source-flow", "muninn"))
+    result = runner.invoke(
+        app,
+        ["run", "start", "demo", "--flow", flow],
+        obj={"model_provider": CodexProvider(muninn_home, server.client(), server.token_url)},
+    )
+    assert result.exit_code == 0, result.output
+    match = re.search(r"Run (\d{8}-\d{6}-[0-9a-f]{4}):", result.output)
+    assert match, result.output
+    return Audited(server, store, result, store.get_run(match.group(1)))
+
+
+@needs_node
+def test_run_rerun_with_hunting_minutes_reaches_only_the_audit_nodes_from_the_node_on(
+    server: FakeCodex, muninn_home: Path, tmp_path: Path
+) -> None:
+    source = source_run_of_two_audits(server, muninn_home, tmp_path)
+    flow = str(two_audits_flow(tmp_path / "rerun-flow", "agent"))
+
+    rerun = rerun_of(
+        server,
+        muninn_home,
+        source.run.id,
+        "--from",
+        "second",
+        "--flow",
+        flow,
+        "--hunting-minutes",
+        "5",
+    )
+
+    assert rerun.exit_code == 0, rerun.output
+    [new] = [run for run in source.store.list_runs() if run.id != source.run.id]
+    stored = Flow.model_validate_json(source.store.read_flow(new.id))
+    was = stored_flow(source)
+    assert stored.nodes[0] == was.nodes[0]
+    assert [node.hunting_minutes for node in stored.nodes if isinstance(node, AuditNode)] == [
+        None,
+        5,
+    ]
+
+
+AUDIT_THEN_AGENT = """\
+name: audit
+model: codex:gpt-6-luna
+nodes:
+  - id: audit
+    kind: audit
+    model: codex:gpt-6-luna
+    skill: security-audit
+    task: task.md
+    bookkeeping: muninn
+  - id: findings
+    kind: agent
+    prompt: findings.md
+    output: findings
+"""
+
+
+def audit_then_agent_flow(directory: Path) -> Path:
+    directory.mkdir()
+    (directory / "task.md").write_text("Audit the code and write every file.\n", encoding="utf-8")
+    (directory / "findings.md").write_text("List the findings.\n", encoding="utf-8")
+    path = directory / "flow.yaml"
+    path.write_text(AUDIT_THEN_AGENT, encoding="utf-8")
+    return path
+
+
+@needs_node
+def test_run_rerun_with_hunting_minutes_from_a_node_after_the_last_audit_node_is_refused(
+    audited: Audited, muninn_home: Path, tmp_path: Path
+) -> None:
+    flow = str(audit_then_agent_flow(tmp_path / "rerun-flow"))
+    calls = len(audited.server.requests)
+
+    rerun = rerun_of(
+        audited.server,
+        muninn_home,
+        audited.run.id,
+        "--from",
+        "findings",
+        "--flow",
+        flow,
+        "--hunting-minutes",
+        "5",
+    )
+
+    assert rerun.exit_code == 1
+    assert (
+        "error: --hunting-minutes needs an audit node from 'findings' on, and flow 'audit' "
+        "has none" in rerun.output
+    )
+    assert [run.id for run in audited.store.list_runs()] == [audited.run.id]
+    assert len(audited.server.requests) == calls
+
+
+@needs_node
+def test_run_rerun_with_hunting_minutes_from_a_node_that_is_not_in_the_flow_says_so_as_without_it(
+    audited: Audited, muninn_home: Path
+) -> None:
+    options = ("--from", "nope", "--hunting-minutes", "5")
+
+    refused = rerun_of(audited.server, muninn_home, audited.run.id, *options)
+    plain = rerun_of(audited.server, muninn_home, audited.run.id, "--from", "nope")
+
+    assert refused.exit_code == plain.exit_code == 1
+    assert "error: flow 'audit' has no node 'nope'; nodes: audit" in refused.output
+    assert "--hunting-minutes needs" not in refused.output
+    assert [run.id for run in audited.store.list_runs()] == [audited.run.id]
+
+
 def test_run_start_with_hunting_minutes_for_a_flow_without_an_audit_node_is_refused(
     muninn_home: Path, tmp_path: Path
 ) -> None:
