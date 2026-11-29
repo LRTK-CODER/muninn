@@ -199,16 +199,19 @@ hunt_units starts one general hunter, agent_id hunter-<n>, for each unit that is
 them together, and returns one summary with a part for each: the unit's handle, the hunter's \
 agent_id and what muninn did with its reply. You give it the prompt and the attachments that all \
 hunters share, and muninn adds each hunter's agent_id, its unit from the ledger and the shape of \
-its reply. It takes no list of units: defer a unit with update_unit before the call when no \
+its reply. It takes no list of units: defer a unit with update_unit in an earlier reply when no \
 hunter should start for it, and plan a unit again with reassign_unit to have the next call hunt \
-it. muninn marks a hunter's unit in_progress for that hunter before it starts. When a hunter \
-returns, muninn reads its reply as the hunter's reply for that unit: it must name the unit once \
-and no other. A reply that cannot be applied goes back to the hunter, twice at most, and then a \
-unit that is still wrong goes back to planned. muninn applies the reply and gives you the \
-summary and the path of the whole reply, not the reply itself. A hunter that fails puts its unit \
-back to planned. spawn_subagent takes no units, so a hunter starts only through hunt_units. A \
-sub-agent that spawn_subagent starts gives you its whole reply, and you apply it with \
-apply_reply."""
+it. Before the first hunter starts, muninn marks every planned unit in_progress for its hunter \
+with one change of the ledger, and the hunters start in the order of the handles. From then until \
+its hunter has returned, update_unit refuses to change a unit, so a call of update_unit in the \
+same reply as hunt_units may be refused. When a hunter returns, muninn reads its reply as the \
+hunter's reply for that unit: it must name the unit once and no other. A reply that cannot be \
+applied goes back to the hunter, twice at most, and then a unit that is still wrong goes back to \
+planned. muninn applies the reply and gives you the summary and the path of the whole reply, not \
+the reply itself. A hunter that fails puts its unit back to planned. spawn_subagent takes no \
+units, so a hunter starts only through hunt_units. A sub-agent that spawn_subagent starts gives \
+you its whole reply. apply_reply applies it when it is a verifier's reply and refuses it when it \
+is a hunter's."""
 
 
 def bookkeeping_notice(hunters: str) -> str:
@@ -528,7 +531,15 @@ def _ledger_tools(
         return None
     if task.handles is None:
         raise ValueError("an audit whose ledger muninn keeps needs a file for its handles")
-    tools = LedgerTools(folders, task.output, scripts, task.handles, replies, hunting)
+    tools = LedgerTools(
+        folders,
+        task.output,
+        scripts,
+        task.handles,
+        replies,
+        hunting,
+        hunters_by_muninn=task.node.hunters == "muninn",
+    )
     tools.start()
     return tools
 

@@ -217,7 +217,7 @@ class Hunters:
                 "returns for a hunter that was given units. Takes one prompt and attachments, "
                 "which every hunter gets. muninn adds each hunter's agent_id, its unit from the "
                 "ledger and the shape of its reply, so the prompt need not state them. There is "
-                "no argument that picks units: defer a unit with update_unit before the call "
+                "no argument that picks units: defer a unit with update_unit in an earlier reply "
                 "when no hunter should start for it, and plan a unit again with reassign_unit to "
                 "have it hunted by the next call. A hunter's reply is checked against its unit "
                 "and applied like the reply of a spawn_subagent hunter. After the hunting time "

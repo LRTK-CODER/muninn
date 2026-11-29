@@ -147,6 +147,8 @@ class LedgerTools:
         handles: Path,
         replies: Replies,
         hunting: HuntingTime | None = None,
+        *,
+        hunters_by_muninn: bool = False,
     ) -> None:
         self._folders = folders
         self._output = output
@@ -154,6 +156,7 @@ class LedgerTools:
         self._handles = handles
         self._replies = replies
         self._hunting = hunting
+        self._hunters_by_muninn = hunters_by_muninn
         self._given: set[str] = set()
         self._holding: dict[str, str] = {}
         self._holding_lock = threading.Lock()
@@ -337,6 +340,13 @@ class LedgerTools:
             ) from None
         match reply_kind(value):
             case ReplyKind.HUNTER:
+                if self._hunters_by_muninn:
+                    raise ValueError(
+                        f"the reply of {agent_id} is a hunter's reply, and in this audit muninn "
+                        "applies a hunter's reply only for a hunter that hunt_units started. To "
+                        "have a unit hunted, plan it and call hunt_units: reassign_unit plans a "
+                        "unit again"
+                    )
                 return self._apply_hunter(read_hunter(value), agent_id)
             case ReplyKind.CANDIDATE_VERIFIER:
                 return self._apply_candidate(read_verdict(value), agent_id, save=True)
