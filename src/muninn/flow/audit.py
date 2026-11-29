@@ -68,7 +68,7 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
-from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, HunterJob, Hunters, refuse_units
+from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, Hunters, refuse_units
 from muninn.flow.hunting import HuntingTime, hunting_notice
 from muninn.flow.ledger_tools import KEPT_FILES, GivenUnit, LedgerTools
 from muninn.flow.ports import (
@@ -1078,18 +1078,22 @@ class _Subagents:
                 self._held.difference_update(picked)
                 raise
 
-    def run_hunters(self, jobs: Sequence[HunterJob]) -> list[_Spawned]:
+    def run_hunters(
+        self, given: Sequence[GivenUnit], message: Callable[[GivenUnit], str]
+    ) -> list[_Spawned]:
         """The second step: start the hunters of the units that `give_units` gave, in the order of
-        the jobs, no more than the limit of the node at once.
+        the units, no more than the limit of the node at once.
 
-        A worker takes a slot of the node, and with it the next hunter of the line. The hunting time
-        is read when the hunter is taken: when it is over, that hunter and every one after it do
-        not start, and their units are planned again and deferred with one change of the ledger.
-        An error that is not a failed model call lets the other hunters go on and is raised when
-        all have ended, the first one that happened."""
+        A worker takes a slot of the node, and with it the next hunter of the line, and gives that
+        hunter its number before another worker can take the next one. The hunting time is read
+        when the hunter is taken: when it is over, that hunter and every one after it do not
+        start, get no message, and their units are deferred with one change of the ledger. An
+        error that is not a failed model call lets the other hunters go on and is raised when all
+        have ended, the first one that happened."""
         ledger = self._kept()
         hunting = self._hunting
-        line = Line(jobs, lambda: hunting is None or not hunting.over())
+        line = Line(given, lambda: hunting is None or not hunting.over())
+        taking = threading.Lock()
         results: dict[int, _Spawned] = {}
         errors: list[BaseException] = []
         lock = threading.Lock()
@@ -1097,12 +1101,14 @@ class _Subagents:
         def work() -> None:
             while True:
                 with self._gate:
-                    taken = line.take()
-                    if taken is None:
-                        return
-                    index, job = taken
+                    with taking:
+                        taken = line.take()
+                        if taken is None:
+                            return
+                        index, item = taken
+                        number = self._numbered(item.agent_id)
                     try:
-                        spawned = self._conduct(self._numbered(job))
+                        spawned = self._conduct(self._started(item, number, message(item)))
                     except BaseException as error:  # noqa: BLE001
                         with lock:
                             errors.append(error)
@@ -1110,16 +1116,16 @@ class _Subagents:
                         with lock:
                             results[index] = spawned
                     finally:
-                        ledger.returned([job.given.agent_id])
+                        ledger.returned([item.agent_id])
 
-        workers = max(1, min(self._task.node.max_subagents, len(jobs)))
+        workers = max(1, min(self._task.node.max_subagents, len(given)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for _ in range(workers):
                 pool.submit(work)
         never = line.never_taken()
         if never and hunting is not None:
-            owners = {job.given.unit.coverage_id: job.given.agent_id for _, job in never}
-            ledger.release_all(owners)
+            owners = {item.unit.coverage_id: item.agent_id for _, item in never}
+            ledger.defer_unstarted(owners)
             ledger.returned(owners.values())
             for _ in never:
                 hunting.refuse_hunter()
@@ -1127,24 +1133,26 @@ class _Subagents:
             results.update({index: refused for index, _ in never})
         if errors:
             raise errors[0]
-        return [results[index] for index in range(len(jobs))]
+        return [results[index] for index in range(len(given))]
 
     def _kept(self) -> LedgerTools:
         if self._ledger is None:
             raise ValueError("hunters need an audit whose ledger muninn keeps")
         return self._ledger
 
-    def _numbered(self, job: HunterJob) -> _Start:
-        """The hunter that has been taken from the line: its number, and its agent ID, which moves
-        from the IDs held to the IDs of the sub-agents that started."""
-        agent_id = job.given.agent_id
+    def _numbered(self, agent_id: str) -> int:
+        """The number of a hunter that has been taken from the line. Its agent ID moves from the
+        IDs held to the IDs of the sub-agents that started."""
         with self._lock:
             self.started += 1
             self._numbers[agent_id] = self.started
             self._held.discard(agent_id)
-            number = self.started
-        given = _Given(agent_id, (job.given.unit.coverage_id,))
-        return _Start("general", job.message, (), number, agent_id, given, note_hunting=False)
+            return self.started
+
+    @staticmethod
+    def _started(item: GivenUnit, number: int, message: str) -> _Start:
+        given = _Given(item.agent_id, (item.unit.coverage_id,))
+        return _Start("general", message, (), number, item.agent_id, given, note_hunting=False)
 
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments, for a call that starts several sub-agents with one prompt.

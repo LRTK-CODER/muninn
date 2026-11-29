@@ -481,6 +481,32 @@ class LedgerTools:
         self.defer_after_limit()
         return released
 
+    def defer_unstarted(self, owners: Mapping[str, str]) -> int:
+        """After the hunting time, defer every unit of `owners` that is still in_progress with the
+        hunter that `owners` names for it, with the reason hunting_time_over, in one change of the
+        ledger, and count them for the hunting time. Returns the number of units deferred. Use it
+        for hunters that never started: their units do not pass through planned."""
+        hunting = self._hunting
+        if hunting is None:
+            return 0
+        count = 0
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            nonlocal count
+            now = {
+                coverage_id: deferred_by_the_limit(unit)
+                for unit in old
+                if (coverage_id := unit["coverage_id"]) in owners
+                and unit.get("status") == "in_progress"
+                and unit.get("agent_id") == owners[coverage_id]
+            }
+            count = len(now)
+            return _Change(_replaced(old, now), table, "")
+
+        self._change_ledger(make)
+        hunting.add_deferred(count)
+        return count
+
     def hunter_problems(self, reply: str, agent_id: str, assigned: Sequence[str]) -> list[str]:
         """What stops the reply of a hunter that was given the `assigned` units from being applied:
         it does not read, it misses or adds a unit, or a unit breaks the validator. The ledger is

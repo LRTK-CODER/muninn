@@ -47,14 +47,6 @@ class Hunted(Started, Protocol):
     def refused(self) -> bool: ...
 
 
-@dataclass(frozen=True, slots=True)
-class HunterJob:
-    """A hunter to start: the unit it was given, and the whole message it is sent."""
-
-    given: GivenUnit
-    message: str
-
-
 class Subagents(Protocol):
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments. Raises ValueError for one muninn cannot attach."""
@@ -74,10 +66,13 @@ class Subagents(Protocol):
         the handles. Empty when no unit is planned."""
         ...
 
-    def run_hunters(self, jobs: Sequence[HunterJob]) -> Sequence[Hunted]:
-        """Start the hunters of units that `give_units` gave, in the order of the jobs, and return
-        what each returned, in that order. A hunter that is not started because the hunting time
-        ended is refused, and its unit is deferred."""
+    def run_hunters(
+        self, given: Sequence[GivenUnit], message: Callable[[GivenUnit], str]
+    ) -> Sequence[Hunted]:
+        """Start the hunters of the units that `give_units` gave, in the order of the units, and
+        return what each returned, in that order. The message of a hunter is `message` of its
+        unit, made when the hunter is taken to start. A hunter that is not started because the
+        hunting time ended gets no message, is refused, and its unit is deferred."""
         ...
 
 
@@ -198,12 +193,15 @@ class Hunters:
             if not given:
                 return NO_UNIT
             shared = prompt + attached.text
-            jobs = [
-                HunterJob(item, hunter_message(shared, item.unit, item.agent_id)) for item in given
-            ]
+
+            def message(item: GivenUnit) -> str:
+                return hunter_message(shared, item.unit, item.agent_id)
+
             ran = [
                 _Ran(item.unit, item.agent_id, hunted)
-                for item, hunted in zip(given, self._subagents.run_hunters(jobs), strict=True)
+                for item, hunted in zip(
+                    given, self._subagents.run_hunters(given, message), strict=True
+                )
             ]
             return self._summary(ran, attached.notes)
 
