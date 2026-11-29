@@ -36,7 +36,7 @@ from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus, SubagentStatus
 from muninn.core.results import AuditOutput, CoverageCritic
 from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, run_audit
-from muninn.flow.audit_check import check_audit_output
+from muninn.flow.audit_check import MAX_READ_BYTES, check_audit_output
 from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
 
 runner_cli = CliRunner()
@@ -769,3 +769,121 @@ def test_the_instructions_of_the_main_agent_say_that_a_unit_deferred_for_the_lim
         "complete, muninn sets its run_status to incomplete and its incomplete_reason to "
         "hunting_time_over."
     ) in system.text
+
+
+def compact(metadata: dict[str, Any]) -> str:
+    return json.dumps(metadata, separators=(",", ":"))
+
+
+@needs_node
+def test_a_unit_deferred_with_the_reason_of_the_limit_before_the_time_is_over_changes_nothing(
+    env: Env, clock: Clock
+) -> None:
+    early = new_unit_arguments(
+        ALL_REFS[0], status="deferred", unresolved=[f"{HUNTING_TIME_OVER}: named too early"]
+    )
+    others = [
+        new_unit_arguments(refs, status="out_of_scope", unresolved=["Outside the source boundary."])
+        for refs in ALL_REFS[1:]
+    ]
+    env.script.main = [
+        lambda messages: calls(("add_units", {"units": [early, *others]})),
+        writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert result.hunting is not None
+    assert (result.hunting.reached, result.hunting.deferred_units) == (False, 1)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+    assert shown.exit_code == 0, shown.output
+    assert not any("ended incomplete" in line for line in shown.output.splitlines())
+
+
+@needs_node
+def test_a_field_with_an_escaped_lone_surrogate_stays_as_it_was_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = (
+        '{"run_status": "complete", "note": "\\ud83d", "agent_note": "한국어로 쓴 메모", '
+        '"face": "\\ud83d\\ude00"}'
+    )
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=metadata),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    text = (output / "run-metadata.json").read_text(encoding="utf-8")
+    assert '"note": "\\ud83d"' in text
+    assert '"agent_note": "한국어로 쓴 메모"' in text
+    assert json.loads(text) == {
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "note": "\ud83d",
+        "agent_note": "한국어로 쓴 메모",
+        "face": "\U0001f600",
+    }
+
+
+@needs_node
+def test_a_compact_file_that_the_indented_form_would_make_too_large_stays_within_the_limit(
+    env: Env, clock: Clock
+) -> None:
+    metadata = {"run_status": "complete", "scope_paths": ["a"] * 800_000}
+    agent_text = compact(metadata)
+    assert len(agent_text) <= MAX_READ_BYTES < len(json.dumps(metadata, indent=2))
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=agent_text),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    path = output / "run-metadata.json"
+    assert path.stat().st_size <= MAX_READ_BYTES
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "scope_paths": ["a"] * 800_000,
+    }
+    assert check_audit_output(output, SCRIPTS).problems == []
+
+
+@needs_node
+def test_a_file_so_close_to_the_limit_that_the_two_fields_do_not_fit_fails_the_node(
+    env: Env, clock: Clock
+) -> None:
+    empty = compact({"run_status": "complete", "pad": ""})
+    agent_text = compact({"run_status": "complete", "pad": "x" * (MAX_READ_BYTES - len(empty))})
+    assert len(agent_text.encode("utf-8")) == MAX_READ_BYTES
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=agent_text),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.FAILED
+    assert run.stop_reason is not None
+    assert "run-metadata.json" in run.stop_reason
+    assert str(MAX_READ_BYTES) in run.stop_reason
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").read_text(encoding="utf-8") == agent_text
