@@ -24,6 +24,18 @@ RepeatOption = Annotated[
 ]
 
 
+HuntingMinutesOption = Annotated[
+    float | None,
+    typer.Option(
+        "--hunting-minutes",
+        metavar="MINUTES",
+        help="Minutes from the start of an audit node after which no new analysis starts. "
+        "Coverage units that are not analysed by then are deferred, and the result says so. "
+        "0 turns the limit off. Default: the flow file's value.",
+    ),
+]
+
+
 def _positive_budget(value: float | None) -> float | None:
     if value is not None and not (math.isfinite(value) and value > 0):
         raise typer.BadParameter("must be a number greater than 0")

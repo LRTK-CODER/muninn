@@ -30,6 +30,7 @@ from muninn.cli.audit_output import (
 )
 from muninn.cli.common import (
     BudgetOption,
+    HuntingMinutesOption,
     RepeatOption,
     cost_text,
     fail,
@@ -77,11 +78,12 @@ class FailOn(StrEnum):
 
 
 @run_app.command("start")
-def start(
+def start(  # noqa: PLR0913
     ctx: typer.Context,
     project: Annotated[str, typer.Argument(help="Project name.")],
     flow: Annotated[str, typer.Option(help="Flow file, or the name of a bundled flow.")],
     repeat: RepeatOption = None,
+    hunting_minutes: HuntingMinutesOption = None,
     budget: BudgetOption = None,
 ) -> None:
     store = LocalRunStore(muninn_home())
@@ -90,7 +92,12 @@ def start(
     except ProjectNotFoundError as error:
         fail(str(error))
     try:
-        loaded = load_flow(resolve_flow(flow), repeat=repeat, tools_dir=user_tools_dir())
+        loaded = load_flow(
+            resolve_flow(flow),
+            repeat=repeat,
+            tools_dir=user_tools_dir(),
+            hunting_minutes=hunting_minutes,
+        )
     except FlowLoadError as error:
         fail(str(error))
     with open_engine(store, model_provider(ctx), budget) as engine:
@@ -145,6 +152,7 @@ def rerun(  # noqa: PLR0913
         str | None, typer.Option(help="Note for the new run, instead of the default one.")
     ] = None,
     repeat: RepeatOption = None,
+    hunting_minutes: HuntingMinutesOption = None,
     budget: BudgetOption = None,
 ) -> None:
     refuse_chat_note("--label", label)
@@ -152,7 +160,10 @@ def rerun(  # noqa: PLR0913
     try:
         source = store.get_run(run_id)
         loaded = load_flow(
-            resolve_flow(flow or source.flow_name), repeat=repeat, tools_dir=user_tools_dir()
+            resolve_flow(flow or source.flow_name),
+            repeat=repeat,
+            tools_dir=user_tools_dir(),
+            hunting_minutes=hunting_minutes,
         )
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))
