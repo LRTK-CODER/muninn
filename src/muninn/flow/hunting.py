@@ -114,9 +114,10 @@ def _minutes_text(minutes: float) -> str:
 def status_after_the_limit(
     status: str, reason: str | None, limit: HuntingLimit | None
 ) -> tuple[str, str | None]:
-    """The status and the reason an audit ends with. A `complete` audit that has a unit deferred
-    for the limit ends as incomplete with the limit's reason, and every other state is kept."""
-    if status == "complete" and limit is not None and limit.deferred_units > 0:
+    """The status and the reason an audit ends with. A `complete` audit whose hunting time was
+    reached and that has a unit deferred for it ends as incomplete with the limit's reason, and
+    every other state is kept."""
+    if status == "complete" and limit is not None and limit.reached and limit.deferred_units > 0:
         return "incomplete", HUNTING_TIME_OVER
     return status, reason
 

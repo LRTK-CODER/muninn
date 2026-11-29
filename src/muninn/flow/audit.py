@@ -43,6 +43,7 @@ from muninn.core.results import (
     plural,
 )
 from muninn.flow.audit_check import (
+    MAX_READ_BYTES,
     METADATA_FILE,
     OutputState,
     check_audit_output,
@@ -468,7 +469,7 @@ def run_audit(  # noqa: PLR0913
         check.run_status, check.incomplete_reason, hunting_result
     )
     if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
-        _write_run_state(task.output, run_status, incomplete_reason)
+        _write_run_state(folders, run_status, incomplete_reason)
     return AuditOutput(
         run_status=run_status,
         incomplete_reason=incomplete_reason,
@@ -490,13 +491,35 @@ def _hunting_result(hunting: HuntingTime | None, ledger: LedgerTools | None) -> 
     return hunting.result(ledger.deferred_for_the_limit())
 
 
-def _write_run_state(output: Path, status: str, reason: str | None) -> None:
-    """Set run_status and incomplete_reason in run-metadata.json and keep its other fields."""
-    path = output / METADATA_FILE
-    metadata = json.loads(path.read_text(encoding="utf-8"))
-    metadata["run_status"] = status
-    metadata["incomplete_reason"] = reason
-    path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+def _write_run_state(folders: Folders, status: str, reason: str | None) -> None:
+    """Set run_status and incomplete_reason in run-metadata.json and keep its other fields.
+
+    The file is replaced whole, indented when that stays within what the output check reads and
+    compact when only that does. A lone surrogate stays the escape that the agent wrote, because
+    it cannot be encoded as UTF-8. When even the compact form is over the limit the audit is
+    refused and the file stays as it is.
+    """
+
+    def set_state(text: str) -> str:
+        metadata = json.loads(text)
+        metadata["run_status"] = status
+        metadata["incomplete_reason"] = reason
+        for separators, indent in (((",", ": "), 2), ((",", ":"), None)):
+            dumped = json.dumps(metadata, indent=indent, separators=separators, ensure_ascii=False)
+            written = _LONE_SURROGATE.sub(lambda lone: f"\\u{ord(lone.group()):04x}", dumped) + "\n"
+            if len(written.encode("utf-8")) <= MAX_READ_BYTES:
+                return written
+        raise AuditOutputRefusedError(
+            [
+                f"{METADATA_FILE} cannot hold run_status {status} and its reason within "
+                f"{MAX_READ_BYTES} bytes, even written compactly. Make the file smaller."
+            ]
+        )
+
+    folders.rewrite_file(f"{OUTPUT}/{METADATA_FILE}", set_state)
+
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def main_tools(
