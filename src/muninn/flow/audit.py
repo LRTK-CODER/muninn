@@ -492,34 +492,58 @@ def _hunting_result(hunting: HuntingTime | None, ledger: LedgerTools | None) -> 
 
 
 def _write_run_state(folders: Folders, status: str, reason: str | None) -> None:
-    """Set run_status and incomplete_reason in run-metadata.json and keep its other fields.
+    """Set run_status and incomplete_reason in run-metadata.json and change no other character.
 
-    The file is replaced whole, indented when that stays within what the output check reads and
-    compact when only that does. A lone surrogate stays the escape that the agent wrote, because
-    it cannot be encoded as UTF-8. When even the compact form is over the limit the audit is
-    refused and the file stays as it is.
+    The text of the two values is replaced where it stands, so every other character the agent
+    wrote stays, numbers and escapes included. A file with no incomplete_reason gets it straight
+    after the value of run_status. When the new text is over what the output check reads, the audit
+    is refused and the file stays as it is. The reason is one of muninn's own words, which needs no
+    escape.
     """
 
     def set_state(text: str) -> str:
-        metadata = json.loads(text)
-        metadata["run_status"] = status
-        metadata["incomplete_reason"] = reason
-        for separators, indent in (((",", ": "), 2), ((",", ":"), None)):
-            dumped = json.dumps(metadata, indent=indent, separators=separators, ensure_ascii=False)
-            written = _LONE_SURROGATE.sub(lambda lone: f"\\u{ord(lone.group()):04x}", dumped) + "\n"
-            if len(written.encode("utf-8")) <= MAX_READ_BYTES:
-                return written
-        raise AuditOutputRefusedError(
-            [
-                f"{METADATA_FILE} cannot hold run_status {status} and its reason within "
-                f"{MAX_READ_BYTES} bytes, even written compactly. Make the file smaller."
-            ]
-        )
+        spans = _value_spans(text)
+        quoted = "null" if reason is None else f'"{reason}"'
+        edits = [(*spans["run_status"], f'"{status}"')]
+        if "incomplete_reason" in spans:
+            edits.append((*spans["incomplete_reason"], quoted))
+        else:
+            end = spans["run_status"][1]
+            edits.append((end, end, f', "incomplete_reason": {quoted}'))
+        for start, end, new in sorted(edits, reverse=True):
+            text = text[:start] + new + text[end:]
+        if len(text.encode("utf-8")) > MAX_READ_BYTES:
+            raise AuditOutputRefusedError(
+                [
+                    f"{METADATA_FILE} cannot hold run_status {status} and its reason within "
+                    f"{MAX_READ_BYTES} bytes. Make the file smaller."
+                ]
+            )
+        return text
 
     folders.rewrite_file(f"{OUTPUT}/{METADATA_FILE}", set_state)
 
 
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+def _value_spans(text: str) -> dict[str, tuple[int, int]]:
+    """Where the value of each member of the top-level JSON object in `text` starts and ends."""
+    decoder = json.JSONDecoder()
+
+    def skip(at: int) -> int:
+        while text[at] in " \t\n\r":
+            at += 1
+        return at
+
+    spans: dict[str, tuple[int, int]] = {}
+    at = skip(skip(0) + 1)
+    while text[at] != "}":
+        key, at = decoder.raw_decode(text, at)
+        start = skip(skip(at) + 1)
+        _, at = decoder.raw_decode(text, start)
+        spans[key] = (start, at)
+        at = skip(at)
+        if text[at] == ",":
+            at = skip(at + 1)
+    return spans
 
 
 def main_tools(
