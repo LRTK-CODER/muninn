@@ -9,12 +9,13 @@
 
 With `hunters: muninn`:
 
-- `hunt_units` works in two steps. First it gives every planned unit to a new hunter with one change of the ledger, in the order of the handles. Each hunter is sent its unit as that change left it. Then it starts the hunters in the same order, up to `max_subagents` at once.
-- A hunter takes its turn only when it has a free slot, and the hunting time is read at that moment. Once the time is over, that hunter and every hunter after it do not start. Their units are planned again and deferred with one change of the ledger.
+- `hunt_units` works in two steps. First it gives every planned unit to a new hunter with one change of the ledger, in the order of the handles. Each hunter is sent its unit as that change left it. Then the hunters take their turns in the same order, up to `max_subagents` at once.
+- A hunter takes its turn only when it has a free slot. It gets its number then, and the hunting time is read at that moment. Once the time is over, that hunter and every hunter after it do not start. Their units are deferred with one change of the ledger, as soon as the time is seen to be over.
+- The first model calls of hunters that take their turns together are not ordered.
 - From the moment a unit is given until its hunter has returned, `update_unit` refuses to change it.
-- `apply_reply` refuses a hunter's reply. A hunter's reply is applied only for a hunter that `hunt_units` started.
+- `apply_reply` refuses a hunter's reply. A hunter's reply is applied only for a hunter that `hunt_units` started. The instructions of the main agent and the description of the tool say so.
 
-With either value of `hunters`, an agent ID that muninn picks for a sub-agent of `hunt_units`, `verify_candidates` or `verify_records` is held from the moment it is picked, and `spawn_subagent` refuses it.
+With either value of `hunters`, an agent ID that muninn picks for a sub-agent of `hunt_units`, `verify_candidates` or `verify_records` is held from the moment it is picked. `spawn_subagent` refuses it, also when its sub-agent never started.
 
 ## Why
 
@@ -30,4 +31,5 @@ Issue #335 lists five edges that two reviews of `hunt_units` named and #334 left
 
 - A call of `update_unit` in the same reply as `hunt_units` is applied when it comes before the units are given, and refused when it comes after. The main agent reads the refusal only after `hunt_units` has returned.
 - A unit cannot be hunted by a sub-agent with its own prompt. It goes through `hunt_units`, whose prompt all hunters of the call share.
+- No test of the order at the limit fails before the change. The structure that hands the hunters their turns is tested alone.
 - 0068 lists three costs that no longer hold: the order at the limit, an ID taken by hand, and the open path through `apply_reply`.
