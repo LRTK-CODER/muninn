@@ -496,7 +496,7 @@ def _write_run_state(output: Path, status: str, reason: str | None) -> None:
     metadata = json.loads(path.read_text(encoding="utf-8"))
     metadata["run_status"] = status
     metadata["incomplete_reason"] = reason
-    path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def main_tools(
