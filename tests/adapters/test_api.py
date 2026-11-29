@@ -416,6 +416,7 @@ NO_TOKEN_COUNTS = {
     "usage is null": None,
     "usage is empty": {},
     "only output_tokens": {"output_tokens": 5},
+    "only input_tokens": {"input_tokens": 10},
 }
 
 
