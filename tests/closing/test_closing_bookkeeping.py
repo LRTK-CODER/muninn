@@ -269,7 +269,9 @@ def test_26_muninn_sent_no_message_and_run_show_and_node_show_read_the_run(
     )
 
 
-def test_27_the_hunting_run_succeeds_complete_with_three_subagents(hunting_audit: Started) -> None:
+def test_27_the_hunting_run_succeeds_incomplete_with_three_subagents(
+    hunting_audit: Started,
+) -> None:
     done = hunting_audit.done
     assert done.code == 0, said(
         "27 the command exits 0 and the run is succeeded",
@@ -280,14 +282,17 @@ def test_27_the_hunting_run_succeeds_complete_with_three_subagents(hunting_audit
         (done.code, done.first_line, done.stderr[-300:]),
     )
     saved = hunting_audit.saved
-    assert saved.get("run_status") == "complete", said(
-        "27 the result says complete with 3 sub-agents (hunter, candidate verifier, "
-        "record verifier)",
+    assert (saved.get("run_status"), saved.get("incomplete_reason")) == (
+        "incomplete",
+        "hunting_time_over",
+    ), said(
+        "27 the result says incomplete for the hunting time with 3 sub-agents (hunter, "
+        "candidate verifier, record verifier)",
         saved,
     )
     assert saved.get("subagents") == 3, said(
-        "27 the result says complete with 3 sub-agents (hunter, candidate verifier, "
-        "record verifier)",
+        "27 the result says incomplete for the hunting time with 3 sub-agents (hunter, "
+        "candidate verifier, record verifier)",
         saved,
     )
     assert hunting_audit.passed, said("27 both validators passed", saved)

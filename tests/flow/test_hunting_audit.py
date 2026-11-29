@@ -36,11 +36,15 @@ from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus, SubagentStatus
 from muninn.core.results import AuditOutput, CoverageCritic
 from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, run_audit
-from muninn.flow.audit_check import check_audit_output
+from muninn.flow.audit_check import MAX_READ_BYTES, check_audit_output
 from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
 
 runner_cli = CliRunner()
 INCOMPLETE = json.dumps({"run_status": "incomplete", "incomplete_reason": "a time limit"})
+AGENT_COMPLETE = json.dumps({"run_status": "complete", "agent_note": "written by the agent"})
+OWN_INCOMPLETE = json.dumps(
+    {"run_status": "incomplete", "incomplete_reason": "no_sandbox_to_run_the_target"}
+)
 ARCHITECTURE = "# Architecture\n"
 REPORT = "# Report\n\nThe time limit ended the pass.\n"
 OVERVIEW: tuple[str, dict[str, Any]] = ("ledger_overview", {})
@@ -634,3 +638,353 @@ def test_a_verifier_tool_called_after_the_limit_defers_the_planned_units_first(
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert seen == [["covered", "deferred", "deferred"]], "the units when the tool had replied"
+
+
+def defers_for_the_limit(clock: Clock) -> Turn:
+    return after_the_limit(clock, lambda messages: calls(OVERVIEW))
+
+
+def metadata_of(env: Env, run: Run) -> dict[str, Any]:
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    metadata: dict[str, Any] = json.loads(
+        (output / "run-metadata.json").read_text(encoding="utf-8")
+    )
+    return metadata
+
+
+@needs_node
+@pytest.mark.parametrize("critic_rounds", [2, 0], ids=["with_the_gate", "without_the_gate"])
+def test_an_audit_with_a_unit_deferred_for_the_limit_ends_as_incomplete_whatever_the_agent_wrote(
+    env: Env, clock: Clock, critic_rounds: int
+) -> None:
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE),
+    ]
+
+    run = start(env, critic_rounds=critic_rounds)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    assert metadata_of(env, run) == {
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "agent_note": "written by the agent",
+    }
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+    assert shown.exit_code == 0, shown.output
+    assert "Audit node audit ended incomplete: hunting_time_over" in shown.output.splitlines()
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    check = check_audit_output(output, SCRIPTS)
+    assert check.problems == []
+    assert (check.run_status, check.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    passes_the_validators(env, run)
+
+
+@needs_node
+def test_the_file_keeps_the_text_of_the_other_fields_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    note = "한국어로 쓴 메모"
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes(
+            "architecture.md",
+            "REPORT.md",
+            metadata=json.dumps({"run_status": "complete", "agent_note": note}, ensure_ascii=False),
+        ),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    text = (output / "run-metadata.json").read_text(encoding="utf-8")
+    assert f'"agent_note": "{note}"' in text
+    assert '"run_status": "incomplete"' in text
+
+
+@needs_node
+@pytest.mark.parametrize("critic_rounds", [2, 0], ids=["with_the_gate", "without_the_gate"])
+def test_an_audit_that_the_agent_ended_as_incomplete_keeps_its_reason_and_its_file(
+    env: Env, clock: Clock, critic_rounds: int
+) -> None:
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=OWN_INCOMPLETE),
+    ]
+
+    run = start(env, critic_rounds=critic_rounds)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == (
+        "incomplete",
+        "no_sandbox_to_run_the_target",
+    )
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").read_text(encoding="utf-8") == OWN_INCOMPLETE
+
+
+@needs_node
+def test_a_limit_that_deferred_no_unit_leaves_a_complete_audit_complete(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [
+        not_hunted,
+        after_the_limit(clock, writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE)),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert result.hunting is not None
+    assert (result.hunting.reached, result.hunting.deferred_units) == (True, 0)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+@needs_node
+def test_the_instructions_of_the_main_agent_say_that_a_unit_deferred_for_the_limit_ends_incomplete(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [stops_open]
+
+    start(env, minutes=12)
+
+    [first, *_] = env.requests("main")
+    [system] = [m for m in first.messages if isinstance(m, SystemMessage)]
+    assert (
+        "An audit with a unit deferred for it ends as incomplete: when run-metadata.json says "
+        "complete, muninn sets its run_status to incomplete and its incomplete_reason to "
+        "hunting_time_over."
+    ) in system.text
+
+
+def compact(metadata: dict[str, Any]) -> str:
+    return json.dumps(metadata, separators=(",", ":"))
+
+
+@needs_node
+def test_a_unit_deferred_with_the_reason_of_the_limit_before_the_time_is_over_changes_nothing(
+    env: Env, clock: Clock
+) -> None:
+    early = new_unit_arguments(
+        ALL_REFS[0], status="deferred", unresolved=[f"{HUNTING_TIME_OVER}: named too early"]
+    )
+    others = [
+        new_unit_arguments(refs, status="out_of_scope", unresolved=["Outside the source boundary."])
+        for refs in ALL_REFS[1:]
+    ]
+    env.script.main = [
+        lambda messages: calls(("add_units", {"units": [early, *others]})),
+        writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert result.hunting is not None
+    assert (result.hunting.reached, result.hunting.deferred_units) == (False, 1)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+    assert shown.exit_code == 0, shown.output
+    assert not any("ended incomplete" in line for line in shown.output.splitlines())
+
+
+@needs_node
+def test_a_field_with_an_escaped_lone_surrogate_stays_as_it_was_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = (
+        '{"run_status": "complete", "note": "\\ud83d", "agent_note": "한국어로 쓴 메모", '
+        '"face": "\\ud83d\\ude00"}'
+    )
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=metadata),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    text = (output / "run-metadata.json").read_text(encoding="utf-8")
+    assert '"note": "\\ud83d"' in text
+    assert '"agent_note": "한국어로 쓴 메모"' in text
+    assert json.loads(text) == {
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "note": "\ud83d",
+        "agent_note": "한국어로 쓴 메모",
+        "face": "\U0001f600",
+    }
+
+
+@needs_node
+def test_a_compact_file_that_the_indented_form_would_make_too_large_stays_within_the_limit(
+    env: Env, clock: Clock
+) -> None:
+    metadata = {"run_status": "complete", "scope_paths": ["a"] * 800_000}
+    agent_text = compact(metadata)
+    assert len(agent_text) <= MAX_READ_BYTES < len(json.dumps(metadata, indent=2))
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=agent_text),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    path = output / "run-metadata.json"
+    assert path.stat().st_size <= MAX_READ_BYTES
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "scope_paths": ["a"] * 800_000,
+    }
+    assert check_audit_output(output, SCRIPTS).problems == []
+
+
+@needs_node
+def test_a_file_so_close_to_the_limit_that_the_two_fields_do_not_fit_fails_the_node(
+    env: Env, clock: Clock
+) -> None:
+    empty = compact({"run_status": "complete", "pad": ""})
+    agent_text = compact({"run_status": "complete", "pad": "x" * (MAX_READ_BYTES - len(empty))})
+    assert len(agent_text.encode("utf-8")) == MAX_READ_BYTES
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=agent_text),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.FAILED
+    assert run.stop_reason is not None
+    assert "run-metadata.json" in run.stop_reason
+    assert str(MAX_READ_BYTES) in run.stop_reason
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").read_text(encoding="utf-8") == agent_text
+
+
+def text_of_metadata(env: Env, run: Run) -> str:
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    return (output / "run-metadata.json").read_text(encoding="utf-8", newline="")
+
+
+def sets_the_status_of(env: Env, clock: Clock, metadata: str) -> Run:
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=metadata),
+    ]
+    return start(env, critic_rounds=0)
+
+
+@needs_node
+def test_the_numbers_of_the_file_stay_as_the_agent_wrote_them_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = (
+        '{"run_status": "complete", "version": 1.10, '
+        '"ratio": 0.12345678901234567890123456789, "big": 1e400, "huge": 1E+999}'
+    )
+
+    run = sets_the_status_of(env, clock, metadata)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert text_of_metadata(env, run) == (
+        '{"run_status": "incomplete", "incomplete_reason": "hunting_time_over", '
+        '"version": 1.10, "ratio": 0.12345678901234567890123456789, "big": 1e400, '
+        '"huge": 1E+999}'
+    )
+
+
+@needs_node
+def test_the_text_of_the_file_changes_only_in_the_two_values_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = (
+        '{\n\t"run_status"\t:\t"complete"\t,\n\t"agent_note": "a\\u00e9\\n\\"b\\" 한국어",\n'
+        '\t"incomplete_reason" : null ,\n\t"nested": {\n'
+        '\t\t"run_status": "complete",\n'
+        '\t\t"list": [1, 2.50, {"incomplete_reason": 7}]\n\t},\n\t"last": true\n}'
+    )
+
+    run = sets_the_status_of(env, clock, metadata)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert text_of_metadata(env, run) == (
+        '{\n\t"run_status"\t:\t"incomplete"\t,\n\t"agent_note": "a\\u00e9\\n\\"b\\" 한국어",\n'
+        '\t"incomplete_reason" : "hunting_time_over" ,\n\t"nested": {\n'
+        '\t\t"run_status": "complete",\n'
+        '\t\t"list": [1, 2.50, {"incomplete_reason": 7}]\n\t},\n\t"last": true\n}'
+    )
+
+
+@needs_node
+def test_a_file_with_no_incomplete_reason_gets_it_straight_after_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = '{"agent_note":"x","run_status":"complete","other":[1,2]}'
+
+    run = sets_the_status_of(env, clock, metadata)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    text = text_of_metadata(env, run)
+    assert text == (
+        '{"agent_note":"x","run_status":"incomplete", "incomplete_reason": "hunting_time_over",'
+        '"other":[1,2]}'
+    )
+    assert json.loads(text) == {
+        "agent_note": "x",
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "other": [1, 2],
+    }
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert check_audit_output(output, SCRIPTS).problems == []
+
+
+@needs_node
+def test_a_file_whose_new_text_is_exactly_the_limit_is_written(env: Env, clock: Clock) -> None:
+    def metadata(status: str, reason: str, pad: int) -> str:
+        return f'{{"run_status":"{status}","incomplete_reason":{reason},"pad":"{"x" * pad}"}}'
+
+    empty = metadata("incomplete", f'"{HUNTING_TIME_OVER}"', 0)
+    new_text = metadata("incomplete", f'"{HUNTING_TIME_OVER}"', MAX_READ_BYTES - len(empty))
+    agent_text = metadata("complete", "null", MAX_READ_BYTES - len(empty))
+    assert len(new_text.encode("utf-8")) == MAX_READ_BYTES
+    assert len(agent_text.encode("utf-8")) < MAX_READ_BYTES
+
+    run = sets_the_status_of(env, clock, agent_text)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert text_of_metadata(env, run) == new_text
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert check_audit_output(output, SCRIPTS).problems == []
