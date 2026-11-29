@@ -1,5 +1,6 @@
 import json
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -943,3 +944,134 @@ def test_a_stored_wave_of_two_point_zero_counts_as_two(setup: Setup) -> None:
     assert not reply.startswith("error"), reply
     waves = {unit["canonical_refs"]["surface"]: unit["wave"] for unit in setup.ledger()}
     assert waves[ADMIN_REFS["surface"]] == 2
+
+
+def ledger_of(setup: Setup) -> LedgerTools:
+    return LedgerTools(
+        setup.folders,
+        setup.output,
+        setup.scripts,
+        setup.handles,
+        Replies(setup.output.parent / "node" / "kept"),
+    )
+
+
+def hunters_called(first: int) -> Callable[[int], list[str]]:
+    def pick(number: int) -> list[str]:
+        return [f"hunter-{first + n}" for n in range(number)]
+
+    return pick
+
+
+@needs_node
+def test_give_planned_with_no_planned_unit_picks_nothing_and_makes_no_file(setup: Setup) -> None:
+    picked: list[int] = []
+
+    def pick(number: int) -> list[str]:
+        picked.append(number)
+        return []
+
+    assert ledger_of(setup).give_planned(pick) == []
+
+    assert picked == []
+    assert setup.raw(LEDGER) is None
+    assert setup.table() is None
+
+
+@needs_node
+def test_give_planned_gives_every_planned_unit_in_the_order_of_the_handles_with_one_change(
+    setup: Setup,
+) -> None:
+    ledger = ledger_of(setup)
+    setup.call(
+        "add_units",
+        units=[
+            new_unit_arguments(ROUTER_REFS),
+            new_unit_arguments(ADMIN_REFS, status="deferred", unresolved=["Out of scope."]),
+            new_unit_arguments(UNUSUAL_REFS),
+        ],
+    )
+    asked: list[int] = []
+
+    def pick(number: int) -> list[str]:
+        asked.append(number)
+        return hunters_called(1)(number)
+
+    given = ledger.give_planned(pick)
+
+    assert asked == [2]
+    assert [(item.unit.handle, item.agent_id) for item in given] == [
+        ("u1", "hunter-1"),
+        ("u3", "hunter-2"),
+    ]
+    by_id = {unit["coverage_id"]: unit for unit in setup.ledger()}
+    for item in given:
+        saved = by_id[item.unit.coverage_id]
+        assert (saved["status"], saved["agent_id"]) == ("in_progress", item.agent_id)
+        assert item.unit.unit == saved
+    assert by_id[id_of(setup, ADMIN_REFS)]["status"] == "deferred"
+
+
+@needs_node
+def test_a_unit_given_to_a_hunter_cannot_be_updated_until_the_hunter_has_returned(
+    setup: Setup,
+) -> None:
+    ledger = ledger_of(setup)
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS)])
+    ledger.give_planned(hunters_called(1))
+
+    with pytest.raises(ValueError, match="u1 was not changed: it is with hunter-1"):
+        ledger.update_unit("u1", {"starting_paths": ["src/other.ts"]})
+    ledger.returned(["hunter-2"])
+    with pytest.raises(ValueError, match="it is with hunter-1"):
+        ledger.update_unit("u1", {"starting_paths": ["src/other.ts"]})
+    ledger.returned(["hunter-1"])
+
+    assert ledger.update_unit("u1", {"starting_paths": ["src/other.ts"]}).startswith("updated u1")
+
+
+@needs_node
+def test_a_change_the_validator_refuses_gives_no_unit_and_holds_no_unit(setup: Setup) -> None:
+    ledger = ledger_of(setup)
+    setup.call("add_units", units=[new_unit_arguments(ROUTER_REFS), new_unit_arguments(ADMIN_REFS)])
+    before = setup.raw(LEDGER)
+
+    with pytest.raises(ValueError, match="does not pass the skill's validator"):
+        ledger.give_planned(lambda number: ["Hunter 1"] * number)
+
+    assert setup.raw(LEDGER) == before
+    assert ledger.update_unit("u1", {"starting_paths": ["src/other.ts"]}).startswith("updated u1")
+    with pytest.raises(ValueError, match="keeps no reply of 'hunter-1'"):
+        ledger.apply_reply("hunter-1")
+
+
+@needs_node
+def test_release_all_plans_again_the_units_still_in_progress_for_their_hunters_in_one_change(
+    setup: Setup,
+) -> None:
+    ledger = ledger_of(setup)
+    setup.call(
+        "add_units",
+        units=[
+            new_unit_arguments(ROUTER_REFS),
+            new_unit_arguments(ADMIN_REFS),
+            new_unit_arguments(UNUSUAL_REFS),
+        ],
+    )
+    first, second, third = ledger.give_planned(hunters_called(1))
+    owners = {
+        first.unit.coverage_id: first.agent_id,
+        second.unit.coverage_id: "hunter-9",
+        third.unit.coverage_id: third.agent_id,
+    }
+
+    released = ledger.release_all(owners)
+
+    assert sorted(released) == ["u1", "u3"]
+    by_id = {unit["coverage_id"]: unit for unit in setup.ledger()}
+    assert [by_id[item.unit.coverage_id]["status"] for item in (first, second, third)] == [
+        "planned",
+        "in_progress",
+        "planned",
+    ]
+    assert by_id[first.unit.coverage_id]["agent_id"] is None

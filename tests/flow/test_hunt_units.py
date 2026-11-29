@@ -1161,3 +1161,28 @@ def test_when_the_time_ends_in_the_first_two_hunters_the_last_four_units_are_def
     assert re.findall(r"^u\d \| hunter-\d$", reply, re.MULTILINE) == [
         f"u{n} | hunter-{n}" for n in range(1, 7)
     ]
+
+
+@needs_node
+def test_a_unit_can_be_updated_again_in_the_reply_after_hunt_units_returned(env: Env) -> None:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if agent_of(messages) == "hunter-3":
+            raise ModelCallError("API call failed: the model is overloaded")
+        return covers(messages)
+
+    env.script.sub = answer
+    env.script.main = [
+        five_units,
+        hunt(),
+        lambda messages: calls(
+            ("update_unit", {"unit": "u3", "fields": {"starting_paths": NEW_PATHS}})
+        ),
+        stops_open,
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert tool_reply(env, 3).startswith("updated u3 (starting_paths)")
+    third = ledger_of_run(env, run)[FIVE_IDS[2]]
+    assert (third["status"], third["starting_paths"]) == ("planned", NEW_PATHS)
