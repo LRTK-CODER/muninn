@@ -1339,3 +1339,47 @@ def test_a_hunter_and_a_sub_agent_started_by_hand_never_run_together_with_a_limi
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert len(env.requests("general")) == 5
     assert peak[0] == 1, "no more sub-agents ran together than the limit of the node"
+
+
+def deferred_for_the_time(env: Env) -> int:
+    units = json.loads((env.running_output() / "coverage-ledger.json").read_text("utf-8"))
+    return sum(
+        unit["status"] == "deferred" and unit["unresolved"] == [HUNTING_TIME_OVER] for unit in units
+    )
+
+
+@needs_node
+def test_the_units_of_the_hunters_that_will_not_start_are_deferred_while_another_hunter_still_works(
+    env: Env, clock: Clock
+) -> None:
+    both_working = threading.Barrier(2, timeout=5)
+    first_returned = threading.Event()
+    seen: list[int] = []
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        both_working.wait()
+        if agent_of(messages) == "hunter-1":
+            clock.pass_minutes(11)
+            first_returned.set()
+        else:
+            assert first_returned.wait(5)
+            deadline = time.monotonic() + 3
+            while deferred_for_the_time(env) < 3 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            seen.append(deferred_for_the_time(env))
+        return covers(messages)
+
+    env.script.sub = answer
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env, max_subagents=2, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert seen == [3], (
+        "the ledger file showed the three units of the hunters that will not start as deferred "
+        "for the time while the second hunter was still at work"
+    )
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred", "deferred", "deferred"]
+    assert tool_reply(env, 2).splitlines()[0] == (
+        "hunt_units: 5 units planned, 2 hunters ran, 3 not started"
+    )
