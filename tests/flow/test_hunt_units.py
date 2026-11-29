@@ -1304,3 +1304,38 @@ def test_the_message_of_a_hunter_is_built_only_for_a_hunter_that_starts(
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert len(env.requests("general")) == 1
     assert built == ["hunter-1"], "a message is built for the hunter that started and no other"
+
+
+@needs_node
+def test_a_hunter_and_a_sub_agent_started_by_hand_never_run_together_with_a_limit_of_one(
+    env: Env,
+) -> None:
+    lock = threading.Lock()
+    running = [0]
+    peak = [0]
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.5)
+        with lock:
+            running[0] -= 1
+        if "your agent_id: hunter-" in messages[1].text:
+            return covers(messages)
+        return text("noted")
+
+    env.script.sub = answer
+    env.script.main = [
+        five_units,
+        lambda messages: calls(
+            ("hunt_units", {"prompt": HUNT}), spawn("NOTE", role="research", agent_id="extra")
+        ),
+        stops_open,
+    ]
+
+    run = start(env, max_subagents=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(env.requests("general")) == 5
+    assert peak[0] == 1, "no more sub-agents ran together than the limit of the node"
