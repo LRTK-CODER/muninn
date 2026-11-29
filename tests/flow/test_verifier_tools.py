@@ -33,6 +33,7 @@ from audit_fixtures import (
     rejected_record,
 )
 from fakes import text
+from muninn.core.audit import is_agent_id
 from muninn.core.errors import ModelCallError
 from muninn.core.models import NodeStatus, Run, RunStatus
 from muninn.flow import audit_check
@@ -874,6 +875,61 @@ def test_two_calls_of_a_verifier_tool_in_one_reply_get_verifiers_with_their_own_
     )
     assert made == ["candidate-verifier-1", "candidate-verifier-2"]
     assert sorted(records_of(env, run)) == [FIRST, SECOND]
+
+
+def test_an_agent_id_muninn_picked_for_a_verifier_is_refused_to_a_sub_agent_started_by_hand(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picked = threading.Event()
+    refused = threading.Event()
+    start_verifier = _Subagents.start_verifier
+    spawn_tool = _Subagents.spawn_for_units
+
+    def hand_call_waits_for_the_ids(agent_id: str) -> bool:
+        if agent_id == "candidate-verifier-1":
+            assert picked.wait(5), "no verifier was started"
+        return is_agent_id(agent_id)
+
+    def verifier_waits_for_the_hand_call(
+        self: _Subagents, role: Any, message: str, agent_id: str, check: Any
+    ) -> Any:
+        picked.set()
+        assert refused.wait(5), "the hand call did not return"
+        return start_verifier(self, role, message, agent_id, check)
+
+    def hand_call_returns(self: _Subagents, *args: Any, **kwargs: Any) -> str:
+        try:
+            return spawn_tool(self, *args, **kwargs)
+        finally:
+            if kwargs.get("agent_id") == "candidate-verifier-1":
+                refused.set()
+
+    monkeypatch.setattr("muninn.flow.audit.is_agent_id", hand_call_waits_for_the_ids)
+    monkeypatch.setattr(_Subagents, "start_verifier", verifier_waits_for_the_hand_call)
+    monkeypatch.setattr(_Subagents, "spawn_for_units", hand_call_returns)
+    scripted(env)
+    both: Turn = lambda messages: calls(  # noqa: E731
+        ("verify_candidates", {"prompt": f"{VERIFY}\nCheck the claim."}),
+        spawn("NOTE", role="general", agent_id="candidate-verifier-1"),
+    )
+
+    run = start(env, *hunted(), both)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    replies = [reply.text for reply in tool_outputs(env.requests("main")[3].messages)[-2:]]
+    [verified] = [reply for reply in replies if reply.startswith("verify_candidates:")]
+    [hand] = [reply for reply in replies if not reply.startswith("verify_candidates:")]
+    assert verified.splitlines()[0] == "verify_candidates: 3 verifiers ran: 3 applied"
+    assert hand == (
+        "error: no sub-agent started: agent_id candidate-verifier-1 is taken: muninn picked it "
+        "for a sub-agent that one of its tools starts; each agent_id works once"
+    )
+    assert sorted(verifier_messages(env)) == sorted(FINGERPRINTS)
+    assert sorted(
+        sub.agent_id or ""
+        for sub in env.store.list_subagents(run.id, "audit")
+        if (sub.agent_id or "").startswith("candidate-verifier")
+    ) == [f"candidate-verifier-{n}" for n in (1, 2, 3)]
 
 
 def test_the_targets_and_their_material_come_from_one_read_of_the_ledger(

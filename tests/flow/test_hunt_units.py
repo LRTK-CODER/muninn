@@ -5,6 +5,7 @@ import re
 import threading
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -684,8 +685,8 @@ def test_the_head_line_counts_the_hunters_the_hunting_time_stopped_as_not_starte
     )
 
 
-def many_units(count: int) -> Turn:
-    refs = [
+def many_refs(count: int) -> list[dict[str, str]]:
+    return [
         {
             "surface": f"src/route{number}.ts#GET /route{number}",
             "boundary": "src/authz.ts#requireAnalyst",
@@ -694,6 +695,10 @@ def many_units(count: int) -> Turn:
         }
         for number in range(count)
     ]
+
+
+def many_units(count: int) -> Turn:
+    refs = many_refs(count)
     return lambda messages: calls(("add_units", {"units": [new_unit_arguments(r) for r in refs]}))
 
 
@@ -805,8 +810,14 @@ def test_a_call_whose_first_lines_alone_pass_the_limit_keeps_head_failed_part_an
     assert "error: the sub-agent failed: API call failed: the model is overloaded" in two
 
 
+TAKEN = (
+    "error: no sub-agent started: agent_id {agent_id} is taken: muninn picked it for a sub-agent "
+    "that one of its tools starts; each agent_id works once"
+)
+
+
 @needs_node
-def test_the_head_line_does_not_count_a_hunter_whose_agent_id_was_taken_as_having_run(
+def test_an_agent_id_muninn_picked_for_a_hunter_is_refused_to_a_sub_agent_started_by_hand(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     drawn = threading.Event()
@@ -845,14 +856,15 @@ def test_the_head_line_does_not_count_a_hunter_whose_agent_id_was_taken_as_havin
     run = start(env)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
-    reply = next(
-        output.text
-        for output in tool_outputs(env.requests("main")[2].messages)
-        if output.text.startswith("hunt_units:")
-    )
-    [one] = [block for block in reply.split("\n\n") if block.startswith("u1 | hunter-1")]
-    assert "error: no sub-agent started: agent_id hunter-1 was already used" in one
-    assert reply.splitlines()[0] == "hunt_units: 5 units planned, 4 hunters ran, 1 not started"
+    replies = [output.text for output in tool_outputs(env.requests("main")[2].messages)[-2:]]
+    [hunted] = [reply for reply in replies if reply.startswith("hunt_units:")]
+    [refused] = [reply for reply in replies if not reply.startswith("hunt_units:")]
+    assert hunted.splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
+    assert refused == TAKEN.format(agent_id="hunter-1")
+    assert statuses(env, run) == ["covered"] * 5
+    assert sorted(str(agent) for agent in owners(env, run).values()) == [
+        f"hunter-{n}" for n in range(1, 6)
+    ]
 
 
 @needs_node
@@ -922,3 +934,257 @@ def test_the_last_lines_count_a_unit_a_running_hunter_deferred_after_another_was
     assert len(deferred) == 2
     assert reply.splitlines()[-1].count("muninn deferred 2 units") == 1, reply.splitlines()[-1]
     assert reply.count("the hunting time of 10 minutes is over") == 1
+
+
+NEW_PATHS = ["src/changed-in-the-same-reply.ts"]
+HELD = (
+    "error: u5 was not changed: it is with hunter-5, the hunter that hunt_units started for it, "
+    "and a unit stays as its hunter was sent it until the hunter has returned. Change it after "
+    "hunt_units has returned"
+)
+
+
+def hunt_and_change_the_last_unit(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(
+        ("hunt_units", {"prompt": HUNT}),
+        ("update_unit", {"unit": "u5", "fields": {"starting_paths": NEW_PATHS}}),
+    )
+
+
+def sent_paths(message: str) -> list[str]:
+    unit_text = message.split("of the coverage ledger:\n")[1].split("\n\nYour reply")[0]
+    return list(json.loads(unit_text)["starting_paths"])
+
+
+def update_and_hunt_replies(env: Env) -> tuple[str, str]:
+    replies = [output.text for output in tool_outputs(env.requests("main")[2].messages)[-2:]]
+    [hunted] = [reply for reply in replies if reply.startswith("hunt_units:")]
+    [updated] = [reply for reply in replies if not reply.startswith("hunt_units:")]
+    return hunted, updated
+
+
+@needs_node
+def test_an_update_in_the_reply_of_hunt_units_is_refused_once_the_units_are_given_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = threading.Event()
+    updated = threading.Event()
+    original = LedgerTools.update_unit
+
+    @functools.wraps(original)
+    def update_after_the_first_hunter_is_asked(
+        self: LedgerTools, unit: str, fields: dict[str, Any]
+    ) -> str:
+        assert asked.wait(5), "the first hunter was never asked"
+        try:
+            return original(self, unit, fields)
+        finally:
+            updated.set()
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if not asked.is_set():
+            asked.set()
+            assert updated.wait(5), "the update did not return"
+        return covers(messages)
+
+    monkeypatch.setattr(LedgerTools, "update_unit", update_after_the_first_hunter_is_asked)
+    env.script.sub = answer
+    env.script.main = [five_units, hunt_and_change_the_last_unit, stops_open]
+
+    run = start(env, max_subagents=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    hunted, update = update_and_hunt_replies(env)
+    assert update == HELD
+    assert hunted.splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
+    last = ledger_of_run(env, run)[FIVE_IDS[4]]
+    assert (last["status"], last["agent_id"]) == ("covered", "hunter-5")
+    assert last["starting_paths"] != NEW_PATHS
+    assert last["starting_paths"] == sent_paths(hunter_texts(env)["hunter-5"])
+
+
+@needs_node
+def test_an_update_that_returns_before_the_units_are_given_out_changes_what_its_hunter_is_sent(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updated = threading.Event()
+    update = LedgerTools.update_unit
+    hunt_units = Hunters.hunt_units
+
+    @functools.wraps(update)
+    def update_then_signal(self: LedgerTools, unit: str, fields: dict[str, Any]) -> str:
+        try:
+            return update(self, unit, fields)
+        finally:
+            updated.set()
+
+    @functools.wraps(hunt_units)
+    def hunt_after_the_update(self: Hunters, *args: Any, **kwargs: Any) -> str:
+        assert updated.wait(5), "the update did not return"
+        return hunt_units(self, *args, **kwargs)
+
+    monkeypatch.setattr(LedgerTools, "update_unit", update_then_signal)
+    monkeypatch.setattr(Hunters, "hunt_units", hunt_after_the_update)
+    env.script.sub = covers
+    env.script.main = [five_units, hunt_and_change_the_last_unit, stops_open]
+
+    run = start(env, max_subagents=1)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    hunted, changed = update_and_hunt_replies(env)
+    assert changed.startswith("updated u5 (starting_paths)")
+    assert hunted.splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
+    last = ledger_of_run(env, run)[FIVE_IDS[4]]
+    assert (last["status"], last["agent_id"]) == ("covered", "hunter-5")
+    assert last["starting_paths"] == NEW_PATHS
+    assert sent_paths(hunter_texts(env)["hunter-5"]) == NEW_PATHS
+
+
+class LedgerReads:
+    """Counts the reads of the ledger file, whoever makes them, from `begin` on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.count = 0
+        self._counting = False
+        self._lock = threading.Lock()
+        read = Path.read_text
+
+        def counted(path: Path, *args: Any, **kwargs: Any) -> str:
+            if self._counting and path.name == "coverage-ledger.json":
+                with self._lock:
+                    self.count += 1
+            return read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", counted)
+
+    def begin(self) -> None:
+        self._counting = True
+
+    def end(self) -> None:
+        self._counting = False
+
+
+def run_whose_time_ends_in_the_first_hunter(
+    env: Env, clock: Clock, monkeypatch: pytest.MonkeyPatch, units: int
+) -> tuple[Run, int]:
+    reads = LedgerReads(monkeypatch)
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        reply = covers(messages)
+        if agent_of(messages) == "hunter-1":
+            clock.pass_minutes(11)
+            reads.begin()
+        return reply
+
+    env.script.sub = answer
+    env.script.main_calls = 0
+    env.script.main = [many_units(units), hunt(), stops_open]
+    run = start(env, max_subagents=1, minutes=10)
+    reads.end()
+    return run, reads.count
+
+
+@needs_node
+def test_the_hunters_the_time_stops_cost_the_same_reads_of_the_ledger_for_5_units_and_for_40(
+    env: Env, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small, small_reads = run_whose_time_ends_in_the_first_hunter(env, clock, monkeypatch, 5)
+    large, large_reads = run_whose_time_ends_in_the_first_hunter(env, clock, monkeypatch, 40)
+
+    for run, units in ((small, 5), (large, 40)):
+        assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+        assert len(env.store.list_subagents(run.id, "audit")) == 1
+        ledger = ledger_of_run(env, run)
+        assert sorted(unit["status"] for unit in ledger.values()) == ["covered"] + ["deferred"] * (
+            units - 1
+        )
+        assert [unit["unresolved"] for unit in ledger.values() if unit["status"] == "deferred"] == [
+            [HUNTING_TIME_OVER]
+        ] * (units - 1)
+        result = env.store.read_node_result(run.id, "audit")
+        assert result is not None
+        assert result["hunting"]["refused_hunters"] == units - 1
+    assert large_reads == small_reads
+
+
+def stray_hunter(env: Env) -> None:
+    env.script.sub = lambda messages: text(hunter_reply_for(FIVE_IDS[0], "extra"))
+    env.script.main = [
+        five_units,
+        lambda messages: calls(spawn("NOTE", role="general", agent_id="extra")),
+        lambda messages: calls(("apply_reply", {"agent_id": "extra"})),
+        stops_open,
+    ]
+
+
+@needs_node
+def test_with_hunters_muninn_the_reply_of_a_sub_agent_started_by_hand_is_not_applied_as_a_hunters(
+    env: Env,
+) -> None:
+    stray_hunter(env)
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert tool_reply(env, 3) == (
+        "error: the reply of extra is a hunter's reply, and in this audit muninn applies a "
+        "hunter's reply only for a hunter that hunt_units started. To have a unit hunted, plan "
+        "it and call hunt_units: reassign_unit plans a unit again"
+    )
+    unit = ledger_of_run(env, run)[FIVE_IDS[0]]
+    assert (unit["status"], unit["agent_id"]) == ("planned", None)
+
+
+@needs_node
+def test_with_hunters_agent_the_reply_of_a_sub_agent_started_by_hand_is_applied_as_a_hunters(
+    env: Env,
+) -> None:
+    stray_hunter(env)
+
+    run = env.engine().start(env.project, env.flow(4, bookkeeping="muninn"))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert tool_reply(env, 3).startswith("applied the reply of extra to 1 unit:")
+    unit = ledger_of_run(env, run)[FIVE_IDS[0]]
+    assert unit["status"] == "covered"
+
+
+@needs_node
+def test_when_the_time_ends_in_the_first_two_hunters_the_last_four_units_are_deferred_in_order(
+    env: Env, clock: Clock
+) -> None:
+    both_working = threading.Barrier(2, timeout=5)
+    over = threading.Event()
+
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        both_working.wait()
+        if agent_of(messages) == "hunter-1":
+            clock.pass_minutes(11)
+            over.set()
+        else:
+            assert over.wait(5)
+        return covers(messages)
+
+    env.script.sub = answer
+    env.script.main = [many_units(6), hunt(), stops_open]
+
+    run = start(env, max_subagents=2, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    ids = [SCRIPTS.coverage_id(refs) for refs in many_refs(6)]
+    ledger = ledger_of_run(env, run)
+    assert [ledger[coverage_id]["status"] for coverage_id in ids] == ["covered"] * 2 + [
+        "deferred"
+    ] * 4
+    assert [ledger[coverage_id]["unresolved"] for coverage_id in ids[2:]] == [
+        [HUNTING_TIME_OVER]
+    ] * 4
+    assert sorted(sub.agent_id or "" for sub in env.store.list_subagents(run.id, "audit")) == [
+        "hunter-1",
+        "hunter-2",
+    ]
+    reply = tool_reply(env, 2)
+    assert reply.splitlines()[0] == "hunt_units: 6 units planned, 2 hunters ran, 4 not started"
+    assert re.findall(r"^u\d \| hunter-\d$", reply, re.MULTILINE) == [
+        f"u{n} | hunter-{n}" for n in range(1, 7)
+    ]
