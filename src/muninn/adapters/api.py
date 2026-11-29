@@ -89,9 +89,21 @@ class ApiChatAnthropic(ChatAnthropic):
 
     LangChain's Anthropic model attaches nothing to an error that comes after the reply arrived,
     so the model notes in `_PROVIDER_ANSWERED` that `_create` or `_acreate` returned. The note
-    belongs to one call, because one model object serves several calls at once."""
+    belongs to one call, because one model object serves several calls at once.
+
+    LangChain's Anthropic model fills a count the reply does not give with zero, so a reply that
+    gives no token counts would be written to the spending book as a reply that cost nothing."""
 
     key_variable: ClassVar[str] = "ANTHROPIC_API_KEY"
+
+    def _format_output(self, data: Any, **kwargs: Any) -> ChatResult:
+        result = super()._format_output(data, **kwargs)
+        usage = data.usage
+        counts = (getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None))
+        if not all(isinstance(count, int) for count in counts):
+            for generation in result.generations:
+                generation.message.usage_metadata = None  # type: ignore[attr-defined]
+        return result
 
     def _create(self, payload: dict[str, Any]) -> Any:
         raw_response = super()._create(payload)
