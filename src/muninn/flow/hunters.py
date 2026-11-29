@@ -53,7 +53,9 @@ class Hunted(Started, Protocol):
 
 
 class Subagents(Protocol):
-    def agent_ids(self) -> frozenset[str]: ...
+    def pick_ids(self, prefix: str, number: int) -> list[str]:
+        """The next free `<prefix>-<n>` agent IDs, held until the sub-agent that gets one starts."""
+        ...
 
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments. Raises ValueError for one muninn cannot attach."""
@@ -184,11 +186,8 @@ class Hunters:
         self._ledger = ledger
         self._subagents = subagents
         self._hunting = hunting
-        self._together = Together(self._used_ids, limit)
+        self._together = Together(limit)
         self._call = threading.Lock()
-
-    def _used_ids(self) -> frozenset[str]:
-        return self._subagents.agent_ids()
 
     def hunt_units(self, prompt: str, attachments: list[Attachment] | None = None) -> str:
         with self._call:
@@ -199,7 +198,7 @@ class Hunters:
             if not planned:
                 return NO_UNIT
             attached = self._subagents.attach(attachments or [])
-            ids = self._together.ids(HUNTER, len(planned))
+            ids = self._subagents.pick_ids(HUNTER, len(planned))
             ran = self._together.run(
                 list(zip(planned, ids, strict=True)),
                 lambda job: self._hunt(prompt + attached.text, *job),

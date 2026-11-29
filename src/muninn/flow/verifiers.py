@@ -360,7 +360,10 @@ class ReplyCheck:
 
 
 class Subagents(Protocol):
-    def agent_ids(self) -> frozenset[str]: ...
+    def pick_ids(self, prefix: str, number: int) -> list[str]:
+        """The next free `<prefix>-<n>` agent IDs, held until the sub-agent that gets one starts
+        with `start_verifier`."""
+        ...
 
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments. Raises ValueError for one muninn cannot attach."""
@@ -512,10 +515,7 @@ class Verifiers:
         self._replies = replies
         self._ledger = ledger
         self._subagents = subagents
-        self._together = Together(self._used_ids, limit)
-
-    def _used_ids(self) -> frozenset[str]:
-        return self._subagents.agent_ids()
+        self._together = Together(limit)
 
     def verify_candidates(
         self,
@@ -584,7 +584,7 @@ class Verifiers:
         if not targets:
             return tool.nothing
         attached = self._subagents.attach(attachments or [])
-        ids = self._together.ids(tool.prefix, len(targets))
+        ids = self._subagents.pick_ids(tool.prefix, len(targets))
         ran = self._start_all(
             tool,
             [(target, agent_id) for target, agent_id in zip(targets, ids, strict=True)],

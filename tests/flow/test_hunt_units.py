@@ -26,15 +26,13 @@ from test_running_audit_nodes import env as running_env  # noqa: F401
 
 from audit_fixtures import UNIT_REFS, hunter_entry, hunter_reply, needs_node, new_unit_arguments
 from fakes import ScriptedChatModel, text
-from muninn.core.audit import is_agent_id
 from muninn.core.errors import ModelCallError, UsageLimitError
 from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
-from muninn.flow.audit import run_audit
+from muninn.flow.audit import _Subagents, run_audit
 from muninn.flow.hunters import NO_UNIT, Hunters
 from muninn.flow.hunting import HUNTING_TIME_OVER
 from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, LedgerTools
-from muninn.flow.together import Together
 
 FIFTH_REFS = {
     "surface": "src/reports.ts#GET /reports",
@@ -816,51 +814,54 @@ TAKEN = (
 )
 
 
+def wait_until_a_unit_is_taken(env: Env) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        ledger = env.running_output() / "coverage-ledger.json"
+        if ledger.is_file() and any(
+            unit["status"] != "planned" for unit in json.loads(ledger.read_text(encoding="utf-8"))
+        ):
+            return
+        time.sleep(0.01)
+    raise AssertionError("no unit was taken by a hunter")
+
+
 @needs_node
 def test_an_agent_id_muninn_picked_for_a_hunter_is_refused_to_a_sub_agent_started_by_hand(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    drawn = threading.Event()
-    taken = threading.Event()
-    draw = Together.ids
+    returned = threading.Event()
+    spawn_tool = _Subagents.spawn
 
-    @functools.wraps(draw)
-    def ids_then_signal(self: Together, prefix: str, number: int) -> list[str]:
-        ids = draw(self, prefix, number)
-        drawn.set()
-        assert taken.wait(5)
-        return ids
-
-    def spawn_waits_for_the_ids(agent_id: str) -> bool:
-        assert drawn.wait(5)
-        return is_agent_id(agent_id)
-
-    monkeypatch.setattr(Together, "ids", ids_then_signal)
-    monkeypatch.setattr("muninn.flow.audit.is_agent_id", spawn_waits_for_the_ids)
+    def spawn_after_a_unit_is_taken(self: _Subagents, *args: Any, **kwargs: Any) -> str:
+        wait_until_a_unit_is_taken(env)
+        try:
+            return spawn_tool(self, *args, **kwargs)
+        finally:
+            returned.set()
 
     def answer(messages: Sequence[BaseMessage]) -> AIMessage:
-        if messages[1].text.startswith(HUNT):
-            return covers(messages)
-        taken.set()
-        return text("noted")
+        assert returned.wait(5), "the call by hand did not return"
+        return covers(messages)
 
+    monkeypatch.setattr(_Subagents, "spawn", spawn_after_a_unit_is_taken)
     env.script.sub = answer
     env.script.main = [
         five_units,
         lambda messages: calls(
-            ("hunt_units", {"prompt": HUNT}), spawn("NOTE", role="general", agent_id="hunter-1")
+            ("hunt_units", {"prompt": HUNT}), spawn("NOTE", role="general", agent_id="hunter-5")
         ),
         stops_open,
     ]
 
-    run = start(env)
+    run = start(env, max_subagents=1)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     replies = [output.text for output in tool_outputs(env.requests("main")[2].messages)[-2:]]
     [hunted] = [reply for reply in replies if reply.startswith("hunt_units:")]
     [refused] = [reply for reply in replies if not reply.startswith("hunt_units:")]
     assert hunted.splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
-    assert refused == TAKEN.format(agent_id="hunter-1")
+    assert refused == TAKEN.format(agent_id="hunter-5")
     assert statuses(env, run) == ["covered"] * 5
     assert sorted(str(agent) for agent in owners(env, run).values()) == [
         f"hunter-{n}" for n in range(1, 6)

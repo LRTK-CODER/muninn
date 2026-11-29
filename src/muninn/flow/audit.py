@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from typing import Any, Self
 
@@ -757,12 +758,26 @@ class _Subagents:
         self._gate = threading.BoundedSemaphore(task.node.max_subagents)
         self._lock = threading.Lock()
         self._numbers: dict[str, int] = {}
+        self._held: set[str] = set()
         self.started = 0
 
     def agent_ids(self) -> frozenset[str]:
         """The agent IDs of the sub-agents started so far, those that failed included."""
         with self._lock:
             return frozenset(self._numbers)
+
+    def pick_ids(self, prefix: str, number: int) -> list[str]:
+        """The next free `<prefix>-<n>` agent IDs, for sub-agents that a tool of muninn starts. Each
+        is held, and refused to spawn_subagent, until its sub-agent starts."""
+        with self._lock:
+            return self._pick(prefix, number)
+
+    def _pick(self, prefix: str, number: int) -> list[str]:
+        taken = self._numbers.keys() | self._held
+        free = (name for n in count(1) if (name := f"{prefix}-{n}") not in taken)
+        ids = [next(free) for _ in range(number)]
+        self._held.update(ids)
+        return ids
 
     def reply_path(self, agent_id: str) -> str | None:
         """The path the main agent reads the kept reply of the sub-agent at, or None."""
@@ -805,6 +820,7 @@ class _Subagents:
         *,
         check: ReplyCheck | None = None,
         note_hunting: bool = True,
+        picked: bool = False,
     ) -> _Spawned:
         """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
         says that this text reports a sub-agent that did not start or did not finish.
@@ -815,7 +831,9 @@ class _Subagents:
         reply, as for a sub-agent that was given units, and the reply is sent back with the
         reason and the shape of the check while the check finds it wrong. A sub-agent that was
         given units gets the line about the hunting time at the end of its text, unless
-        `note_hunting` is false."""
+        `note_hunting` is false. An `agent_id` that muninn picked for a sub-agent of one of its
+        tools is refused unless the call is that tool's start of it, which says so with
+        `picked`."""
         if units and (self._ledger is None or agent_id is None):
             return _Spawned(
                 "error: no sub-agent started: units need an agent_id, and an audit whose ledger "
@@ -841,12 +859,8 @@ class _Subagents:
                 failed=True,
             )
         with self._lock:
-            if agent_id is not None and agent_id in self._numbers:
-                return _Spawned(
-                    f"error: no sub-agent started: agent_id {agent_id} was already used by "
-                    f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
-                    failed=True,
-                )
+            if agent_id is not None and (taken := self._taken(agent_id, picked=picked)) is not None:
+                return taken
             given = None
             if units and self._ledger is not None and agent_id is not None:
                 try:
@@ -857,6 +871,7 @@ class _Subagents:
             number = self.started
             if agent_id is not None:
                 self._numbers[agent_id] = number
+                self._held.discard(agent_id)
         return self._work(
             _Start(
                 role,
@@ -869,6 +884,24 @@ class _Subagents:
                 note_hunting,
             )
         )
+
+    def _taken(self, agent_id: str, *, picked: bool) -> _Spawned | None:
+        """The refusal of an agent_id that a sub-agent used already, or that muninn picked for a
+        sub-agent of its own that has not started, unless the call is the start of that one. The
+        caller holds the lock."""
+        if agent_id in self._numbers:
+            return _Spawned(
+                f"error: no sub-agent started: agent_id {agent_id} was already used by "
+                f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
+                failed=True,
+            )
+        if agent_id in self._held and not picked:
+            return _Spawned(
+                f"error: no sub-agent started: agent_id {agent_id} is taken: muninn picked it "
+                "for a sub-agent that one of its tools starts; each agent_id works once",
+                failed=True,
+            )
+        return None
 
     def _work(self, start: _Start) -> _Spawned:
         role, number, agent_id, given = start.role, start.number, start.agent_id, start.given
@@ -1030,12 +1063,14 @@ class _Subagents:
     ) -> _Spawned:
         """Start a verifier: a sub-agent with an agent ID whose reply is one JSON value that
         `check` finds fit, or is sent back."""
-        return self.run(role, message, (), agent_id, check=check)
+        return self.run(role, message, (), agent_id, check=check, picked=True)
 
     def start_hunter(self, message: str, agent_id: str, coverage_id: str) -> _Spawned:
         """Start a general hunter for one planned unit, the way spawn_subagent does with `units`.
         The message is complete: muninn attaches nothing, and the text has no hunting line."""
-        return self.run("general", message, (), agent_id, [coverage_id], note_hunting=False)
+        return self.run(
+            "general", message, (), agent_id, [coverage_id], note_hunting=False, picked=True
+        )
 
     def tool(self) -> BaseTool:
         description = (
