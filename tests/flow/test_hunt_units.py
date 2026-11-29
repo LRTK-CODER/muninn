@@ -1246,6 +1246,30 @@ def test_the_hunters_get_their_numbers_in_the_order_of_the_units_when_two_worker
     )
 
 
+@needs_node
+def test_the_hunters_get_their_numbers_in_the_order_of_the_units_when_the_first_is_numbered_late(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    numbered = _Subagents._numbered
+
+    def late_for_the_first(self: _Subagents, agent_id: str) -> int:
+        if agent_id == "hunter-1":
+            time.sleep(0.3)
+        return numbered(self, agent_id)
+
+    monkeypatch.setattr(_Subagents, "_numbered", late_for_the_first)
+    env.script.sub = covers
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env, max_subagents=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    numbers = {sub.agent_id: sub.number for sub in env.store.list_subagents(run.id, "audit")}
+    assert numbers == {f"hunter-{n}": n for n in range(1, 6)}, (
+        "no other hunter is taken while the first waits for its number"
+    )
+
+
 def ledger_texts_written(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     texts: list[str] = []
     replace = Path.replace
