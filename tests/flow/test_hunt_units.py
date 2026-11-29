@@ -29,10 +29,12 @@ from fakes import ScriptedChatModel, text
 from muninn.core.errors import ModelCallError, UsageLimitError
 from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
+from muninn.flow import hunters
 from muninn.flow.audit import _Subagents, run_audit
 from muninn.flow.hunters import NO_UNIT, Hunters
 from muninn.flow.hunting import HUNTING_TIME_OVER
 from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, LedgerTools
+from muninn.flow.together import Line
 
 FIFTH_REFS = {
     "surface": "src/reports.ts#GET /reports",
@@ -1217,3 +1219,88 @@ def test_a_unit_can_be_updated_again_in_the_reply_after_hunt_units_returned(env:
     assert tool_reply(env, 3).startswith("updated u3 (starting_paths)")
     third = ledger_of_run(env, run)[FIVE_IDS[2]]
     assert (third["status"], third["starting_paths"]) == ("planned", NEW_PATHS)
+
+
+@needs_node
+def test_the_hunters_get_their_numbers_in_the_order_of_the_units_when_two_workers_take_at_once(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take = Line.take
+
+    def held_after_the_first(self: Line[Any]) -> Any:
+        taken = take(self)
+        if taken is not None and taken[0] == 0:
+            time.sleep(0.3)
+        return taken
+
+    monkeypatch.setattr(Line, "take", held_after_the_first)
+    env.script.sub = covers
+    env.script.main = [five_units, hunt(), stops_open]
+
+    run = start(env, max_subagents=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    numbers = {sub.agent_id: sub.number for sub in env.store.list_subagents(run.id, "audit")}
+    assert numbers == {f"hunter-{n}": n for n in range(1, 6)}, (
+        "the sub-agent records number the hunters in the order of the units"
+    )
+
+
+def ledger_texts_written(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    texts: list[str] = []
+    replace = Path.replace
+
+    def recording(self: Path, target: Any) -> Path:
+        if Path(target).name == "coverage-ledger.json":
+            texts.append(self.read_text(encoding="utf-8"))
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", recording)
+    return texts
+
+
+def run_whose_time_ends_in_the_only_hunter(env: Env, clock: Clock) -> Run:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return covers(messages)
+
+    env.script.sub = answer
+    env.script.main = [five_units, hunt(), stops_open]
+    return start(env, max_subagents=1, minutes=10)
+
+
+@needs_node
+def test_the_units_of_the_hunters_the_time_stops_are_never_planned_after_they_were_given_out(
+    env: Env, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    texts = ledger_texts_written(monkeypatch)
+
+    run = run_whose_time_ends_in_the_only_hunter(env, clock)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    shown = [[unit["status"] for unit in json.loads(text)] for text in texts]
+    given_out = next(i for i, states in enumerate(shown) if states == ["in_progress"] * 5)
+    assert shown[-1].count("deferred") == 4
+    assert [states.count("planned") for states in shown[given_out:]] == [0] * len(
+        shown[given_out:]
+    ), "no text of the ledger file shows a unit as planned once the units were given out"
+
+
+@needs_node
+def test_the_message_of_a_hunter_is_built_only_for_a_hunter_that_starts(
+    env: Env, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[str] = []
+    original = hunters.hunter_message
+
+    def counting(shared: str, unit: Any, agent_id: str) -> str:
+        built.append(agent_id)
+        return original(shared, unit, agent_id)
+
+    monkeypatch.setattr(hunters, "hunter_message", counting)
+
+    run = run_whose_time_ends_in_the_only_hunter(env, clock)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(env.requests("general")) == 1
+    assert built == ["hunter-1"], "a message is built for the hunter that started and no other"
