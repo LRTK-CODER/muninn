@@ -111,6 +111,17 @@ def _minutes_text(minutes: float) -> str:
     return f"{minutes:g}"
 
 
+def status_after_the_limit(
+    status: str, reason: str | None, limit: HuntingLimit | None
+) -> tuple[str, str | None]:
+    """The status and the reason an audit ends with. A `complete` audit whose hunting time was
+    reached and that has a unit deferred for it ends as incomplete with the limit's reason, and
+    every other state is kept."""
+    if status == "complete" and limit is not None and limit.reached and limit.deferred_units > 0:
+        return "incomplete", HUNTING_TIME_OVER
+    return status, reason
+
+
 def deferred_by_the_limit(unit: Unit) -> Unit:
     """The unit deferred because the hunting time is over: no owner, no evidence, and the reason."""
     deferred = planned_again(unit)
@@ -139,7 +150,9 @@ call, and a unit that add_units adds later is deferred at once. After you stop, 
 that is in_progress too.
 - reassign_unit is refused.{apply_reply}
 - muninn does not run its final coverage critic. It still sends back the other open work.
-The result of the audit says that the limit was reached and how many units are deferred for it."""
+The result of the audit says that the limit was reached and how many units are deferred for it. \
+An audit with a unit deferred for it ends as incomplete: when run-metadata.json says complete, \
+muninn sets its run_status to incomplete and its incomplete_reason to {reason}."""
 
 
 _APPLY_REPLY_AFTER_THE_TIME = (

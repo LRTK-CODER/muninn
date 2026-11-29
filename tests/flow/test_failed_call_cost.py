@@ -12,11 +12,12 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from typer.testing import CliRunner
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fake_api import fake_api
+from fake_api import ABSENT, anthropic_text_reply, anthropic_text_reply_with_usage, fake_api
 from fake_codex import Reply
 from fakes import FakeProvider, ScriptedChatModel, chat_for
 from muninn.adapters.api import ApiProvider
 from muninn.adapters.checkpoints import open_checkpointer
+from muninn.adapters.providers import ProviderTable
 from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli.app import app
@@ -244,4 +245,47 @@ def test_a_read_timeout_of_a_node_chat_leaves_a_line_of_unknown_cost(env: Env) -
     assert chat.exit_code == 1, chat.output
     [new_run] = [run for run in env.store.list_runs() if run.id != started.id]
     assert lines(env.home)[len(known) :] == [(new_run.id, "auth", None)]
+    assert "1 reply of unknown cost" in status()
+
+
+def write_flow_of_the_first_node(directory: Path, model: str) -> Path:
+    path = write_flow(directory, model)
+    whole = path.read_text(encoding="utf-8")
+    path.write_text(whole[: whole.index("  - id: auth")], encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("usage", [ABSENT, None, {}], ids=["no usage key", "null", "empty"])
+def test_an_anthropic_reply_that_gives_no_token_counts_leaves_a_line_of_unknown_cost(
+    muninn_home: Path, tmp_path: Path, usage: Any
+) -> None:
+    store = LocalRunStore(muninn_home)
+    project = create_project(store, tmp_path)
+    flow = write_flow_of_the_first_node(tmp_path / "flow", "anthropic:model-fake")
+    with fake_api() as server, open_checkpointer(muninn_home) as saver:
+        server.replies.append(anthropic_text_reply_with_usage("hi", usage))
+        server.replies.append(anthropic_text_reply('{"files": ["README.md"]}'))
+        api = ApiProvider(
+            "anthropic",
+            home=muninn_home,
+            environ={"ANTHROPIC_API_KEY": "not-a-real-key"},
+            base_url=server.url,
+        )
+        engine = Engine(
+            store,
+            ProviderTable({"anthropic": api}),
+            saver,
+            SCHEMAS,
+            prices={"model-fake": Price(Rates(input=0.001, cached_input=0.001, output=0.002))},
+            spend_book=LocalSpendBook(muninn_home),
+        )
+
+        run = engine.start(project, load_flow(flow, SCHEMAS))
+
+        asked = len(server.requests)
+    amounts = [amount for _, _, amount in lines(muninn_home)]
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert asked == 2, "the reply with no token counts and the structured answer"
+    assert amounts[0] is None, "the reply with no token counts has a line with no amount"
+    assert amounts[1:] == [pytest.approx(10 * 0.001 + 5 * 0.002)], "the next reply has its amount"
     assert "1 reply of unknown cost" in status()

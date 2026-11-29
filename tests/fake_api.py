@@ -52,6 +52,18 @@ def anthropic_text_reply(text: str) -> Reply:
     return Reply(200, json.dumps(body).encode(), "application/json")
 
 
+ABSENT: Any = object()
+
+
+def anthropic_text_reply_with_usage(text: str, usage: Any) -> Reply:
+    body = json.loads(anthropic_text_reply(text).body)
+    if usage is ABSENT:
+        del body["usage"]
+    else:
+        body["usage"] = usage
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
 def openai_reply(
     args: dict[str, Any], *, prompt_tokens: int = 100, cached: int = 90, output_tokens: int = 5
 ) -> Reply:

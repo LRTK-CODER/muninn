@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from hashlib import sha256
 from pathlib import Path
@@ -328,11 +329,13 @@ def resolve_flow(reference: str) -> Path:
     raise FlowLoadError(f"{reference!r} is not a flow file or a bundled flow; bundled: {names}")
 
 
-def load_flow(
+def load_flow(  # noqa: PLR0913
     path: Path,
     schemas: dict[str, type[NodeResult]] | None = None,
     repeat: int | None = None,
     tools_dir: Path | None = None,
+    hunting_minutes: float | None = None,
+    from_node: str | None = None,
 ) -> Flow:
     """Read a flow file. Tool nodes name a tool, found in `tools_dir` and then among the tools
     bundled with muninn. Audit nodes name a bundled skill."""
@@ -355,7 +358,11 @@ def load_flow(
         problem = repeat_problem(index, node, known[node.result_name])
         if problem:
             raise FlowLoadError(f"{path}: {problem}")
-    return flow if repeat is None else with_repeat(flow, repeat, known)
+    if repeat is not None:
+        flow = with_repeat(flow, repeat, known)
+    return (
+        flow if hunting_minutes is None else with_hunting_minutes(flow, hunting_minutes, from_node)
+    )
 
 
 def with_repeat(flow: Flow, repeat: int, known: dict[str, type[NodeResult]]) -> Flow:
@@ -373,6 +380,46 @@ def with_repeat(flow: Flow, repeat: int, known: dict[str, type[NodeResult]]) -> 
         else node
         for node in flow.nodes
     ]
+    return flow.model_copy(update={"nodes": nodes})
+
+
+def with_hunting_minutes(flow: Flow, minutes: float, from_node: str | None = None) -> Flow:
+    """Set `hunting_minutes` of every audit node, or with 0 take it off every audit node.
+    With `from_node`, only the audit nodes from that node on are changed and checked. A node
+    that the flow does not have changes nothing, and the engine reports it."""
+    if (
+        isinstance(minutes, bool)
+        or not isinstance(minutes, int | float)
+        or not math.isfinite(minutes)
+        or minutes < 0
+    ):
+        raise FlowLoadError(
+            f"--hunting-minutes must be 0 or a number of minutes above 0, not {minutes}"
+        )
+    ids = [node.id for node in flow.nodes]
+    if from_node is not None and from_node not in ids:
+        return flow
+    first = 0 if from_node is None else ids.index(from_node)
+    if not any(isinstance(node, AuditNode) for node in flow.nodes[first:]):
+        reached = "" if from_node is None else f" from {from_node!r} on"
+        raise FlowLoadError(
+            f"--hunting-minutes needs an audit node{reached}, and flow {flow.name!r} has none"
+        )
+    nodes: list[AgentNode | ToolNode | AuditNode] = list(flow.nodes[:first])
+    for node in flow.nodes[first:]:
+        if not isinstance(node, AuditNode):
+            nodes.append(node)
+            continue
+        if minutes > 0 and node.bookkeeping != "muninn":
+            raise FlowLoadError(
+                f"--hunting-minutes needs bookkeeping: muninn on audit node {node.id!r}, "
+                "because muninn can only defer the units it keeps; 0 turns the hunting time off"
+            )
+        data = node.model_dump()
+        data.pop("hunting_minutes", None)
+        if minutes > 0:
+            data["hunting_minutes"] = float(minutes)
+        nodes.append(AuditNode.model_validate(data))
     return flow.model_copy(update={"nodes": nodes})
 
 
