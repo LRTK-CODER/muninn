@@ -131,6 +131,9 @@ class _KeepsHumanMessages(SummarizationMiddleware):
     too long, the messages it would have replaced are dropped and a line that says so stands where
     the summary would.
 
+    Whenever the history is replaced, the messages that go on lose their `thinking` and
+    `redacted_thinking` blocks: see `_without_thinking`.
+
     The summarizer's model call is tried again by `retry` and not by LangChain, whose own retries
     send a call again whatever failed.
     """
