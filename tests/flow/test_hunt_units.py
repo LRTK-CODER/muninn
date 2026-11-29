@@ -721,7 +721,7 @@ def test_hunt_units_given_units_refuses_before_any_hunter_starts_and_a_later_cal
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     refusal = tool_reply(env, 2)
     assert "hunt_units takes no units" in refusal, refusal
-    assert "update_unit" in refusal, refusal
+    assert "To give a unit no hunter, defer it with update_unit in an earlier reply." in refusal
     assert hunters_started(env) == [f"hunter-{n}" for n in range(1, 6)]
     assert tool_reply(env, 3).splitlines()[0] == "hunt_units: 5 units planned, 5 hunters ran"
     assert statuses(env, run) == ["covered"] * 5
@@ -866,6 +866,37 @@ def test_an_agent_id_muninn_picked_for_a_hunter_is_refused_to_a_sub_agent_starte
     assert sorted(str(agent) for agent in owners(env, run).values()) == [
         f"hunter-{n}" for n in range(1, 6)
     ]
+
+
+@needs_node
+def test_an_agent_id_of_a_hunter_the_hunting_time_stopped_stays_refused_to_a_sub_agent_by_hand(
+    env: Env, clock: Clock
+) -> None:
+    def answer(messages: Sequence[BaseMessage]) -> AIMessage:
+        if "your agent_id" not in messages[1].text:
+            return text("noted")
+        clock.pass_minutes(11)
+        return covers(messages)
+
+    env.script.sub = answer
+    env.script.main = [
+        lambda messages: calls(
+            ("add_units", {"units": [new_unit_arguments(refs) for refs in FIVE_REFS[:3]]})
+        ),
+        hunt(),
+        lambda messages: calls(spawn("NOTE", role="general", agent_id="hunter-2")),
+        stops_open,
+    ]
+
+    run = start(env, max_subagents=1, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert tool_reply(env, 2).splitlines()[0] == (
+        "hunt_units: 3 units planned, 1 hunter ran, 2 not started"
+    )
+    assert tool_reply(env, 3) == TAKEN.format(agent_id="hunter-2")
+    assert len(env.store.list_subagents(run.id, "audit")) == 1
+    assert sorted(statuses(env, run)) == ["covered", "deferred", "deferred"]
 
 
 @needs_node
@@ -1077,7 +1108,7 @@ def test_the_hunters_the_time_stops_cost_the_same_reads_of_the_ledger_for_5_unit
         result = env.store.read_node_result(run.id, "audit")
         assert result is not None
         assert result["hunting"]["refused_hunters"] == units - 1
-    assert large_reads == small_reads
+    assert 0 < small_reads == large_reads
 
 
 def stray_hunter(env: Env) -> None:

@@ -74,6 +74,10 @@ def test_with_muninn_hunters_the_work_message_tells_the_agent_to_call_hunt_units
     message = work_message(PLANNED, 1, muninn_keeps_ledger=True, muninn_starts_hunters=True)
 
     assert "- Call hunt_units with the hunter's prompt." in message
+    assert (
+        "Defer a planned unit that needs no hunter in a reply before that call, and deal with "
+        "each part of its summary that reports a hunter that failed."
+    ) in message
     assert HUNTING not in message
     assert "spawn_subagent" not in message
     assert message == work_message(PLANNED, 1).replace(HUNTING, HUNTING_BY_MUNINN)
