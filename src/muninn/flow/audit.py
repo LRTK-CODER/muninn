@@ -1108,15 +1108,20 @@ class _Subagents:
         A worker takes a slot of the node, and with it the next hunter of the line, and gives that
         hunter its number before another worker can take the next one. The hunting time is read
         when the hunter is taken: when it is over, that hunter and every one after it do not
-        start, get no message, and their units are deferred with one change of the ledger. An
-        error that is not a failed model call lets the other hunters go on and is raised when all
+        start and get no message. Their units are deferred with one change of the ledger at that
+        moment, while other hunters may still run, and each gets the refusal when all have ended.
+        An error that is not a failed model call lets the other hunters go on and is raised when all
         have ended, the first one that happened."""
         ledger = self._kept()
         hunting = self._hunting
-        line = Line(given, lambda: hunting is None or not hunting.over())
+        errors: list[BaseException] = []
+        line = Line(
+            given,
+            lambda: hunting is None or not hunting.over(),
+            lambda never: self._defer_unstarted(never, errors),
+        )
         taking = threading.Lock()
         results: dict[int, _Spawned] = {}
-        errors: list[BaseException] = []
         lock = threading.Lock()
 
         def work() -> None:
@@ -1145,16 +1150,30 @@ class _Subagents:
                 pool.submit(work)
         never = line.never_taken()
         if never and hunting is not None:
-            owners = {item.unit.coverage_id: item.agent_id for _, item in never}
-            ledger.defer_unstarted(owners)
-            ledger.returned(owners.values())
-            for _ in never:
-                hunting.refuse_hunter()
             refused = _Spawned(hunting.refusal(), failed=True, refused=True)
             results.update({index: refused for index, _ in never})
         if errors:
             raise errors[0]
         return [results[index] for index in range(len(given))]
+
+    def _defer_unstarted(
+        self, never: Sequence[tuple[int, GivenUnit]], errors: list[BaseException]
+    ) -> None:
+        """Defer the units of the hunters that will not start, and count each hunter as refused.
+        An error is added to `errors`, so the hunters that run go on."""
+        hunting = self._hunting
+        if hunting is None:
+            return
+        try:
+            owners = {item.unit.coverage_id: item.agent_id for _, item in never}
+            ledger = self._kept()
+            ledger.defer_unstarted(owners)
+            ledger.returned(owners.values())
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+            return
+        for _ in never:
+            hunting.refuse_hunter()
 
     def _kept(self) -> LedgerTools:
         if self._ledger is None:

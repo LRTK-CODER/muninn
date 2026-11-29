@@ -36,12 +36,19 @@ class Line[Job]:
     """The jobs of one call in their order, taken one at a time by the workers that run them.
 
     `may_start` is asked under the lock of the line, once for each job taken, so it is asked in the
-    order of the jobs. The first time it says no the line is closed for good: no job is taken
-    after that, and `never_taken` holds every job that was not taken."""
+    order of the jobs. The first time it says no the line is closed for good: `on_closed` is
+    called once with every job that was not taken, and no job is taken after that. `never_taken`
+    holds the same jobs."""
 
-    def __init__(self, jobs: Sequence[Job], may_start: Callable[[], bool]) -> None:
+    def __init__(
+        self,
+        jobs: Sequence[Job],
+        may_start: Callable[[], bool],
+        on_closed: Callable[[list[tuple[int, Job]]], None] | None = None,
+    ) -> None:
         self._jobs = list(jobs)
         self._may_start = may_start
+        self._on_closed = on_closed
         self._lock = threading.Lock()
         self._next = 0
         self._closed = False
@@ -53,6 +60,8 @@ class Line[Job]:
                 return None
             if not self._may_start():
                 self._closed = True
+                if self._on_closed is not None:
+                    self._on_closed(list(enumerate(self._jobs))[self._next :])
                 return None
             index = self._next
             self._next += 1
