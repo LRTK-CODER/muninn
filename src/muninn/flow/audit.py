@@ -43,6 +43,7 @@ from muninn.core.results import (
     plural,
 )
 from muninn.flow.audit_check import (
+    METADATA_FILE,
     OutputState,
     check_audit_output,
     read_open_work,
@@ -67,7 +68,7 @@ from muninn.flow.folders import (
     write_tools,
 )
 from muninn.flow.hunters import NO_UNITS_FOR_SPAWN, Hunters, refuse_units
-from muninn.flow.hunting import HuntingTime, hunting_notice
+from muninn.flow.hunting import HuntingTime, hunting_notice, status_after_the_limit
 from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
@@ -462,9 +463,15 @@ def run_audit(  # noqa: PLR0913
         check, coverage, open_work = gate.check, gate.coverage, gate.open_work
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
+    hunting_result = _hunting_result(hunting, ledger)
+    run_status, incomplete_reason = status_after_the_limit(
+        check.run_status, check.incomplete_reason, hunting_result
+    )
+    if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
+        _write_run_state(task.output, run_status, incomplete_reason)
     return AuditOutput(
-        run_status=check.run_status,
-        incomplete_reason=check.incomplete_reason,
+        run_status=run_status,
+        incomplete_reason=incomplete_reason,
         records=check.records,
         subagents=subagents.started,
         ledger=check.ledger,
@@ -472,7 +479,7 @@ def run_audit(  # noqa: PLR0913
         files=_files(task.output),
         coverage_critic=coverage,
         open_work=open_work,
-        hunting=_hunting_result(hunting, ledger),
+        hunting=hunting_result,
         model_retries=transcript.model_retries,
     )
 
@@ -481,6 +488,15 @@ def _hunting_result(hunting: HuntingTime | None, ledger: LedgerTools | None) -> 
     if hunting is None or ledger is None:
         return None
     return hunting.result(ledger.deferred_for_the_limit())
+
+
+def _write_run_state(output: Path, status: str, reason: str | None) -> None:
+    """Set run_status and incomplete_reason in run-metadata.json and keep its other fields."""
+    path = output / METADATA_FILE
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata["run_status"] = status
+    metadata["incomplete_reason"] = reason
+    path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
 def main_tools(
@@ -1287,9 +1303,11 @@ class _StopGate:
       is told to end as incomplete, and the node fails if it still says complete after that. An
       audit that closed its work in reply to that message is not ended: the critic comes next.
 
-    After the hunting time, muninn runs no critic: with nothing open the gate ends, and the audit
-    keeps the status the agent wrote. A critic whose reply comes after the time is over sends
-    nothing back, and one that gave no readable reply is not asked again.
+    After the hunting time, muninn runs no critic: with nothing open the gate ends and does not
+    change the status. `run_audit` does, once the gate has ended: an audit with a unit deferred
+    for the limit that says complete ends as incomplete (`status_after_the_limit`). A critic whose
+    reply comes after the time is over sends nothing back, and one that gave no readable reply is
+    not asked again.
 
     Every message goes through the output check again, and a critic that gives no readable reply
     twice fails the node.

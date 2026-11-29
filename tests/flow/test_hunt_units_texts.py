@@ -23,7 +23,7 @@ from muninn.flow.audit_work import HUNTING, HUNTING_BY_MUNINN, work_message
 from muninn.flow.hunting import hunting_notice
 
 BOOKKEEPING_SHA = "b7bf76b3fddf78cc92df462ad6100877bb3f92bcf56e1610a10d8a6a76e1db6c"
-HUNTING_10_SHA = "59cbb2476db59828fa079913b61940a0f2dc23568f0c41d0fe1cf13fb234c6c0"
+HUNTING_10_SHA = "ff09498ebf4a235f64aece035a792f2478052e880106cf09b0b8e3ee25cc344d"
 PLANNED_WORK_SHA = "fbcab5d34ea3db5b5e33ffe3b4d7697ad94c998ff6be02fd9b8800a19624f872"
 PLANNED = OpenWork((), (OpenUnit("u", "planned", None),), ())
 
