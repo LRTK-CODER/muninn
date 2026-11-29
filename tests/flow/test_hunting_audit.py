@@ -887,3 +887,104 @@ def test_a_file_so_close_to_the_limit_that_the_two_fields_do_not_fit_fails_the_n
     output = env.store.node_output(run.id, "audit")
     assert output is not None
     assert (output / "run-metadata.json").read_text(encoding="utf-8") == agent_text
+
+
+def text_of_metadata(env: Env, run: Run) -> str:
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    return (output / "run-metadata.json").read_text(encoding="utf-8", newline="")
+
+
+def sets_the_status_of(env: Env, clock: Clock, metadata: str) -> Run:
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=metadata),
+    ]
+    return start(env, critic_rounds=0)
+
+
+@needs_node
+def test_the_numbers_of_the_file_stay_as_the_agent_wrote_them_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = (
+        '{"run_status": "complete", "version": 1.10, '
+        '"ratio": 0.12345678901234567890123456789, "big": 1e400, "huge": 1E+999}'
+    )
+
+    run = sets_the_status_of(env, clock, metadata)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert text_of_metadata(env, run) == (
+        '{"run_status": "incomplete", "incomplete_reason": "hunting_time_over", '
+        '"version": 1.10, "ratio": 0.12345678901234567890123456789, "big": 1e400, '
+        '"huge": 1E+999}'
+    )
+
+
+@needs_node
+def test_the_text_of_the_file_changes_only_in_the_two_values_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = (
+        '{\n\t"run_status"\t:\t"complete"\t,\n\t"agent_note": "a\\u00e9\\n\\"b\\" 한국어",\n'
+        '\t"incomplete_reason" : null ,\n\t"nested": {\n'
+        '\t\t"run_status": "complete",\n'
+        '\t\t"list": [1, 2.50, {"incomplete_reason": 7}]\n\t},\n\t"last": true\n}'
+    )
+
+    run = sets_the_status_of(env, clock, metadata)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert text_of_metadata(env, run) == (
+        '{\n\t"run_status"\t:\t"incomplete"\t,\n\t"agent_note": "a\\u00e9\\n\\"b\\" 한국어",\n'
+        '\t"incomplete_reason" : "hunting_time_over" ,\n\t"nested": {\n'
+        '\t\t"run_status": "complete",\n'
+        '\t\t"list": [1, 2.50, {"incomplete_reason": 7}]\n\t},\n\t"last": true\n}'
+    )
+
+
+@needs_node
+def test_a_file_with_no_incomplete_reason_gets_it_straight_after_the_status(
+    env: Env, clock: Clock
+) -> None:
+    metadata = '{"agent_note":"x","run_status":"complete","other":[1,2]}'
+
+    run = sets_the_status_of(env, clock, metadata)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    text = text_of_metadata(env, run)
+    assert text == (
+        '{"agent_note":"x","run_status":"incomplete", "incomplete_reason": "hunting_time_over",'
+        '"other":[1,2]}'
+    )
+    assert json.loads(text) == {
+        "agent_note": "x",
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "other": [1, 2],
+    }
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert check_audit_output(output, SCRIPTS).problems == []
+
+
+@needs_node
+def test_a_file_whose_new_text_is_exactly_the_limit_is_written(env: Env, clock: Clock) -> None:
+    def metadata(status: str, reason: str, pad: int) -> str:
+        return f'{{"run_status":"{status}","incomplete_reason":{reason},"pad":"{"x" * pad}"}}'
+
+    empty = metadata("incomplete", f'"{HUNTING_TIME_OVER}"', 0)
+    new_text = metadata("incomplete", f'"{HUNTING_TIME_OVER}"', MAX_READ_BYTES - len(empty))
+    agent_text = metadata("complete", "null", MAX_READ_BYTES - len(empty))
+    assert len(new_text.encode("utf-8")) == MAX_READ_BYTES
+    assert len(agent_text.encode("utf-8")) < MAX_READ_BYTES
+
+    run = sets_the_status_of(env, clock, agent_text)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert text_of_metadata(env, run) == new_text
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert check_audit_output(output, SCRIPTS).problems == []
