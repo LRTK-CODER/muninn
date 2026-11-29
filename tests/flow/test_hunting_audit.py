@@ -41,6 +41,10 @@ from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
 
 runner_cli = CliRunner()
 INCOMPLETE = json.dumps({"run_status": "incomplete", "incomplete_reason": "a time limit"})
+AGENT_COMPLETE = json.dumps({"run_status": "complete", "agent_note": "written by the agent"})
+OWN_INCOMPLETE = json.dumps(
+    {"run_status": "incomplete", "incomplete_reason": "no_sandbox_to_run_the_target"}
+)
 ARCHITECTURE = "# Architecture\n"
 REPORT = "# Report\n\nThe time limit ended the pass.\n"
 OVERVIEW: tuple[str, dict[str, Any]] = ("ledger_overview", {})
@@ -634,3 +638,109 @@ def test_a_verifier_tool_called_after_the_limit_defers_the_planned_units_first(
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert seen == [["covered", "deferred", "deferred"]], "the units when the tool had replied"
+
+
+def defers_for_the_limit(clock: Clock) -> Turn:
+    return after_the_limit(clock, lambda messages: calls(OVERVIEW))
+
+
+def metadata_of(env: Env, run: Run) -> dict[str, Any]:
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    metadata: dict[str, Any] = json.loads(
+        (output / "run-metadata.json").read_text(encoding="utf-8")
+    )
+    return metadata
+
+
+@needs_node
+@pytest.mark.parametrize("critic_rounds", [2, 0], ids=["with_the_gate", "without_the_gate"])
+def test_an_audit_with_a_unit_deferred_for_the_limit_ends_as_incomplete_whatever_the_agent_wrote(
+    env: Env, clock: Clock, critic_rounds: int
+) -> None:
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE),
+    ]
+
+    run = start(env, critic_rounds=critic_rounds)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert reasons(env, run) == [("deferred", None, [HUNTING_TIME_OVER])] * 3
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    assert metadata_of(env, run) == {
+        "run_status": "incomplete",
+        "incomplete_reason": HUNTING_TIME_OVER,
+        "agent_note": "written by the agent",
+    }
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+    assert shown.exit_code == 0, shown.output
+    assert "Audit node audit ended incomplete: hunting_time_over" in shown.output.splitlines()
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    check = check_audit_output(output, SCRIPTS)
+    assert check.problems == []
+    assert (check.run_status, check.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    passes_the_validators(env, run)
+
+
+@needs_node
+@pytest.mark.parametrize("critic_rounds", [2, 0], ids=["with_the_gate", "without_the_gate"])
+def test_an_audit_that_the_agent_ended_as_incomplete_keeps_its_reason_and_its_file(
+    env: Env, clock: Clock, critic_rounds: int
+) -> None:
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes("architecture.md", "REPORT.md", metadata=OWN_INCOMPLETE),
+    ]
+
+    run = start(env, critic_rounds=critic_rounds)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == (
+        "incomplete",
+        "no_sandbox_to_run_the_target",
+    )
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").read_text(encoding="utf-8") == OWN_INCOMPLETE
+
+
+@needs_node
+def test_a_limit_that_deferred_no_unit_leaves_a_complete_audit_complete(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [
+        not_hunted,
+        after_the_limit(clock, writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE)),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert result.hunting is not None
+    assert (result.hunting.reached, result.hunting.deferred_units) == (True, 0)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+@needs_node
+def test_the_instructions_of_the_main_agent_say_that_a_unit_deferred_for_the_limit_ends_incomplete(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [stops_open]
+
+    start(env, minutes=12)
+
+    [first, *_] = env.requests("main")
+    [system] = [m for m in first.messages if isinstance(m, SystemMessage)]
+    assert (
+        "An audit with a unit deferred for it ends as incomplete: when run-metadata.json says "
+        "complete, muninn sets its run_status to incomplete and its incomplete_reason to "
+        "hunting_time_over."
+    ) in system.text
