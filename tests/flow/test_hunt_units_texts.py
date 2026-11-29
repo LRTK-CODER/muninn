@@ -1,4 +1,5 @@
 import hashlib
+from typing import Any
 
 import pytest
 from langchain_core.messages import SystemMessage
@@ -15,6 +16,7 @@ from test_running_audit_nodes import (
 from test_running_audit_nodes import env as running_env  # noqa: F401
 
 from audit_fixtures import needs_node
+from fakes import ScriptedChatModel
 from muninn.core.audit import OpenUnit, OpenWork
 from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
@@ -50,7 +52,8 @@ def test_with_agent_hunters_the_three_texts_are_what_they_were_before_the_option
 def test_with_muninn_hunters_the_notice_describes_hunt_units_and_not_units_of_spawn() -> None:
     notice = bookkeeping_notice("muninn")
 
-    assert notice.startswith(bookkeeping_notice("agent")[: notice.index("\n\nhunt_units")])
+    agent = bookkeeping_notice("agent")
+    assert notice.startswith(agent[: agent.index("- apply_reply(agent_id)")])
     assert "\n\nhunt_units starts one general hunter" in notice
     assert "hunter-<n>" in notice
     assert "takes no list of units" in notice
@@ -65,8 +68,15 @@ def test_with_muninn_hunters_the_hunting_notice_says_hunt_units_starts_no_hunter
     assert "- hunt_units starts no hunter. A hunter that is running ends as before." in muninn
     assert "spawn_subagent refuses a call that gives units" not in muninn
     assert "spawn_subagent refuses a call that gives units" in hunting_notice(10)
-    assert muninn.replace("hunt_units starts no hunter", "X") == hunting_notice(10).replace(
-        "spawn_subagent refuses a call that gives units", "X"
+    agent = hunting_notice(10).replace("spawn_subagent refuses a call that gives units", "X")
+    after_the_time = (
+        " apply_reply refuses a hunter's reply from a sub-agent that started after the time was "
+        "over, and still applies the reply of a sub-agent that started before it and the "
+        "replies of verifiers."
+    )
+    assert after_the_time in agent
+    assert muninn.replace("hunt_units starts no hunter", "X") == agent.replace(
+        after_the_time, " apply_reply still applies the replies of verifiers."
     )
 
 
@@ -74,6 +84,10 @@ def test_with_muninn_hunters_the_work_message_tells_the_agent_to_call_hunt_units
     message = work_message(PLANNED, 1, muninn_keeps_ledger=True, muninn_starts_hunters=True)
 
     assert "- Call hunt_units with the hunter's prompt." in message
+    assert (
+        "Defer a planned unit that needs no hunter in a reply before that call, and deal with "
+        "each part of its summary that reports a hunter that failed."
+    ) in message
     assert HUNTING not in message
     assert "spawn_subagent" not in message
     assert message == work_message(PLANNED, 1).replace(HUNTING, HUNTING_BY_MUNINN)
@@ -189,3 +203,79 @@ def test_with_muninn_hunters_the_recording_step_says_to_plan_the_unit_and_call_h
     assert "give it to a new hunter" not in message
     assert "new agent_id" not in message
     assert "Start a hunter" not in message
+
+
+APPLY_REPLY_LINE_MUNINN = (
+    "- apply_reply(agent_id) copies the last reply of a verifier into the two files by the "
+    "skill's rules. A candidate verifier's reply is written as a record, and each unit that "
+    "lists its fingerprint gets a source check owned by that verifier. A record verifier's "
+    "replace puts its record in place of the one it checked. It returns a short summary and "
+    "refuses a reply it cannot apply with the reason. It refuses a hunter's reply: a unit is "
+    "hunted only through hunt_units.\n"
+)
+APPLY_REPLY_DESCRIPTION_MUNINN = (
+    "Apply the last reply of a verifier that you started with spawn_subagent to the ledger and "
+    "the records, by the skill's rules. agent_id is the agent_id the sub-agent was started with. "
+    "A candidate verifier's reply writes its record to /output/findings.json and adds a source "
+    "check to each unit that lists the fingerprint. A record verifier's replace puts its record "
+    "in place of the one it checked, and verified changes nothing. A hunter's reply is refused: "
+    "a unit is hunted only through hunt_units. A reply that cannot be applied is refused with "
+    "the reason and nothing changes. Returns a short summary."
+)
+REASSIGN_LINE_MUNINN = (
+    "- reassign_unit is refused. apply_reply still applies the replies of verifiers.\n"
+)
+
+
+def flow_with(env: Env, hunters: str) -> Flow:
+    data = env.flow(4, bookkeeping="muninn").model_dump()
+    data["nodes"][0]["hunting_minutes"] = 10
+    data["nodes"][0]["hunters"] = hunters
+    return Flow.model_validate(data)
+
+
+def apply_reply_description(env: Env, monkeypatch: pytest.MonkeyPatch, hunters: str) -> str:
+    bound: list[dict[str, Any]] = []
+    original = ScriptedChatModel.bind_tools
+
+    def record(self: ScriptedChatModel, tools: Any, **kwargs: Any) -> Any:
+        bound.append({tool.name: tool for tool in tools})
+        return original(self, tools, **kwargs)
+
+    monkeypatch.setattr(ScriptedChatModel, "bind_tools", record)
+    system_text(env, flow_with(env, hunters))
+    main = next(tools for tools in bound if "apply_reply" in tools)
+    return str(main["apply_reply"].description)
+
+
+@needs_node
+def test_with_muninn_hunters_the_instructions_do_not_say_apply_reply_applies_a_hunters(
+    env: Env,
+) -> None:
+    instructions = system_text(env, flow_with(env, "muninn"))
+
+    assert APPLY_REPLY_LINE_MUNINN in instructions
+    assert "A hunter's reply gives each unit it names its disposition" not in instructions
+    assert REASSIGN_LINE_MUNINN in instructions
+    assert "refuses a hunter's reply from a sub-agent that started" not in instructions
+
+
+@needs_node
+def test_with_muninn_hunters_the_description_of_apply_reply_says_a_hunters_reply_is_refused(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    description = apply_reply_description(env, monkeypatch, "muninn")
+
+    assert description == APPLY_REPLY_DESCRIPTION_MUNINN
+
+
+@needs_node
+def test_with_agent_hunters_apply_reply_is_still_described_as_applying_a_hunters(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    description = apply_reply_description(env, monkeypatch, "agent")
+
+    assert "A hunter's reply gives each unit it names" in description
+    assert "A hunter's reply gives each unit it names its disposition" in system_text(
+        env, flow_with(env, "agent")
+    )

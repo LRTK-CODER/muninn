@@ -4,8 +4,10 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from typing import Any, Self
 
@@ -68,9 +70,9 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
-from muninn.flow.hunters import NO_UNITS_FOR_SPAWN, Hunters, refuse_units
+from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, Hunters, refuse_units
 from muninn.flow.hunting import HuntingTime, hunting_notice, status_after_the_limit
-from muninn.flow.ledger_tools import KEPT_FILES, LedgerTools
+from muninn.flow.ledger_tools import KEPT_FILES, GivenUnit, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
     AgentEngine,
@@ -81,6 +83,7 @@ from muninn.flow.ports import (
     SkillScripts,
 )
 from muninn.flow.replies import Replies
+from muninn.flow.together import Line
 from muninn.flow.tools import SandboxError
 from muninn.flow.transcript import Transcript
 from muninn.flow.verifiers import ReplyCheck, Verifiers
@@ -143,7 +146,7 @@ requires. No other code runs."""
 
 REPLIES = "/replies"
 
-BOOKKEEPING_HEAD = f"""
+_BEFORE_APPLY_REPLY = f"""
 
 In this audit muninn keeps {OUTPUT}/coverage-ledger.json and {OUTPUT}/findings.json. \
 write_file and edit_file refuse both. Read them with read_file or ledger_overview, and change \
@@ -155,13 +158,28 @@ starting_paths. muninn makes the coverage_id and fills the evidence fields empty
 - update_unit replaces fields of one unit. reassign_unit archives the evidence of a unit and \
 plans it again in the next wave.
 - put_record adds or replaces one record of findings.json. remove_record deletes one.
-- apply_reply(agent_id) copies the last reply of a sub-agent into the two files by the skill's \
-rules. A hunter's reply gives each unit it names its disposition, paths, checks, fingerprints and \
-unresolved facts. A candidate verifier's reply is written as a record, and each unit that lists \
-its fingerprint gets a source check owned by that verifier. A record verifier's replace puts its \
-record in place of the one it checked. It returns a short summary, with the uncovered and \
-hardening entries of a hunter in full, and refuses a reply it cannot apply with the reason.
-A unit is named by its handle or its coverage_id.
+"""
+
+_APPLY_REPLY_BY_AGENT = (
+    "- apply_reply(agent_id) copies the last reply of a sub-agent into the two files by the "
+    "skill's rules. A hunter's reply gives each unit it names its disposition, paths, checks, "
+    "fingerprints and unresolved facts. A candidate verifier's reply is written as a record, and "
+    "each unit that lists its fingerprint gets a source check owned by that verifier. A record "
+    "verifier's replace puts its record in place of the one it checked. It returns a short "
+    "summary, with the uncovered and hardening entries of a hunter in full, and refuses a reply "
+    "it cannot apply with the reason.\n"
+)
+
+_APPLY_REPLY_BY_MUNINN = (
+    "- apply_reply(agent_id) copies the last reply of a verifier into the two files by the "
+    "skill's rules. A candidate verifier's reply is written as a record, and each unit that "
+    "lists its fingerprint gets a source check owned by that verifier. A record verifier's "
+    "replace puts its record in place of the one it checked. It returns a short summary and "
+    "refuses a reply it cannot apply with the reason. It refuses a hunter's reply: a unit is "
+    "hunted only through hunt_units.\n"
+)
+
+_AFTER_APPLY_REPLY = f"""A unit is named by its handle or its coverage_id.
 
 verify_candidates and verify_records each start one verifier for every target with one call, \
 run them together, and return one summary with a line for each. You give them the prompt and the \
@@ -177,6 +195,8 @@ muninn keeps the last reply of each sub-agent that you started with an agent_id,
 fourth folder that only you can see, read-only. A reply that is one JSON value is \
 {REPLIES}/<agent_id>.json, pretty-printed, and any other reply is {REPLIES}/<agent_id>.md. Read \
 it with read_file, or attach it, or a range of its lines, to another sub-agent."""
+
+BOOKKEEPING_HEAD = _BEFORE_APPLY_REPLY + _APPLY_REPLY_BY_AGENT + _AFTER_APPLY_REPLY
 
 SPAWN_UNITS_NOTICE = """
 
@@ -198,21 +218,28 @@ hunt_units starts one general hunter, agent_id hunter-<n>, for each unit that is
 them together, and returns one summary with a part for each: the unit's handle, the hunter's \
 agent_id and what muninn did with its reply. You give it the prompt and the attachments that all \
 hunters share, and muninn adds each hunter's agent_id, its unit from the ledger and the shape of \
-its reply. It takes no list of units: defer a unit with update_unit before the call when no \
+its reply. It takes no list of units: defer a unit with update_unit in an earlier reply when no \
 hunter should start for it, and plan a unit again with reassign_unit to have the next call hunt \
-it. muninn marks a hunter's unit in_progress for that hunter before it starts. When a hunter \
-returns, muninn reads its reply as the hunter's reply for that unit: it must name the unit once \
-and no other. A reply that cannot be applied goes back to the hunter, twice at most, and then a \
-unit that is still wrong goes back to planned. muninn applies the reply and gives you the \
-summary and the path of the whole reply, not the reply itself. A hunter that fails puts its unit \
-back to planned. spawn_subagent takes no units, so a hunter starts only through hunt_units. A \
-sub-agent that spawn_subagent starts gives you its whole reply, and you apply it with \
-apply_reply."""
+it. Before the first hunter starts, muninn marks every planned unit in_progress for its hunter \
+with one change of the ledger, and the hunters start in the order of the handles. From then until \
+its hunter has returned, update_unit refuses to change a unit, so a call of update_unit in the \
+same reply as hunt_units may be refused. When a hunter returns, muninn reads its reply as the \
+hunter's reply for that unit: it must name the unit once and no other. A reply that cannot be \
+applied goes back to the hunter, twice at most, and then a unit that is still wrong goes back to \
+planned. muninn applies the reply and gives you the summary and the path of the whole reply, not \
+the reply itself. A hunter that fails puts its unit back to planned. spawn_subagent takes no \
+units, so a hunter starts only through hunt_units. A sub-agent that spawn_subagent starts gives \
+you its whole reply. apply_reply applies it when it is a verifier's reply and refuses it when it \
+is a hunter's."""
 
 
 def bookkeeping_notice(hunters: str) -> str:
-    """What the main agent is told about the tools of the ledger, and how a hunter starts."""
-    return BOOKKEEPING_HEAD + (HUNT_UNITS_NOTICE if hunters == "muninn" else SPAWN_UNITS_NOTICE)
+    """What the main agent is told about the tools of the ledger, and how a hunter starts. With
+    `hunters` muninn, apply_reply is described as a verifier's tool, since it refuses a hunter's
+    reply."""
+    if hunters == "muninn":
+        return _BEFORE_APPLY_REPLY + _APPLY_REPLY_BY_MUNINN + _AFTER_APPLY_REPLY + HUNT_UNITS_NOTICE
+    return BOOKKEEPING_HEAD + SPAWN_UNITS_NOTICE
 
 
 STOP_NOTICE = f"""
@@ -450,7 +477,7 @@ def run_audit(  # noqa: PLR0913
     if ledger is not None and replies is not None:
         tools += Verifiers(task.output, replies, ledger, subagents, task.node.max_subagents).tools()
         if task.node.hunters == "muninn":
-            hunters = Hunters(ledger, subagents, task.node.max_subagents, hunting)
+            hunters = Hunters(subagents, hunting)
             tools += hunters.tools()
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     conversation.send(task.first_message)
@@ -588,7 +615,15 @@ def _ledger_tools(
         return None
     if task.handles is None:
         raise ValueError("an audit whose ledger muninn keeps needs a file for its handles")
-    tools = LedgerTools(folders, task.output, scripts, task.handles, replies, hunting)
+    tools = LedgerTools(
+        folders,
+        task.output,
+        scripts,
+        task.handles,
+        replies,
+        hunting,
+        hunters_by_muninn=task.node.hunters == "muninn",
+    )
     tools.start()
     return tools
 
@@ -756,7 +791,6 @@ class _Spawned:
     text: str
     failed: bool
     refused: bool = False
-    started: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -820,12 +854,27 @@ class _Subagents:
         self._gate = threading.BoundedSemaphore(task.node.max_subagents)
         self._lock = threading.Lock()
         self._numbers: dict[str, int] = {}
+        self._held: set[str] = set()
         self.started = 0
 
     def agent_ids(self) -> frozenset[str]:
         """The agent IDs of the sub-agents started so far, those that failed included."""
         with self._lock:
             return frozenset(self._numbers)
+
+    def pick_ids(self, prefix: str, number: int) -> list[str]:
+        """The next free `<prefix>-<n>` agent IDs, for sub-agents that a tool of muninn starts. Each
+        is held, and refused to spawn_subagent, for good: it counts as used when its sub-agent
+        starts, and stays held when its sub-agent never starts."""
+        with self._lock:
+            return self._pick(prefix, number)
+
+    def _pick(self, prefix: str, number: int) -> list[str]:
+        taken = self._numbers.keys() | self._held
+        free = (name for n in count(1) if (name := f"{prefix}-{n}") not in taken)
+        ids = [next(free) for _ in range(number)]
+        self._held.update(ids)
+        return ids
 
     def reply_path(self, agent_id: str) -> str | None:
         """The path the main agent reads the kept reply of the sub-agent at, or None."""
@@ -867,7 +916,7 @@ class _Subagents:
         units: Sequence[str] | None = None,
         *,
         check: ReplyCheck | None = None,
-        note_hunting: bool = True,
+        picked: bool = False,
     ) -> _Spawned:
         """Start a sub-agent. `text` is what the main agent's tool call gets back, and `failed`
         says that this text reports a sub-agent that did not start or did not finish.
@@ -877,8 +926,9 @@ class _Subagents:
         its reply did to them. With a `check`, its reply must be one JSON value from the first
         reply, as for a sub-agent that was given units, and the reply is sent back with the
         reason and the shape of the check while the check finds it wrong. A sub-agent that was
-        given units gets the line about the hunting time at the end of its text, unless
-        `note_hunting` is false."""
+        given units gets the line about the hunting time at the end of its text. An `agent_id`
+        that muninn picked for a sub-agent of one of its tools is refused unless the call is that
+        tool's start of it, which says so with `picked`."""
         if units and (self._ledger is None or agent_id is None):
             return _Spawned(
                 "error: no sub-agent started: units need an agent_id, and an audit whose ledger "
@@ -904,12 +954,8 @@ class _Subagents:
                 failed=True,
             )
         with self._lock:
-            if agent_id is not None and agent_id in self._numbers:
-                return _Spawned(
-                    f"error: no sub-agent started: agent_id {agent_id} was already used by "
-                    f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
-                    failed=True,
-                )
+            if agent_id is not None and (taken := self._taken(agent_id, picked=picked)) is not None:
+                return taken
             given = None
             if units and self._ledger is not None and agent_id is not None:
                 try:
@@ -920,6 +966,7 @@ class _Subagents:
             number = self.started
             if agent_id is not None:
                 self._numbers[agent_id] = number
+                self._held.discard(agent_id)
         return self._work(
             _Start(
                 role,
@@ -929,11 +976,38 @@ class _Subagents:
                 agent_id,
                 given,
                 check,
-                note_hunting,
             )
         )
 
+    def _taken(self, agent_id: str, *, picked: bool) -> _Spawned | None:
+        """The refusal of an agent_id that a sub-agent used already, or that muninn picked for a
+        sub-agent of its own that has not started, unless the call is the start of that one. The
+        caller holds the lock."""
+        if agent_id in self._numbers:
+            return _Spawned(
+                f"error: no sub-agent started: agent_id {agent_id} was already used by "
+                f"sub-agent {self._numbers[agent_id]} of this run; each agent_id works once",
+                failed=True,
+            )
+        if agent_id in self._held and not picked:
+            return _Spawned(
+                f"error: no sub-agent started: agent_id {agent_id} is taken: muninn picked it "
+                "for a sub-agent that one of its tools starts; each agent_id works once",
+                failed=True,
+            )
+        return None
+
     def _work(self, start: _Start) -> _Spawned:
+        model = self._task.subagent_model
+        with self._gate:
+            if start.agent_id is not None and self._hunting is not None:
+                self._hunting.note_start(start.agent_id)
+            if start.given is not None and self._hunting is not None and self._hunting.over():
+                return self._not_started(start, model, self._hunting)
+            return self._conduct(start)
+
+    def _conduct(self, start: _Start) -> _Spawned:
+        """Run the sub-agent that has its number and its slot, and make its record."""
         role, number, agent_id, given = start.role, start.number, start.agent_id, start.given
         name = f"sub-{number}"
         model = self._task.subagent_model
@@ -941,50 +1015,43 @@ class _Subagents:
             role=role, work=ROLE_WORK[role], skill=self._task.skill_root
         )
         spec = AgentSpec(name, model.chat, instructions, read_tools(self._folders))
-        with self._gate:
-            if agent_id is not None and self._hunting is not None:
-                self._hunting.note_start(agent_id)
-            if given is not None and self._hunting is not None and self._hunting.over():
-                return self._not_started(start, model, self._hunting)
-            transcript = self._meter.open_subagent(name, number, model)
-            record = SubagentRun(
-                number=number,
-                role=role,
-                model=model.spec,
-                billing=model.chat.billing,
-                status=SubagentStatus.RUNNING,
-                started_at=datetime.now(UTC),
-                agent_id=agent_id,
-            )
-            self._save(record)
+        transcript = self._meter.open_subagent(name, number, model)
+        record = SubagentRun(
+            number=number,
+            role=role,
+            model=model.spec,
+            billing=model.chat.billing,
+            status=SubagentStatus.RUNNING,
+            started_at=datetime.now(UTC),
+            agent_id=agent_id,
+        )
+        self._save(record)
 
-            def end(status: SubagentStatus, error: str | None = None) -> None:
-                self._save(_ended(record, transcript, status, error))
+        def end(status: SubagentStatus, error: str | None = None) -> None:
+            self._save(_ended(record, transcript, status, error))
 
-            try:
-                reply, problem, unfixed = self._converse(
-                    spec, start.message, given, check=start.check
-                )
-            except ModelCallError as error:
-                end(SubagentStatus.FAILED, str(error))
-                first_line = (str(error).splitlines() or [""])[0]
-                failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
-                failure += self._released(given)
-                return _Spawned(failure + self._hunting_note(start), failed=True, started=True)
-            except BaseException as error:
-                end(SubagentStatus.FAILED, str(error) or type(error).__name__)
-                self._meter.fail(error)
-                with contextlib.suppress(Exception):
-                    self._released(given)
-                raise
-            end(SubagentStatus.DONE, unfixed)
-            if self._replies is not None and agent_id is not None:
-                self._replies.keep(agent_id, reply)
-            if given is not None and self._ledger is not None:
-                summary = self._ledger.settle(reply, given.agent_id, given.coverage_ids)
-                summary += self._hunting_note(start)
-                return _Spawned(_noted(start.notes, None, summary), failed=False, started=True)
-            return _Spawned(_noted(start.notes, problem, reply), failed=False, started=True)
+        try:
+            reply, problem, unfixed = self._converse(spec, start.message, given, check=start.check)
+        except ModelCallError as error:
+            end(SubagentStatus.FAILED, str(error))
+            first_line = (str(error).splitlines() or [""])[0]
+            failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
+            failure += self._released(given)
+            return _Spawned(failure + self._hunting_note(start), failed=True)
+        except BaseException as error:
+            end(SubagentStatus.FAILED, str(error) or type(error).__name__)
+            self._meter.fail(error)
+            with contextlib.suppress(Exception):
+                self._released(given)
+            raise
+        end(SubagentStatus.DONE, unfixed)
+        if self._replies is not None and agent_id is not None:
+            self._replies.keep(agent_id, reply)
+        if given is not None and self._ledger is not None:
+            summary = self._ledger.settle(reply, given.agent_id, given.coverage_ids)
+            summary += self._hunting_note(start)
+            return _Spawned(_noted(start.notes, None, summary), failed=False)
+        return _Spawned(_noted(start.notes, problem, reply), failed=False)
 
     def refused_for_time(self) -> _Spawned | None:
         """The refusal of a hunter after the hunting time, which also defers the planned units, or
@@ -1076,6 +1143,120 @@ class _Subagents:
         problems = self._ledger.hunter_problems(reply, given.agent_id, given.coverage_ids)
         return _Problem("; ".join(problems), _units_send_back(problems)) if problems else None
 
+    def give_units(self) -> list[GivenUnit]:
+        """The first step of a call of hunt_units: every planned unit is given to a hunter with one
+        change of the ledger, each with a new agent ID that is held until its hunter starts. The
+        list is empty when no unit is planned."""
+        ledger = self._kept()
+        picked: list[str] = []
+
+        def pick(number: int) -> list[str]:
+            ids = self._pick(HUNTER, number)
+            picked.extend(ids)
+            return ids
+
+        with self._lock:
+            try:
+                return ledger.give_planned(pick)
+            except BaseException:
+                self._held.difference_update(picked)
+                raise
+
+    def run_hunters(
+        self, given: Sequence[GivenUnit], message: Callable[[GivenUnit], str]
+    ) -> list[_Spawned]:
+        """The second step: start the hunters of the units that `give_units` gave, in the order of
+        the units, no more than the limit of the node at once.
+
+        A worker takes a slot of the node, and with it the next hunter of the line, and gives that
+        hunter its number before another worker can take the next one. The hunting time is read
+        when the hunter is taken: when it is over, that hunter and every one after it do not
+        start and get no message. Their units are deferred with one change of the ledger at that
+        moment, while other hunters may still run, and each gets the refusal when all have ended.
+        An error that is not a failed model call lets the other hunters go on and is raised when all
+        have ended, the first one that happened."""
+        ledger = self._kept()
+        hunting = self._hunting
+        errors: list[BaseException] = []
+        line = Line(
+            given,
+            lambda: hunting is None or not hunting.over(),
+            lambda never: self._defer_unstarted(never, errors),
+        )
+        taking = threading.Lock()
+        results: dict[int, _Spawned] = {}
+        lock = threading.Lock()
+
+        def work() -> None:
+            while True:
+                with self._gate:
+                    with taking:
+                        taken = line.take()
+                        if taken is None:
+                            return
+                        index, item = taken
+                        number = self._numbered(item.agent_id)
+                    try:
+                        spawned = self._conduct(self._started(item, number, message(item)))
+                    except BaseException as error:  # noqa: BLE001
+                        with lock:
+                            errors.append(error)
+                    else:
+                        with lock:
+                            results[index] = spawned
+                    finally:
+                        ledger.returned([item.agent_id])
+
+        workers = max(1, min(self._task.node.max_subagents, len(given)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in range(workers):
+                pool.submit(work)
+        never = line.never_taken()
+        if never and hunting is not None:
+            refused = _Spawned(hunting.refusal(), failed=True, refused=True)
+            results.update({index: refused for index, _ in never})
+        if errors:
+            raise errors[0]
+        return [results[index] for index in range(len(given))]
+
+    def _defer_unstarted(
+        self, never: Sequence[tuple[int, GivenUnit]], errors: list[BaseException]
+    ) -> None:
+        """Defer the units of the hunters that will not start, and count each hunter as refused.
+        An error is added to `errors`, so the hunters that run go on."""
+        hunting = self._hunting
+        if hunting is None:
+            return
+        try:
+            owners = {item.unit.coverage_id: item.agent_id for _, item in never}
+            ledger = self._kept()
+            ledger.defer_unstarted(owners)
+            ledger.returned(owners.values())
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+            return
+        for _ in never:
+            hunting.refuse_hunter()
+
+    def _kept(self) -> LedgerTools:
+        if self._ledger is None:
+            raise ValueError("hunters need an audit whose ledger muninn keeps")
+        return self._ledger
+
+    def _numbered(self, agent_id: str) -> int:
+        """The number of a hunter that has been taken from the line. Its agent ID moves from the
+        IDs held to the IDs of the sub-agents that started."""
+        with self._lock:
+            self.started += 1
+            self._numbers[agent_id] = self.started
+            self._held.discard(agent_id)
+            return self.started
+
+    @staticmethod
+    def _started(item: GivenUnit, number: int, message: str) -> _Start:
+        given = _Given(item.agent_id, (item.unit.coverage_id,))
+        return _Start("general", message, (), number, item.agent_id, given, note_hunting=False)
+
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments, for a call that starts several sub-agents with one prompt.
         Raises ValueError, which the tool reports, for an attachment muninn cannot attach."""
@@ -1093,12 +1274,7 @@ class _Subagents:
     ) -> _Spawned:
         """Start a verifier: a sub-agent with an agent ID whose reply is one JSON value that
         `check` finds fit, or is sent back."""
-        return self.run(role, message, (), agent_id, check=check)
-
-    def start_hunter(self, message: str, agent_id: str, coverage_id: str) -> _Spawned:
-        """Start a general hunter for one planned unit, the way spawn_subagent does with `units`.
-        The message is complete: muninn attaches nothing, and the text has no hunting line."""
-        return self.run("general", message, (), agent_id, [coverage_id], note_hunting=False)
+        return self.run(role, message, (), agent_id, check=check, picked=True)
 
     def tool(self) -> BaseTool:
         description = (

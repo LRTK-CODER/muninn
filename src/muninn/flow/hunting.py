@@ -148,13 +148,19 @@ does this itself:
 - muninn defers every planned unit with the reason {reason} each time it handles a ledger tool \
 call, and a unit that add_units adds later is deferred at once. After you stop, it defers a unit \
 that is in_progress too.
-- reassign_unit is refused. apply_reply refuses a hunter's reply from a sub-agent that started \
-after the time was over, and still applies the reply of a sub-agent that started before it and the \
-replies of verifiers.
+- reassign_unit is refused.{apply_reply}
 - muninn does not run its final coverage critic. It still sends back the other open work.
 The result of the audit says that the limit was reached and how many units are deferred for it. \
 An audit with a unit deferred for it ends as incomplete: when run-metadata.json says complete, \
 muninn sets its run_status to incomplete and its incomplete_reason to {reason}."""
+
+
+_APPLY_REPLY_AFTER_THE_TIME = (
+    " apply_reply refuses a hunter's reply from a sub-agent that started after the time was over, "
+    "and still applies the reply of a sub-agent that started before it and the replies of "
+    "verifiers."
+)
+_APPLY_REPLY_VERIFIERS = " apply_reply still applies the replies of verifiers."
 
 
 def hunting_notice(minutes: float, *, hunters: str = "agent") -> str:
@@ -166,5 +172,8 @@ def hunting_notice(minutes: float, *, hunters: str = "agent") -> str:
         else "spawn_subagent refuses a call that gives units"
     )
     return HUNTING_NOTICE.format(
-        minutes=_minutes_text(minutes), reason=HUNTING_TIME_OVER, refuses=refuses
+        minutes=_minutes_text(minutes),
+        reason=HUNTING_TIME_OVER,
+        refuses=refuses,
+        apply_reply=_APPLY_REPLY_VERIFIERS if hunters == "muninn" else _APPLY_REPLY_AFTER_THE_TIME,
     )
