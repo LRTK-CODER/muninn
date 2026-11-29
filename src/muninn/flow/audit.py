@@ -780,7 +780,8 @@ class _Subagents:
 
     def pick_ids(self, prefix: str, number: int) -> list[str]:
         """The next free `<prefix>-<n>` agent IDs, for sub-agents that a tool of muninn starts. Each
-        is held, and refused to spawn_subagent, until its sub-agent starts."""
+        is held, and refused to spawn_subagent, for good: it counts as used when its sub-agent
+        starts, and stays held when its sub-agent never starts."""
         with self._lock:
             return self._pick(prefix, number)
 
@@ -1120,8 +1121,6 @@ class _Subagents:
             owners = {job.given.unit.coverage_id: job.given.agent_id for _, job in never}
             ledger.release_all(owners)
             ledger.returned(owners.values())
-            with self._lock:
-                self._held.difference_update(owners.values())
             for _ in never:
                 hunting.refuse_hunter()
             refused = _Spawned(hunting.refusal(), failed=True, refused=True)

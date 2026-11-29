@@ -28,7 +28,7 @@ RETRY_NOTE = (
 )
 NO_UNITS_FOR_HUNT = (
     "hunt_units takes no units: it starts a hunter for every planned unit. To give a unit no "
-    "hunter, defer it with update_unit before the call."
+    "hunter, defer it with update_unit in an earlier reply."
 )
 NO_UNITS_FOR_SPAWN = (
     "spawn_subagent takes no units here, because muninn starts the hunters. The tool that does "

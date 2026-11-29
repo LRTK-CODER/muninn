@@ -27,8 +27,8 @@ HUNTING = (
 )
 HUNTING_BY_MUNINN = (
     "Call hunt_units with the hunter's prompt. It starts one hunter for each planned unit and "
-    "applies the reply of each. Defer a planned unit that needs no hunter before the call, and "
-    "deal with each part of its summary that reports a hunter that failed."
+    "applies the reply of each. Defer a planned unit that needs no hunter in a reply before that "
+    "call, and deal with each part of its summary that reports a hunter that failed."
 )
 RECORDING = (
     "Record the result of each in_progress unit's agent in the ledger. Where that agent gave no "
