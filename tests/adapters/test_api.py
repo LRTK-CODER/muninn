@@ -9,11 +9,13 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel
 
 from fake_api import (
+    ABSENT,
     ANTHROPIC_PATH,
     OPENAI_PATH,
     FakeApi,
     anthropic_reply,
     anthropic_text_reply,
+    anthropic_text_reply_with_usage,
     failure_reply,
     fake_api,
     openai_failed_reply,
@@ -407,6 +409,42 @@ def test_a_200_reply_from_anthropic_that_cannot_be_read_may_have_been_billed(
 
     assert may_have_been_billed(caught.value), "the provider answered, so the call may be billed"
     assert len(server.requests) == 1
+
+
+NO_TOKEN_COUNTS = {
+    "no usage key": ABSENT,
+    "usage is null": None,
+    "usage is empty": {},
+    "only output_tokens": {"output_tokens": 5},
+}
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+@pytest.mark.parametrize("usage", NO_TOKEN_COUNTS.values(), ids=NO_TOKEN_COUNTS.keys())
+def test_an_anthropic_reply_that_gives_no_token_counts_has_no_usage_data(
+    usage: Any, way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(anthropic_text_reply_with_usage("hello", usage))
+
+    reply = way("anthropic", server)
+
+    assert reply.text == "hello"
+    assert reply.usage_metadata is None
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_an_anthropic_reply_that_reports_zero_tokens_keeps_a_usage_of_zero_tokens(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(
+        anthropic_text_reply_with_usage("hello", {"input_tokens": 0, "output_tokens": 0})
+    )
+
+    reply = way("anthropic", server)
+
+    assert reply.usage_metadata is not None
+    assert reply.usage_metadata["input_tokens"] == 0
+    assert reply.usage_metadata["output_tokens"] == 0
 
 
 def invoke_with_bad_argument(chat: Any) -> Any:
