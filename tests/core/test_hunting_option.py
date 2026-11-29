@@ -170,3 +170,185 @@ def test_no_bundled_flow_sets_hunters() -> None:
     for name in bundled_flow_names():
         dump = json.loads(flow_text(load_flow(resolve_flow(name))))
         assert all("hunters" not in node for node in dump["nodes"]), name
+
+
+SECOND_NODE = """\
+  - id: second
+    kind: audit
+    model: codex:gpt-6-luna
+    skill: security-audit
+    task: task.md
+    bookkeeping: muninn
+"""
+
+
+def audit_nodes(flow: Flow) -> list[AuditNode]:
+    nodes = [node for node in flow.nodes if isinstance(node, AuditNode)]
+    assert len(nodes) == len(flow.nodes)
+    return nodes
+
+
+def test_an_option_value_sets_the_hunting_minutes_of_every_audit_node(tmp_path: Path) -> None:
+    path = write_flow(tmp_path / "flow", KEPT + "    hunting_minutes: 10\n" + SECOND_NODE)
+
+    flow = load_flow(path, hunting_minutes=3)
+
+    assert [node.hunting_minutes for node in audit_nodes(flow)] == [3, 3]
+    assert Flow.model_validate_json(flow_text(flow)) == flow
+    assert [node.hunting_minutes for node in audit_nodes(load_flow(path))] == [10, None]
+
+
+def test_an_option_value_leaves_everything_else_of_the_flow_as_the_file_says(
+    tmp_path: Path,
+) -> None:
+    text = KEPT + "    hunting_minutes: 10\n    max_subagents: 6\n    hunters: muninn\n"
+    path = write_flow(tmp_path / "flow", text)
+
+    [changed] = flow_differences(load_flow(path), load_flow(path, hunting_minutes=2.5))
+
+    assert changed.startswith("audit: hunting_minutes")
+    assert [node.hunting_minutes for node in audit_nodes(load_flow(path, hunting_minutes=2.5))] == [
+        2.5
+    ]
+
+
+def test_zero_takes_the_hunting_minutes_off_every_audit_node(tmp_path: Path) -> None:
+    path = write_flow(tmp_path / "flow", KEPT + "    hunting_minutes: 10\n" + SECOND_NODE)
+
+    flow = load_flow(path, hunting_minutes=0)
+
+    assert [node.hunting_minutes for node in audit_nodes(flow)] == [None, None]
+    assert all("hunting_minutes" not in node for node in json.loads(flow_text(flow))["nodes"])
+
+
+def test_a_flow_with_the_option_zero_is_the_flow_of_a_file_that_never_had_the_key(
+    tmp_path: Path,
+) -> None:
+    limited = write_flow(tmp_path / "limited", KEPT + "    hunting_minutes: 10\n")
+    never = load_flow(write_flow(tmp_path / "never", KEPT))
+
+    off = load_flow(limited, hunting_minutes=0)
+
+    assert flow_text(off) == flow_text(never)
+    assert flow_digest(off) == flow_digest(never)
+    assert flow_differences(never, off) == []
+
+
+def test_zero_on_a_flow_that_never_had_the_key_changes_nothing(tmp_path: Path) -> None:
+    path = write_flow(tmp_path / "flow", KEPT + "    hunters: muninn\n")
+
+    assert flow_text(load_flow(path, hunting_minutes=0)) == flow_text(load_flow(path))
+
+
+@pytest.mark.parametrize("value", [-1.0, -0.5, float("nan"), float("inf"), float("-inf")])
+def test_an_option_value_below_zero_or_not_finite_is_refused(tmp_path: Path, value: float) -> None:
+    path = write_flow(tmp_path / "flow", KEPT)
+
+    with pytest.raises(FlowLoadError) as refused:
+        load_flow(path, hunting_minutes=value)
+
+    assert str(refused.value) == (
+        f"--hunting-minutes must be 0 or a number of minutes above 0, not {value}"
+    )
+
+
+@pytest.mark.parametrize("value", [0, 5])
+def test_an_option_value_for_a_flow_without_an_audit_node_is_refused(value: float) -> None:
+    with pytest.raises(FlowLoadError) as refused:
+        load_flow(resolve_flow("detect"), hunting_minutes=value)
+
+    assert str(refused.value) == "--hunting-minutes needs an audit node, and flow 'detect' has none"
+
+
+def test_a_number_above_zero_for_a_node_with_agent_bookkeeping_is_refused(tmp_path: Path) -> None:
+    path = write_flow(tmp_path / "flow", FLOW + "    bookkeeping: agent\n")
+
+    with pytest.raises(FlowLoadError) as refused:
+        load_flow(path, hunting_minutes=5)
+
+    assert str(refused.value) == (
+        "--hunting-minutes needs bookkeeping: muninn on audit node 'audit', because muninn can "
+        "only defer the units it keeps; 0 turns the hunting time off"
+    )
+
+
+def test_zero_for_a_node_with_agent_bookkeeping_is_the_flow_of_the_file(tmp_path: Path) -> None:
+    path = write_flow(tmp_path / "flow", FLOW + "    bookkeeping: agent\n")
+
+    assert load_flow(path, hunting_minutes=0) == load_flow(path)
+
+
+def test_the_bundled_audit_flow_with_zero_is_a_flow_without_a_hunting_time() -> None:
+    off = load_flow(resolve_flow("audit"), hunting_minutes=0)
+    kept = load_flow(resolve_flow("audit"), hunting_minutes=10)
+
+    assert only_node(off).hunting_minutes is None
+    assert flow_digest(off) != flow_digest(load_flow(resolve_flow("audit")))
+    assert flow_digest(kept) == flow_digest(load_flow(resolve_flow("audit")))
+
+
+AFTER_NODE = """\
+  - id: findings
+    kind: agent
+    prompt: findings.md
+    output: findings
+"""
+
+
+def agent_then_muninn_audits(tmp_path: Path) -> Path:
+    return write_flow(tmp_path / "flow", FLOW + "    bookkeeping: agent\n" + SECOND_NODE)
+
+
+def test_from_a_node_the_option_changes_and_checks_only_the_audit_nodes_from_it_on(
+    tmp_path: Path,
+) -> None:
+    path = agent_then_muninn_audits(tmp_path)
+
+    flow = load_flow(path, hunting_minutes=5, from_node="second")
+
+    assert [node.hunting_minutes for node in audit_nodes(flow)] == [None, 5]
+    assert flow.nodes[0] == load_flow(path).nodes[0]
+
+
+def test_from_the_first_node_the_option_checks_every_audit_node(tmp_path: Path) -> None:
+    path = agent_then_muninn_audits(tmp_path)
+
+    with pytest.raises(FlowLoadError, match="audit node 'audit'"):
+        load_flow(path, hunting_minutes=5, from_node="audit")
+
+
+def test_zero_from_a_node_leaves_the_audit_nodes_before_it_as_the_file_says(
+    tmp_path: Path,
+) -> None:
+    path = write_flow(tmp_path / "flow", KEPT + "    hunting_minutes: 10\n" + SECOND_NODE)
+
+    flow = load_flow(path, hunting_minutes=0, from_node="second")
+
+    assert [node.hunting_minutes for node in audit_nodes(flow)] == [10, None]
+
+
+def test_from_a_node_after_the_last_audit_node_the_option_is_refused(tmp_path: Path) -> None:
+    path = write_flow(tmp_path / "flow", KEPT + "    hunting_minutes: 10\n" + AFTER_NODE)
+    (path.parent / "findings.md").write_text("List the findings.\n", encoding="utf-8")
+
+    with pytest.raises(FlowLoadError) as refused:
+        load_flow(path, hunting_minutes=5, from_node="findings")
+
+    assert str(refused.value) == (
+        "--hunting-minutes needs an audit node from 'findings' on, and flow 'audit' has none"
+    )
+
+
+def test_from_a_node_that_the_flow_does_not_have_the_option_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    path = agent_then_muninn_audits(tmp_path)
+
+    assert load_flow(path, hunting_minutes=5, from_node="nope") == load_flow(path)
+
+
+def test_from_a_node_the_option_still_refuses_a_value_that_is_no_limit(tmp_path: Path) -> None:
+    path = agent_then_muninn_audits(tmp_path)
+
+    with pytest.raises(FlowLoadError, match="must be 0 or a number of minutes above 0"):
+        load_flow(path, hunting_minutes=-1, from_node="nope")
