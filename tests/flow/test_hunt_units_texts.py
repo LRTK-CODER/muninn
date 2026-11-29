@@ -52,7 +52,8 @@ def test_with_agent_hunters_the_three_texts_are_what_they_were_before_the_option
 def test_with_muninn_hunters_the_notice_describes_hunt_units_and_not_units_of_spawn() -> None:
     notice = bookkeeping_notice("muninn")
 
-    assert notice.startswith(bookkeeping_notice("agent")[: notice.index("\n\nhunt_units")])
+    agent = bookkeeping_notice("agent")
+    assert notice.startswith(agent[: agent.index("- apply_reply(agent_id)")])
     assert "\n\nhunt_units starts one general hunter" in notice
     assert "hunter-<n>" in notice
     assert "takes no list of units" in notice
@@ -67,8 +68,15 @@ def test_with_muninn_hunters_the_hunting_notice_says_hunt_units_starts_no_hunter
     assert "- hunt_units starts no hunter. A hunter that is running ends as before." in muninn
     assert "spawn_subagent refuses a call that gives units" not in muninn
     assert "spawn_subagent refuses a call that gives units" in hunting_notice(10)
-    assert muninn.replace("hunt_units starts no hunter", "X") == hunting_notice(10).replace(
-        "spawn_subagent refuses a call that gives units", "X"
+    agent = hunting_notice(10).replace("spawn_subagent refuses a call that gives units", "X")
+    after_the_time = (
+        " apply_reply refuses a hunter's reply from a sub-agent that started after the time was "
+        "over, and still applies the reply of a sub-agent that started before it and the "
+        "replies of verifiers."
+    )
+    assert after_the_time in agent
+    assert muninn.replace("hunt_units starts no hunter", "X") == agent.replace(
+        after_the_time, " apply_reply still applies the replies of verifiers."
     )
 
 

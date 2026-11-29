@@ -144,7 +144,7 @@ requires. No other code runs."""
 
 REPLIES = "/replies"
 
-BOOKKEEPING_HEAD = f"""
+_BEFORE_APPLY_REPLY = f"""
 
 In this audit muninn keeps {OUTPUT}/coverage-ledger.json and {OUTPUT}/findings.json. \
 write_file and edit_file refuse both. Read them with read_file or ledger_overview, and change \
@@ -156,13 +156,28 @@ starting_paths. muninn makes the coverage_id and fills the evidence fields empty
 - update_unit replaces fields of one unit. reassign_unit archives the evidence of a unit and \
 plans it again in the next wave.
 - put_record adds or replaces one record of findings.json. remove_record deletes one.
-- apply_reply(agent_id) copies the last reply of a sub-agent into the two files by the skill's \
-rules. A hunter's reply gives each unit it names its disposition, paths, checks, fingerprints and \
-unresolved facts. A candidate verifier's reply is written as a record, and each unit that lists \
-its fingerprint gets a source check owned by that verifier. A record verifier's replace puts its \
-record in place of the one it checked. It returns a short summary, with the uncovered and \
-hardening entries of a hunter in full, and refuses a reply it cannot apply with the reason.
-A unit is named by its handle or its coverage_id.
+"""
+
+_APPLY_REPLY_BY_AGENT = (
+    "- apply_reply(agent_id) copies the last reply of a sub-agent into the two files by the "
+    "skill's rules. A hunter's reply gives each unit it names its disposition, paths, checks, "
+    "fingerprints and unresolved facts. A candidate verifier's reply is written as a record, and "
+    "each unit that lists its fingerprint gets a source check owned by that verifier. A record "
+    "verifier's replace puts its record in place of the one it checked. It returns a short "
+    "summary, with the uncovered and hardening entries of a hunter in full, and refuses a reply "
+    "it cannot apply with the reason.\n"
+)
+
+_APPLY_REPLY_BY_MUNINN = (
+    "- apply_reply(agent_id) copies the last reply of a verifier into the two files by the "
+    "skill's rules. A candidate verifier's reply is written as a record, and each unit that "
+    "lists its fingerprint gets a source check owned by that verifier. A record verifier's "
+    "replace puts its record in place of the one it checked. It returns a short summary and "
+    "refuses a reply it cannot apply with the reason. It refuses a hunter's reply: a unit is "
+    "hunted only through hunt_units.\n"
+)
+
+_AFTER_APPLY_REPLY = f"""A unit is named by its handle or its coverage_id.
 
 verify_candidates and verify_records each start one verifier for every target with one call, \
 run them together, and return one summary with a line for each. You give them the prompt and the \
@@ -178,6 +193,8 @@ muninn keeps the last reply of each sub-agent that you started with an agent_id,
 fourth folder that only you can see, read-only. A reply that is one JSON value is \
 {REPLIES}/<agent_id>.json, pretty-printed, and any other reply is {REPLIES}/<agent_id>.md. Read \
 it with read_file, or attach it, or a range of its lines, to another sub-agent."""
+
+BOOKKEEPING_HEAD = _BEFORE_APPLY_REPLY + _APPLY_REPLY_BY_AGENT + _AFTER_APPLY_REPLY
 
 SPAWN_UNITS_NOTICE = """
 
@@ -215,8 +232,12 @@ is a hunter's."""
 
 
 def bookkeeping_notice(hunters: str) -> str:
-    """What the main agent is told about the tools of the ledger, and how a hunter starts."""
-    return BOOKKEEPING_HEAD + (HUNT_UNITS_NOTICE if hunters == "muninn" else SPAWN_UNITS_NOTICE)
+    """What the main agent is told about the tools of the ledger, and how a hunter starts. With
+    `hunters` muninn, apply_reply is described as a verifier's tool, since it refuses a hunter's
+    reply."""
+    if hunters == "muninn":
+        return _BEFORE_APPLY_REPLY + _APPLY_REPLY_BY_MUNINN + _AFTER_APPLY_REPLY + HUNT_UNITS_NOTICE
+    return BOOKKEEPING_HEAD + SPAWN_UNITS_NOTICE
 
 
 STOP_NOTICE = f"""

@@ -710,6 +710,31 @@ class LedgerTools:
             lines.append(f"the whole reply is {where}")
         return _capped("\n".join(lines), where)
 
+    def _apply_reply_description(self) -> str:
+        if self._hunters_by_muninn:
+            return (
+                "Apply the last reply of a verifier that you started with spawn_subagent to the "
+                "ledger and the records, by the skill's rules. agent_id is the agent_id the "
+                "sub-agent was started with. A candidate verifier's reply writes its record to "
+                f"{FINDINGS_PATH} and adds a source check to each unit that lists the "
+                "fingerprint. A record verifier's replace puts its record in place of the one it "
+                "checked, and verified changes nothing. A hunter's reply is refused: a unit is "
+                "hunted only through hunt_units. A reply that cannot be applied is refused with "
+                "the reason and nothing changes. Returns a short summary."
+            )
+        return (
+            "Apply the last reply of a sub-agent to the ledger and the records, by the skill's "
+            "rules. agent_id is the agent_id the sub-agent was started with. A hunter's reply "
+            "gives each unit it names its disposition, paths, checks, fingerprints and "
+            "unresolved facts; a unit that then breaks the validator goes back to planned, and "
+            "the others are applied. A candidate verifier's reply writes its record to "
+            f"{FINDINGS_PATH} and adds a source check to each unit that lists the "
+            "fingerprint. A record verifier's replace puts its record in place of the one it "
+            "checked, and verified changes nothing. A reply that cannot be applied is refused "
+            "with the reason and nothing changes. Returns a short summary, with the reply's "
+            "uncovered and hardening entries in full."
+        )
+
     def tools(self) -> list[BaseTool]:
         return [
             reply_tool(
@@ -727,19 +752,7 @@ class LedgerTools:
                 "empty, and sorts. A unit is planned unless you give another status with its "
                 "reason in unresolved. Returns the handle of each new unit.",
             ),
-            reply_tool(
-                self._watched(self.apply_reply),
-                "Apply the last reply of a sub-agent to the ledger and the records, by the skill's "
-                "rules. agent_id is the agent_id the sub-agent was started with. A hunter's reply "
-                "gives each unit it names its disposition, paths, checks, fingerprints and "
-                "unresolved facts; a unit that then breaks the validator goes back to planned, and "
-                "the others are applied. A candidate verifier's reply writes its record to "
-                f"{FINDINGS_PATH} and adds a source check to each unit that lists the "
-                "fingerprint. A record verifier's replace puts its record in place of the one it "
-                "checked, and verified changes nothing. A reply that cannot be applied is refused "
-                "with the reason and nothing changes. Returns a short summary, with the reply's "
-                "uncovered and hardening entries in full.",
-            ),
+            reply_tool(self._watched(self.apply_reply), self._apply_reply_description()),
             reply_tool(
                 self._watched(self.update_unit),
                 f"Replace the given fields of one unit of {LEDGER_PATH}. unit is its handle "
