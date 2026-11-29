@@ -164,6 +164,7 @@ def rerun(  # noqa: PLR0913
             repeat=repeat,
             tools_dir=user_tools_dir(),
             hunting_minutes=hunting_minutes,
+            from_node=from_node,
         )
     except (RunNotFoundError, FlowLoadError) as error:
         fail(str(error))

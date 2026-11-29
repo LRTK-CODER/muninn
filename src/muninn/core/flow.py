@@ -329,12 +329,13 @@ def resolve_flow(reference: str) -> Path:
     raise FlowLoadError(f"{reference!r} is not a flow file or a bundled flow; bundled: {names}")
 
 
-def load_flow(
+def load_flow(  # noqa: PLR0913
     path: Path,
     schemas: dict[str, type[NodeResult]] | None = None,
     repeat: int | None = None,
     tools_dir: Path | None = None,
     hunting_minutes: float | None = None,
+    from_node: str | None = None,
 ) -> Flow:
     """Read a flow file. Tool nodes name a tool, found in `tools_dir` and then among the tools
     bundled with muninn. Audit nodes name a bundled skill."""
@@ -359,7 +360,9 @@ def load_flow(
             raise FlowLoadError(f"{path}: {problem}")
     if repeat is not None:
         flow = with_repeat(flow, repeat, known)
-    return flow if hunting_minutes is None else with_hunting_minutes(flow, hunting_minutes)
+    return (
+        flow if hunting_minutes is None else with_hunting_minutes(flow, hunting_minutes, from_node)
+    )
 
 
 def with_repeat(flow: Flow, repeat: int, known: dict[str, type[NodeResult]]) -> Flow:
@@ -380,8 +383,10 @@ def with_repeat(flow: Flow, repeat: int, known: dict[str, type[NodeResult]]) -> 
     return flow.model_copy(update={"nodes": nodes})
 
 
-def with_hunting_minutes(flow: Flow, minutes: float) -> Flow:
-    """Set `hunting_minutes` of every audit node, or with 0 take it off every audit node."""
+def with_hunting_minutes(flow: Flow, minutes: float, from_node: str | None = None) -> Flow:
+    """Set `hunting_minutes` of every audit node, or with 0 take it off every audit node.
+    With `from_node`, only the audit nodes from that node on are changed and checked. A node
+    that the flow does not have changes nothing, and the engine reports it."""
     if (
         isinstance(minutes, bool)
         or not isinstance(minutes, int | float)
@@ -391,12 +396,17 @@ def with_hunting_minutes(flow: Flow, minutes: float) -> Flow:
         raise FlowLoadError(
             f"--hunting-minutes must be 0 or a number of minutes above 0, not {minutes}"
         )
-    if not any(isinstance(node, AuditNode) for node in flow.nodes):
+    ids = [node.id for node in flow.nodes]
+    if from_node is not None and from_node not in ids:
+        return flow
+    first = 0 if from_node is None else ids.index(from_node)
+    if not any(isinstance(node, AuditNode) for node in flow.nodes[first:]):
+        reached = "" if from_node is None else f" from {from_node!r} on"
         raise FlowLoadError(
-            f"--hunting-minutes needs an audit node, and flow {flow.name!r} has none"
+            f"--hunting-minutes needs an audit node{reached}, and flow {flow.name!r} has none"
         )
-    nodes: list[AgentNode | ToolNode | AuditNode] = []
-    for node in flow.nodes:
+    nodes: list[AgentNode | ToolNode | AuditNode] = list(flow.nodes[:first])
+    for node in flow.nodes[first:]:
         if not isinstance(node, AuditNode):
             nodes.append(node)
             continue
