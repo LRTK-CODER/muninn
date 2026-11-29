@@ -687,6 +687,31 @@ def test_an_audit_with_a_unit_deferred_for_the_limit_ends_as_incomplete_whatever
 
 
 @needs_node
+def test_the_file_keeps_the_text_of_the_other_fields_when_muninn_sets_the_status(
+    env: Env, clock: Clock
+) -> None:
+    note = "한국어로 쓴 메모"
+    env.script.main = [
+        seeded_three,
+        defers_for_the_limit(clock),
+        writes(
+            "architecture.md",
+            "REPORT.md",
+            metadata=json.dumps({"run_status": "complete", "agent_note": note}, ensure_ascii=False),
+        ),
+    ]
+
+    run = start(env, critic_rounds=0)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    text = (output / "run-metadata.json").read_text(encoding="utf-8")
+    assert f'"agent_note": "{note}"' in text
+    assert '"run_status": "incomplete"' in text
+
+
+@needs_node
 @pytest.mark.parametrize("critic_rounds", [2, 0], ids=["with_the_gate", "without_the_gate"])
 def test_an_audit_that_the_agent_ended_as_incomplete_keeps_its_reason_and_its_file(
     env: Env, clock: Clock, critic_rounds: int
