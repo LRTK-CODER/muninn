@@ -869,34 +869,6 @@ def test_an_agent_id_muninn_picked_for_a_hunter_is_refused_to_a_sub_agent_starte
 
 
 @needs_node
-def test_the_head_line_does_not_count_a_hunter_whose_unit_was_no_longer_planned_when_claimed(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    original = LedgerTools.planned_units
-    changed: list[bool] = []
-
-    @functools.wraps(original)
-    def then_defer_the_first(self: LedgerTools) -> Any:
-        planned = original(self)
-        if planned and not changed:
-            changed.append(True)
-            self.update_unit("u1", {"status": "deferred", "unresolved": ["Not worth a hunter."]})
-        return planned
-
-    monkeypatch.setattr(LedgerTools, "planned_units", then_defer_the_first)
-    env.script.sub = covers
-    env.script.main = [five_units, hunt(), stops_open]
-
-    run = start(env)
-
-    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
-    reply = tool_reply(env, 2)
-    [one] = [block for block in reply.split("\n\n") if block.startswith("u1 | ")]
-    assert "error: no sub-agent started:" in one
-    assert reply.splitlines()[0] == "hunt_units: 5 units planned, 4 hunters ran, 1 not started"
-
-
-@needs_node
 def test_the_last_lines_count_a_unit_a_running_hunter_deferred_after_another_was_refused(
     env: Env, clock: Clock
 ) -> None:

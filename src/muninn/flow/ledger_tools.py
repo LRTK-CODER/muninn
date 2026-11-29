@@ -3,7 +3,8 @@ import functools
 import json
 import re
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -119,6 +120,14 @@ class PlannedUnit:
     unit: Unit
 
 
+@dataclass(frozen=True, slots=True)
+class GivenUnit:
+    """A unit that `give_planned` gave to a hunter: the unit as the change left it, and who."""
+
+    unit: PlannedUnit
+    agent_id: str
+
+
 class LedgerTools:
     """The tools that change coverage-ledger.json and findings.json for the main agent, in an
     audit whose files muninn keeps.
@@ -146,6 +155,8 @@ class LedgerTools:
         self._replies = replies
         self._hunting = hunting
         self._given: set[str] = set()
+        self._holding: dict[str, str] = {}
+        self._holding_lock = threading.Lock()
 
     def start(self) -> None:
         """Make findings.json hold no records when it is not there, so that an audit with no
@@ -159,18 +170,6 @@ class LedgerTools:
         records = self._records(self._read(FINDINGS_FILE))
         text = overview(units, records, self._table().with_units(units), self._replies.candidates())
         return text if self._hunting is None else f"{text}\n{self._hunting.line()}"
-
-    def planned_units(self) -> list[PlannedUnit]:
-        """The units that are planned now, in the order of their handles, which is the order the
-        agent added them in."""
-        units = self._units(self._read(LEDGER_FILE))
-        table = self._table().with_units(units)
-        planned = [unit for unit in units if unit.get("status") == "planned"]
-        planned.sort(key=lambda unit: table.number(unit["coverage_id"]))
-        return [
-            PlannedUnit(unit["coverage_id"], table.handle(unit["coverage_id"]) or "?", unit)
-            for unit in planned
-        ]
 
     def defer_after_limit(self, *, running: bool = False) -> int:
         """After the hunting time, defer every planned unit with the reason hunting_time_over. With
@@ -249,6 +248,13 @@ class LedgerTools:
     def update_unit(self, unit: str, fields: dict[str, Any]) -> str:
         def make(old: list[Unit], table: HandleTable) -> _Change:
             coverage_id, handle = self._named(unit, old, table)
+            hunter = self._holder(coverage_id)
+            if hunter is not None:
+                raise ValueError(
+                    f"{handle} was not changed: it is with {hunter}, the hunter that hunt_units "
+                    "started for it, and a unit stays as its hunter was sent it until the hunter "
+                    "has returned. Change it after hunt_units has returned"
+                )
             changed = with_fields(_one(old, coverage_id), fields, self._derived_coverage_id)
             known = {entry["coverage_id"] for entry in old if entry["coverage_id"] != coverage_id}
             if changed["coverage_id"] in known:
@@ -395,18 +401,68 @@ class LedgerTools:
         self._given.add(agent_id)
         return claimed
 
+    def give_planned(self, pick: Callable[[int], list[str]]) -> list[GivenUnit]:
+        """Give every planned unit to a hunter with one change of the ledger: in the order of the
+        handles, each becomes in_progress for the next agent ID of `pick(count)`. Returns each unit
+        as the change left it, with its hunter. Nothing changes, and `pick` is not called, when no
+        unit is planned. A change the validator refuses is a ValueError and gives nothing.
+
+        Each hunter holds its unit, and `update_unit` refuses the unit, until `returned`."""
+        if not any(
+            unit.get("status") == "planned" for unit in self._units(self._read(LEDGER_FILE))
+        ):
+            return []
+        given: list[GivenUnit] = []
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            planned = _planned(old, table)
+            if not planned:
+                return _Change(old, table, "")
+            changes: dict[str, Unit] = {}
+            for item, agent_id in zip(planned, pick(len(planned)), strict=True):
+                unit = {**item.unit, "status": "in_progress", "agent_id": agent_id}
+                changes[item.coverage_id] = unit
+                given.append(GivenUnit(PlannedUnit(item.coverage_id, item.handle, unit), agent_id))
+            with self._holding_lock:
+                self._holding.update({item.unit.coverage_id: item.agent_id for item in given})
+                self._given.update(item.agent_id for item in given)
+            return _Change(_replaced(old, changes), table, "")
+
+        try:
+            self._change_ledger(make)
+        except BaseException:
+            with self._holding_lock:
+                for item in given:
+                    self._holding.pop(item.unit.coverage_id, None)
+                    self._given.discard(item.agent_id)
+            raise
+        return given
+
+    def returned(self, agent_ids: Iterable[str]) -> None:
+        """Tell the ledger that these hunters have returned, or will never start: their units can
+        be changed with update_unit again."""
+        gone = set(agent_ids)
+        with self._holding_lock:
+            for coverage_id in [key for key, hunter in self._holding.items() if hunter in gone]:
+                del self._holding[coverage_id]
+
     def release(self, coverage_ids: Sequence[str], agent_id: str) -> list[str]:
         """Plan units again that are still in_progress with `agent_id`, with no owner. Returns
         their handles."""
+        return self.release_all(dict.fromkeys(coverage_ids, agent_id))
+
+    def release_all(self, owners: Mapping[str, str]) -> list[str]:
+        """Plan every unit of `owners` again that is still in_progress with the hunter that
+        `owners` names for it, with no owner, in one change of the ledger. Returns their handles."""
         released: list[str] = []
 
         def make(old: list[Unit], table: HandleTable) -> _Change:
             back = {
                 coverage_id: planned_again(unit)
                 for unit in old
-                if (coverage_id := unit["coverage_id"]) in coverage_ids
+                if (coverage_id := unit["coverage_id"]) in owners
                 and unit.get("status") == "in_progress"
-                and unit.get("agent_id") == agent_id
+                and unit.get("agent_id") == owners[coverage_id]
             }
             released.extend(table.handle(coverage_id) or "?" for coverage_id in back)
             return _Change(_replaced(old, back), table, "")
@@ -689,6 +745,10 @@ class LedgerTools:
 
         return watched
 
+    def _holder(self, coverage_id: str) -> str | None:
+        with self._holding_lock:
+            return self._holding.get(coverage_id)
+
     def _derived_coverage_id(self, refs: dict[str, str]) -> str:
         try:
             return self._scripts.coverage_id(refs)
@@ -882,6 +942,17 @@ def _saved(record: Record, count: int) -> str:
 
 def _dump(entries: list[Any]) -> str:
     return json.dumps(entries, indent=2, ensure_ascii=False)
+
+
+def _planned(units: list[Unit], table: HandleTable) -> list[PlannedUnit]:
+    """The units that are planned, in the order of their handles, which is the order the agent
+    added them in."""
+    planned = [unit for unit in units if unit.get("status") == "planned"]
+    planned.sort(key=lambda unit: table.number(unit["coverage_id"]))
+    return [
+        PlannedUnit(unit["coverage_id"], table.handle(unit["coverage_id"]) or "?", unit)
+        for unit in planned
+    ]
 
 
 def _one(units: list[Unit], coverage_id: str) -> Unit:

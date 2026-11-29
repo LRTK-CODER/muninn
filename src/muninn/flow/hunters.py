@@ -12,8 +12,7 @@ from muninn.core.ledger import EVIDENCE_FIELDS, Unit
 from muninn.core.results import plural
 from muninn.flow.folders import Attached, Attachment, reply_tool
 from muninn.flow.hunting import HuntingTime
-from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, LedgerTools, PlannedUnit
-from muninn.flow.together import Together
+from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, GivenUnit, PlannedUnit
 from muninn.flow.verifiers import Started
 
 HUNTER = "hunter"
@@ -41,22 +40,22 @@ _UNIT_FIELDS_LEFT_OUT = ("status", "agent_id", *EVIDENCE_FIELDS)
 
 class Hunted(Started, Protocol):
     """What a hunter that muninn started returned: the text for the main agent, whether it reports
-    a hunter that did not start or did not finish, and whether the hunting time was the reason."""
+    a hunter that did not start or did not finish, and whether the hunter did not start because
+    the hunting time was over."""
 
     @property
     def refused(self) -> bool: ...
 
-    @property
-    def started(self) -> bool:
-        """Whether a sub-agent was started for the hunter, whatever became of it."""
-        ...
+
+@dataclass(frozen=True, slots=True)
+class HunterJob:
+    """A hunter to start: the unit it was given, and the whole message it is sent."""
+
+    given: GivenUnit
+    message: str
 
 
 class Subagents(Protocol):
-    def pick_ids(self, prefix: str, number: int) -> list[str]:
-        """The next free `<prefix>-<n>` agent IDs, held until the sub-agent that gets one starts."""
-        ...
-
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments. Raises ValueError for one muninn cannot attach."""
         ...
@@ -70,9 +69,15 @@ class Subagents(Protocol):
         units, or None while the time is open."""
         ...
 
-    def start_hunter(self, message: str, agent_id: str, coverage_id: str) -> Hunted:
-        """Run a general sub-agent with this ID as the hunter of one planned unit, as
-        spawn_subagent does with `units`. The text holds no line about the hunting time."""
+    def give_units(self) -> list[GivenUnit]:
+        """Give every planned unit to a new hunter with one change of the ledger, in the order of
+        the handles. Empty when no unit is planned."""
+        ...
+
+    def run_hunters(self, jobs: Sequence[HunterJob]) -> Sequence[Hunted]:
+        """Start the hunters of units that `give_units` gave, in the order of the jobs, and return
+        what each returned, in that order. A hunter that is not started because the hunting time
+        ended is refused, and its unit is deferred."""
         ...
 
 
@@ -169,24 +174,18 @@ def hunter_message(shared: str, unit: PlannedUnit, agent_id: str) -> str:
 class Hunters:
     """The tool that starts the hunters of an audit whose ledger muninn keeps, all with one call:
     one `general` hunter for each planned unit, in the order of the handles, run together and no
-    more than `limit` at once, the limit of the sub-agents of the node.
+    more than the limit of the sub-agents of the node at once.
 
-    Each hunter goes down the path of spawn_subagent with `units`, so its unit is claimed, its
-    reply is checked against the unit and applied, and its conversation, its cost and its kept
-    reply are as for any other sub-agent. Two calls do not overlap, so no unit gets two hunters.
+    A call works in two steps. First every planned unit is given to a hunter with one change of
+    the ledger, and each hunter is sent its unit as that change left it. Then the hunters start
+    in the order of the units. Each goes down the path of spawn_subagent with `units`, so its reply
+    is checked against its unit and applied, and its conversation, its cost and its kept reply are
+    as for any other sub-agent. Two calls do not overlap, so no unit gets two hunters.
     """
 
-    def __init__(
-        self,
-        ledger: LedgerTools,
-        subagents: Subagents,
-        limit: int,
-        hunting: HuntingTime | None = None,
-    ) -> None:
-        self._ledger = ledger
+    def __init__(self, subagents: Subagents, hunting: HuntingTime | None = None) -> None:
         self._subagents = subagents
         self._hunting = hunting
-        self._together = Together(limit)
         self._call = threading.Lock()
 
     def hunt_units(self, prompt: str, attachments: list[Attachment] | None = None) -> str:
@@ -194,15 +193,18 @@ class Hunters:
             late = self._subagents.refused_for_time()
             if late is not None:
                 return late.text
-            planned = self._ledger.planned_units()
-            if not planned:
-                return NO_UNIT
             attached = self._subagents.attach(attachments or [])
-            ids = self._subagents.pick_ids(HUNTER, len(planned))
-            ran = self._together.run(
-                list(zip(planned, ids, strict=True)),
-                lambda job: self._hunt(prompt + attached.text, *job),
-            )
+            given = self._subagents.give_units()
+            if not given:
+                return NO_UNIT
+            shared = prompt + attached.text
+            jobs = [
+                HunterJob(item, hunter_message(shared, item.unit, item.agent_id)) for item in given
+            ]
+            ran = [
+                _Ran(item.unit, item.agent_id, hunted)
+                for item, hunted in zip(given, self._subagents.run_hunters(jobs), strict=True)
+            ]
             return self._summary(ran, attached.notes)
 
     def tools(self) -> list[BaseTool]:
@@ -224,14 +226,8 @@ class Hunters:
             )
         ]
 
-    def _hunt(self, shared: str, unit: PlannedUnit, agent_id: str) -> _Ran:
-        message = hunter_message(shared, unit, agent_id)
-        return _Ran(
-            unit, agent_id, self._subagents.start_hunter(message, agent_id, unit.coverage_id)
-        )
-
     def _summary(self, ran: Sequence[_Ran], notes: Sequence[str]) -> str:
-        started = sum(item.hunted.started for item in ran)
+        started = sum(not item.hunted.refused for item in ran)
         head = f"{HUNT_TOOL}: {plural(len(ran), 'unit')} planned, {plural(started, 'hunter')} ran"
         if started < len(ran):
             head += f", {len(ran) - started} not started"
@@ -262,7 +258,7 @@ class Hunters:
             rest,
             where,
             cut_last=failed,
-            ran_and_failed=failed and item.hunted.started,
+            ran_and_failed=failed,
         )
 
 

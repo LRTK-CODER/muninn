@@ -30,3 +30,35 @@ class Together:
         if errors:
             raise errors[0]
         return [item[0] for item in finished if item is not None]
+
+
+class Line[Job]:
+    """The jobs of one call in their order, taken one at a time by the workers that run them.
+
+    `may_start` is asked under the lock of the line, once for each job taken, so it is asked in the
+    order of the jobs. The first time it says no the line is closed for good: no job is taken
+    after that, and `never_taken` holds every job that was not taken."""
+
+    def __init__(self, jobs: Sequence[Job], may_start: Callable[[], bool]) -> None:
+        self._jobs = list(jobs)
+        self._may_start = may_start
+        self._lock = threading.Lock()
+        self._next = 0
+        self._closed = False
+
+    def take(self) -> tuple[int, Job] | None:
+        """The next job and its place in the line, or None when the line is closed or empty."""
+        with self._lock:
+            if self._closed or self._next == len(self._jobs):
+                return None
+            if not self._may_start():
+                self._closed = True
+                return None
+            index = self._next
+            self._next += 1
+            return index, self._jobs[index]
+
+    def never_taken(self) -> list[tuple[int, Job]]:
+        """The jobs that were not taken, with their places, in order."""
+        with self._lock:
+            return list(enumerate(self._jobs))[self._next :]
