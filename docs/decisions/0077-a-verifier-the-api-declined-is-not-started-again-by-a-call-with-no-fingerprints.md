@@ -23,3 +23,5 @@ A declined record verifier changes no status: the record stays as it is.
 
 - A candidate whose verifier was declined stays without a record unless the main agent writes one itself or names the fingerprint in a new call.
 - muninn knows the declines only for the run in which they happened. A rerun starts with none.
+- An audit with no stop gate (`critic_rounds: 0`) still has its output check ask for a record of such a fingerprint when it says `complete`. The problem it names tells the main agent to end the audit as incomplete. The bundled flow runs the gate.
+- The reply names at most five of the fingerprints it left out and shortens a long one, as the other lists of these tools do. The count is exact.
