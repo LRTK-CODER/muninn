@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -27,6 +28,10 @@ from muninn.flow.ports import ChatModel, StructuredOutput
 
 DEFAULT_TIMEOUT = 600.0
 UNAUTHORIZED = 401
+_ACCOUNT_LIMIT_WORDS = "You have reached your specified API usage limits"
+_ACCESS_COMES_BACK = re.compile(
+    r"You will regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC"
+)
 
 
 def _translate(error: Exception, variable: str) -> Exception:
@@ -44,9 +49,31 @@ def _translate(error: Exception, variable: str) -> Exception:
                 f"API rate limit reached; resets at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}",
                 resets_at,
             )
+    if status == httpx.codes.BAD_REQUEST and _ACCOUNT_LIMIT_WORDS in message:
+        return _account_limit(message)
     if status is not None:
         return ModelCallError(f"the API returned status {status}: {message}")
     return ModelCallError(f"API call failed: {message}")
+
+
+def _account_limit(message: str) -> UsageLimitError:
+    """The Anthropic API answers a reached account limit with a status 400 that carries no code and
+    no header for it, so the words of the reply are the only mark."""
+    found = _ACCESS_COMES_BACK.search(message)
+    try:
+        resets_at = (
+            datetime.strptime(f"{found[1]} {found[2]}", "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
+            if found
+            else None
+        )
+    except ValueError:
+        resets_at = None
+    text = "the Anthropic account reached its usage limit"
+    if resets_at is None:
+        return UsageLimitError(text)
+    return UsageLimitError(
+        f"{text}; access comes back at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}", resets_at
+    )
 
 
 def _retry_after(response: httpx.Response | None) -> datetime | None:
