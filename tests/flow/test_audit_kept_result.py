@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 from collections.abc import Sequence
@@ -25,7 +26,7 @@ from test_running_audit_nodes import (
 from test_running_audit_nodes import env as env
 from typer.testing import CliRunner
 
-from audit_fixtures import valid_records
+from audit_fixtures import ALL_REFS, ledger_unit, valid_records
 from fakes import text
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.cli.app import app
@@ -33,6 +34,7 @@ from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import ModelCallError, SpendCapReachedError, UsageLimitError
 from muninn.core.models import NodeStatus, Run, RunStatus
 from muninn.core.results import AuditOutput
+from muninn.core.skills import skill_path
 
 runner_cli = CliRunner()
 
@@ -242,6 +244,41 @@ def test_an_audit_with_only_planned_units_and_no_record_fails_with_the_error(env
     run = env.start(bookkeeping="muninn")
 
     assert_failed_as_before(env, run, CALL_FAILED)
+    assert metadata_text(env, run) == AT_WORK, "a node that keeps nothing leaves the file as it was"
+
+
+def test_units_that_ended_without_a_hunt_and_no_record_are_nothing_to_keep(env: Env) -> None:
+    scripts = NodeSkillScripts(skill_path("security-audit"))
+    units = []
+    for refs, status in zip(ALL_REFS, ("deferred", "not_applicable", "out_of_scope"), strict=True):
+        unit = ledger_unit(scripts.coverage_id(refs), refs)
+        unit.update(status=status, unresolved=["left for a later run"])
+        units.append(unit)
+    ledger = scripts.sorted_ledger(json.dumps(units))
+    env.script.main = [
+        lambda messages: output_writes([], AT_WORK, ledger=ledger, hunter=False),
+        raises(ModelCallError(CALL_FAILED)),
+    ]
+
+    run = env.start()
+
+    assert_failed_as_before(env, run, CALL_FAILED)
+    assert metadata_text(env, run) == AT_WORK
+
+
+def test_units_that_the_hunting_time_defers_at_the_stop_are_nothing_to_keep(
+    env: Env, clock: Clock
+) -> None:
+    env.script.main = [
+        seeded_three,
+        writes_metadata(),
+        after_the_limit(clock, raises(ModelCallError(CALL_FAILED))),
+    ]
+
+    run = env.engine().start(env.project, limited_flow(env))
+
+    assert_failed_as_before(env, run, CALL_FAILED)
+    assert metadata_text(env, run) == AT_WORK
 
 
 def test_an_audit_with_work_and_no_run_metadata_fails_with_the_error(env: Env) -> None:
