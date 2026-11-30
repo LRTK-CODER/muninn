@@ -1,10 +1,12 @@
 import json
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage
 from test_declined_audit import MESSAGE, declined_turn
-from test_hunt_units import agent_of, covers, hunt, start, statuses
+from test_hunt_units import agent_of, covers, flow, hunt, start, statuses
+from test_hunt_units import clock as running_clock  # noqa: F401
 from test_hunting_audit import (
     AGENT_COMPLETE,
     INCOMPLETE,
@@ -12,6 +14,7 @@ from test_hunting_audit import (
     passes_the_validators,
     writes,
 )
+from test_hunting_time import Clock
 from test_running_audit_nodes import (
     SCRIPTS,
     Env,
@@ -39,7 +42,15 @@ from test_verifier_tools import (
 )
 from test_verifier_tools import start as start_verifiers
 
-from audit_fixtures import ALL_REFS, needs_node, needs_validation_record, new_unit_arguments
+from audit_fixtures import (
+    ALL_REFS,
+    BILLING_REFS,
+    needs_node,
+    needs_validation_record,
+    new_unit_arguments,
+)
+from muninn.adapters.node_scripts import NodeSkillScripts
+from muninn.core.audit import ScriptRun
 from muninn.core.errors import ModelCallError
 from muninn.core.models import Run, RunStatus, SubagentStatus
 from muninn.core.results import AuditOutput
@@ -63,6 +74,11 @@ FAILED = "API call failed: the model is overloaded"
 @pytest.fixture
 def env(running_env: Env) -> Env:  # noqa: F811
     return running_env
+
+
+@pytest.fixture
+def clock(running_clock: Clock) -> Clock:  # noqa: F811
+    return running_clock
 
 
 def declines(
@@ -412,3 +428,197 @@ def test_an_audit_with_a_unit_that_the_main_agent_deferred_itself_stays_complete
     result = AuditOutput.from_json(saved)
     assert (result.run_status, result.incomplete_reason) == ("complete", None)
     assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+def updates_the_declined_unit(**fields: object) -> Callable[[Sequence[BaseMessage]], AIMessage]:
+    return lambda messages: calls(("update_unit", {"unit": "u2", "fields": fields}))
+
+
+def audit_result(env: Env, run: Run) -> AuditOutput:
+    saved = env.store.read_node_result(run.id, "audit")
+    assert saved is not None
+    return AuditOutput.from_json(saved)
+
+
+def assert_incomplete_for_a_decline(env: Env, run: Run) -> None:
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "hunter_declined")
+    metadata = metadata_of(env, run)
+    assert (metadata["run_status"], metadata["incomplete_reason"]) == (
+        "incomplete",
+        "hunter_declined",
+    )
+
+
+@needs_node
+def test_a_line_the_main_agent_puts_before_the_decline_does_not_make_the_audit_complete(
+    env: Env,
+) -> None:
+    env.script.sub = declines("hunter-2")
+    env.script.main = [
+        seeded_three,
+        hunt(),
+        updates_the_declined_unit(
+            unresolved=["Context from the main agent.", f"{DECLINED_WORDS}: {MESSAGE}"]
+        ),
+        says_complete(),
+    ]
+
+    run = start(env)
+
+    assert_incomplete_for_a_decline(env, run)
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred"]
+
+
+@needs_node
+def test_a_reason_the_main_agent_writes_over_the_decline_does_not_make_the_audit_complete(
+    env: Env,
+) -> None:
+    env.script.sub = declines("hunter-2")
+    env.script.main = [
+        seeded_three,
+        hunt(),
+        updates_the_declined_unit(unresolved=["Left for a later pass by the main agent."]),
+        says_complete(),
+    ]
+
+    run = start(env)
+
+    assert_incomplete_for_a_decline(env, run)
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred"]
+
+
+@needs_node
+def test_a_unit_the_main_agent_defers_with_the_words_of_a_decline_stays_complete(
+    env: Env,
+) -> None:
+    def defers_in_the_words_of_a_decline(messages: Sequence[BaseMessage]) -> AIMessage:
+        fields = {"status": "deferred", "unresolved": [f"{DECLINED_WORDS}: written by the agent"]}
+        return calls(("update_unit", {"unit": "u1", "fields": fields}))
+
+    env.script.sub = covers
+    env.script.main = [seeded_three, defers_in_the_words_of_a_decline, hunt(), says_complete()]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred"]
+
+
+@needs_node
+def test_a_declined_unit_the_main_agent_plans_again_and_has_hunted_stays_complete(
+    env: Env,
+) -> None:
+    env.script.sub = declines("hunter-2")
+    env.script.main = [
+        seeded_three,
+        hunt(),
+        updates_the_declined_unit(status="planned", unresolved=[]),
+        hunt(),
+        says_complete(),
+    ]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert sorted(statuses(env, run)) == ["covered", "covered", "covered"]
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+@needs_node
+def test_a_declined_unit_the_main_agent_renames_still_ends_the_audit_incomplete(
+    env: Env,
+) -> None:
+    env.script.sub = declines("hunter-2")
+    env.script.main = [
+        seeded_three,
+        hunt(),
+        updates_the_declined_unit(canonical_refs=BILLING_REFS),
+        says_complete(),
+    ]
+
+    run = start(env)
+
+    assert_incomplete_for_a_decline(env, run)
+    ledger = ledger_of_run(env, run)
+    assert SCRIPTS.coverage_id(BILLING_REFS) in ledger, "the unit has its new coverage_id"
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred"]
+
+
+@needs_node
+def test_a_lone_surrogate_in_the_explanation_does_not_stop_the_unit_from_being_deferred(
+    env: Env,
+) -> None:
+    env.script.sub = declined_with("\ud800")
+    env.script.main = [seeded_three, hunt(), says_complete()]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    reply = tool_reply(env, 2)
+    assert reply.splitlines()[0].startswith("hunt_units:"), reply
+    assert reply.splitlines().count(HUNTER_TAIL) == 1
+    assert "u2 deferred, since a new hunter would be sent the same task" in part_of(
+        reply, "u2 | hunter-2"
+    )
+    assert deferred_reason(env, run).startswith(f"{DECLINED_WORDS}: ")
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred"]
+
+
+REFUSED_TEXT = "text the validator refuses"
+
+
+class RefusesTheTextOfTheProvider(NodeSkillScripts):
+    def validate_coverage_ledger(self, path: Path) -> ScriptRun:
+        if REFUSED_TEXT in path.read_text(encoding="utf-8"):
+            return ScriptRun(exit_code=1, output="$[0].unresolved[0]: refused")
+        return super().validate_coverage_ledger(path)
+
+
+@needs_node
+def test_a_ledger_that_refuses_the_full_reason_gets_the_fixed_words_alone(env: Env) -> None:
+    env.script.sub = declined_with(REFUSED_TEXT)
+    env.script.main = [seeded_three, hunt(), says_complete()]
+
+    run = env.engine(scripts=RefusesTheTextOfTheProvider).start(env.project, flow(env))
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert deferred_reason(env, run) == DECLINED_WORDS
+    part = part_of(tool_reply(env, 2), "u2 | hunter-2")
+    assert part.splitlines()[1] == (
+        f"error: {DECLINED_WORDS}; u2 deferred, since a new hunter would be sent the same task"
+    )
+    assert REFUSED_TEXT not in part
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred"]
+
+
+@needs_node
+def test_the_hunting_time_is_the_reason_of_an_audit_that_also_has_a_declined_unit(
+    env: Env, clock: Clock
+) -> None:
+    def defers_a_new_unit_after_the_time(messages: Sequence[BaseMessage]) -> AIMessage:
+        clock.pass_minutes(11)
+        return calls(("add_units", {"units": [new_unit_arguments(BILLING_REFS)]}))
+
+    env.script.sub = declines("hunter-2")
+    env.script.main = [seeded_three, hunt(), defers_a_new_unit_after_the_time, says_complete()]
+
+    run = start(env, minutes=10)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert sorted(statuses(env, run)) == ["covered", "covered", "deferred", "deferred"]
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "hunting_time_over")
+    assert result.hunting is not None
+    assert result.hunting.deferred_units == 1
+    metadata = metadata_of(env, run)
+    assert (metadata["run_status"], metadata["incomplete_reason"]) == (
+        "incomplete",
+        "hunting_time_over",
+    )
