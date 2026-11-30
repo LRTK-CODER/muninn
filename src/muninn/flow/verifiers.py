@@ -614,9 +614,11 @@ class Verifiers:
         declined = frozenset() if given else self._ledger.declined_verifiers(tool.name)
         left = [target.fingerprint for target in targets if target.fingerprint in declined]
         targets = [target for target in targets if target.fingerprint not in declined]
-        note = _left_out(left)
+        notes = _left_out(left)
         if not targets:
-            return "\n".join([tool.nothing, *note])
+            if not notes:
+                return tool.nothing
+            return "\n".join([f"{tool.name}: no verifier ran", *(f"muninn: {n}" for n in notes)])
         attached = self._subagents.attach(attachments or [])
         ids = self._subagents.pick_ids(tool.prefix, len(targets))
         ran = self._start_all(
@@ -631,7 +633,7 @@ class Verifiers:
             tool.name,
             [outcome.fingerprint for outcome in outcomes if outcome.kind is Kind.DECLINED],
         )
-        return "\n".join([summary(tool.name, outcomes, attached.notes), *note])
+        return summary(tool.name, outcomes, [*attached.notes, *notes])
 
     def _start_all(
         self, tool: _Tool, jobs: Sequence[tuple[Target, str]], shared: str
@@ -696,11 +698,12 @@ class Verifiers:
 
 
 def _left_out(fingerprints: Sequence[str]) -> list[str]:
-    """The line that says muninn started no verifier again for these fingerprints, or no line."""
+    """The note that muninn started no verifier again for these fingerprints, or no note. It is
+    shown after `muninn: ` like the other notes of a reply."""
     if not fingerprints:
         return []
     return [
-        f"muninn did not start a verifier again for {plural(len(fingerprints), 'target')} whose "
+        f"did not start a verifier again for {plural(len(fingerprints), 'target')} whose "
         f"verifier the API declined in this audit: {_named(fingerprints)}"
     ]
 
