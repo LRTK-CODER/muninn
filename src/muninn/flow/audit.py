@@ -563,6 +563,7 @@ def _conversed(  # noqa: PLR0913
     subagents: "_Subagents",
     watch: _ReportWatch | None,
 ) -> _Ended:
+    gate: _StopGate | None = None
     try:
         conversation.send(task.first_message)
         check = _settled(
@@ -570,13 +571,22 @@ def _conversed(  # noqa: PLR0913
         )
         if watch is None or check.problems or check.run_status is None:
             return _Ended(check)
-        gate = _StopGate(task, subagents, conversation, scripts, watch).run(check)
-        return _Ended(gate.check, gate.coverage, gate.open_work)
+        gate = _StopGate(task, subagents, conversation, scripts, watch)
+        ended = gate.run(check)
+        return _Ended(ended.check, ended.coverage, ended.open_work)
     except STOPS as error:
         kept = _kept_check(error, task.output, folders, scripts, subagents, watch)
         if kept is None:
             raise
-        return _Ended(kept, error=error)
+        work = (
+            None
+            if watch is None
+            else _work_rounds(
+                read_open_work(task.output, stale_report=watch.stale),
+                0 if gate is None else gate.work_rounds,
+            )
+        )
+        return _Ended(kept, open_work=work, error=error)
 
 
 def _stop_reason(error: Exception) -> str:
@@ -1618,6 +1628,16 @@ class _Gated:
     open_work: OpenWorkRounds
 
 
+def _work_rounds(left: OpenWork, rounds: int) -> OpenWorkRounds:
+    return OpenWorkRounds(
+        rounds=rounds,
+        unfinished_units=len(left.units),
+        unrecorded_fingerprints=len(left.fingerprints),
+        missing=list(left.missing),
+        stale_report=left.stale_report,
+    )
+
+
 def _idle_after(listed: frozenset[tuple[str, ...]] | None, work: OpenWork, idle: int) -> int:
     """The rounds in a row that closed none of the work they were sent, after one more look."""
     if listed is None:
@@ -1672,9 +1692,9 @@ class _StopGate:
         self._watch = watch
         self._rounds = task.node.critic_rounds
         self._folders = task.folders(output_writable=False)
+        self.work_rounds = 0
 
     def run(self, check: AuditCheck) -> _Gated:
-        work_rounds = 0
         idle = 0
         listed: frozenset[tuple[str, ...]] | None = None
         corrections = 0
@@ -1683,24 +1703,24 @@ class _StopGate:
             work = self._read_work()
             if work:
                 idle = _idle_after(listed, work, idle)
-                if idle == MAX_IDLE_WORK_ROUNDS or work_rounds == MAX_WORK_ROUNDS:
+                if idle == MAX_IDLE_WORK_ROUNDS or self.work_rounds == MAX_WORK_ROUNDS:
                     self._watch.hold()
                     if check.run_status != "complete":
-                        return self._ended(check, work_rounds, corrections, reply)
-                    check = self._send(last_work_message(work, work_rounds))
+                        return self._ended(check, corrections, reply)
+                    check = self._send(last_work_message(work, self.work_rounds))
                     left = self._read_work()
                     if not left:
                         continue
                     if check.run_status == "complete":
-                        raise AuditOutputRefusedError([not_closed_problem(left, work_rounds)])
-                    return self._ended(check, work_rounds, corrections, reply)
-                work_rounds += 1
+                        raise AuditOutputRefusedError([not_closed_problem(left, self.work_rounds)])
+                    return self._ended(check, corrections, reply)
+                self.work_rounds += 1
                 listed = work.keys
                 node = self._task.node
                 check = self._send(
                     work_message(
                         work,
-                        work_rounds,
+                        self.work_rounds,
                         muninn_keeps_ledger=node.bookkeeping == "muninn",
                         muninn_starts_hunters=node.hunters == "muninn",
                     )
@@ -1710,13 +1730,13 @@ class _StopGate:
             idle = 0
             asked = None if self._subagents.hunting_over() else self._ask()
             if asked is None:
-                return self._ended(check, work_rounds, corrections, reply)
+                return self._ended(check, corrections, reply)
             reply = asked
             if reply.clean or self._subagents.hunting_over():
-                return self._ended(check, work_rounds, corrections, reply)
+                return self._ended(check, corrections, reply)
             if corrections == self._rounds:
                 check = self._end_with_critic_not_clean(check, reply, corrections)
-                return self._ended(check, work_rounds, corrections, reply)
+                return self._ended(check, corrections, reply)
             corrections += 1
             check = self._send(
                 _critic_correction(
@@ -1735,21 +1755,13 @@ class _StopGate:
     def _ended(
         self,
         check: AuditCheck,
-        work_rounds: int,
         corrections: int,
         reply: _CriticReply | None,
     ) -> _Gated:
-        left = self._read_work()
         return _Gated(
             check,
             None if reply is None else _coverage(corrections, reply),
-            OpenWorkRounds(
-                rounds=work_rounds,
-                unfinished_units=len(left.units),
-                unrecorded_fingerprints=len(left.fingerprints),
-                missing=list(left.missing),
-                stale_report=left.stale_report,
-            ),
+            _work_rounds(self._read_work(), self.work_rounds),
         )
 
     def _send(self, message: str) -> AuditCheck:

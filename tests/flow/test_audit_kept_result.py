@@ -704,14 +704,14 @@ def test_a_failed_call_before_the_gate_keeps_the_open_work_with_no_round_sent(en
         "rounds": 0,
         "unfinished_units": 2,
         "unrecorded_fingerprints": 0,
-        "missing": [],
+        "missing": ["architecture.md", "REPORT.md"],
         "stale_report": False,
     }
     shown = runner_cli.invoke(app, ["run", "show", run.id])
     assert (
-        "Open work of audit node audit: 0 work rounds sent, at the end 2 units with no result"
-        in shown.output
-    )
+        "Open work of audit node audit: 0 work rounds sent, at the end 2 units with no result, "
+        "no architecture.md, no REPORT.md"
+    ) in shown.output.splitlines()
 
 
 def test_a_failed_call_in_the_gate_keeps_the_rounds_muninn_sent_before_it(env: Env) -> None:
