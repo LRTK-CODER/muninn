@@ -24,7 +24,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from muninn.core.audit import (
     ARCHITECTURE_FILE,
     MAX_SHOWN_ID_CHARACTERS,
-    UNFINISHED_STATUSES,
     AuditCheck,
     OpenWork,
     is_agent_id,
@@ -37,6 +36,7 @@ from muninn.core.errors import (
     UsageLimitError,
 )
 from muninn.core.flow import AuditNode, ModelSpec
+from muninn.core.ledger import REASSIGNABLE
 from muninn.core.models import SubagentRole, SubagentRun, SubagentStatus
 from muninn.core.pricing import Price
 from muninn.core.results import (
@@ -572,26 +572,33 @@ def _kept_check(  # noqa: PLR0913
 ) -> AuditCheck | None:
     """End an audit whose main conversation `error` stopped, from what the output folder holds.
 
-    The state in run-metadata.json is set to incomplete with the reason of the error, unless the
-    file says incomplete with a reason already. Then the output check runs once, as at any stop of
-    the main agent, and its verdict is returned when it has no problem and the folder holds
-    something to keep. The result is None, and `error` stays the end of the audit, when a step
-    cannot be done: the audit has nothing to keep, the metadata cannot be read or set, a validator
-    could not run, or the check finds a problem. No error of these steps replaces `error`."""
+    The folder must hold work to keep: see `_holds_work`. Then the state in run-metadata.json is
+    set to incomplete with the reason of the error, unless the file says incomplete with a reason
+    already, and the output check runs once, as at any stop of the main agent. Its verdict is
+    returned when it has no problem. The result is None, and `error` stays the end of the audit,
+    when a step cannot be done: the metadata cannot be read, the audit has nothing to keep, the
+    state cannot be set, a validator could not run, or the check finds a problem. An audit with
+    nothing to keep leaves the folder as it was. No error of these steps replaces `error`."""
     try:
         status, reason = read_run_state(output)
-        if status is None:
+        if status is None or not _holds_work(output):
             return None
         if not (status == "incomplete" and reason is not None):
             _write_run_state(folders, "incomplete", _stop_reason(error))
         check = _checked(output, scripts, subagents.agent_ids, watch, subagents.main_stopped)
-        units, records = read_units_and_records(output)
     except Exception:  # noqa: BLE001
         return None
-    kept = records or any(unit.get("status") not in UNFINISHED_STATUSES for unit in units)
-    if check.problems or check.run_status is None or not kept:
+    if check.problems or check.run_status is None:
         return None
     return check
+
+
+def _holds_work(output: Path) -> bool:
+    """Whether the output folder holds work to keep: a record, or a unit that a hunt ended. A unit
+    that was deferred or set aside with no hunt is none, so the units the hunting time defers
+    when the audit stops do not make an audit worth keeping."""
+    units, records = read_units_and_records(output)
+    return bool(records) or any(unit.get("status") in REASSIGNABLE for unit in units)
 
 
 def _hunting_result(hunting: HuntingTime | None, ledger: LedgerTools | None) -> HuntingLimit | None:
