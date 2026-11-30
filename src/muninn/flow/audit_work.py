@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from dataclasses import replace
 
 from muninn.core.audit import (
     ARCHITECTURE_FILE,
@@ -47,10 +48,10 @@ VALIDATING = (
     "needs_validation or rejected. No target code runs here, so no record is confirmed."
 )
 VALIDATING_KEPT = (
-    "Validate each fingerprint with no record as the skill's Phase 3 says: call verify_candidates "
-    "with the verifier's prompt. It gives each of them to a fresh verifier and saves the record "
-    "of each reply it can apply. Deal with each line of its summary that says a reply was not "
-    "applied. No target code runs here, so no record is confirmed."
+    "Validate the fingerprints listed above as the skill's Phase 3 says: call verify_candidates "
+    "with the verifier's prompt and no fingerprints. It gives each of them to a fresh verifier "
+    "and saves the record of each reply it can apply. Deal with each line of its summary that "
+    "says a reply was not applied. No target code runs here, so no record is confirmed."
 )
 REPORTS = (
     f"Bring REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md in {OUTPUT} in line with "
@@ -61,6 +62,17 @@ FINGERPRINTS_REST = (
     f"every fingerprint in a unit's result_fingerprints with no record in {OUTPUT}/{FINDINGS_FILE}"
 )
 FINISHING = "Finish again. muninn reads the output folder again after you stop."
+
+
+def without_fingerprints(work: OpenWork, left_out: Collection[str]) -> OpenWork:
+    """The open work with the fingerprints in `left_out` taken out of its list of fingerprints with
+    no record."""
+    return replace(
+        work,
+        fingerprints=tuple(
+            found for found in work.fingerprints if found.fingerprint not in left_out
+        ),
+    )
 
 
 def work_message(

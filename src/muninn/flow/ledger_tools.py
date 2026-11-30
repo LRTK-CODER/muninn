@@ -163,6 +163,7 @@ class LedgerTools:
         self._holding_lock = threading.Lock()
         self._declined: set[str] = set()
         self._declined_lock = threading.Lock()
+        self._declined_verifiers: dict[str, set[str]] = {}
 
     def start(self) -> None:
         """Make findings.json hold no records when it is not there, so that an audit with no
@@ -218,6 +219,17 @@ class LedgerTools:
             for unit in units
             if unit["coverage_id"] in declined and unit.get("status") == "deferred"
         )
+
+    def remember_declined_verifiers(self, tool: str, fingerprints: Iterable[str]) -> None:
+        """Remember, for the rest of the run, the fingerprints whose verifier a verifier tool
+        started and the API declined."""
+        with self._declined_lock:
+            self._declined_verifiers.setdefault(tool, set()).update(fingerprints)
+
+    def declined_verifiers(self, tool: str) -> frozenset[str]:
+        """The fingerprints whose verifier this verifier tool started and the API declined."""
+        with self._declined_lock:
+            return frozenset(self._declined_verifiers.get(tool, ()))
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:
