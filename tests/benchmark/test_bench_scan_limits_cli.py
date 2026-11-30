@@ -13,10 +13,13 @@ from muninn.core.models import RunStatus
 
 runner = CliRunner()
 
-FAR = (
-    "fakeshop: usage limit reached for AUTH. Access comes back later than the scan would wait. "
-    "The scan stops here; scan again after that time."
-)
+
+def far(resets_at: datetime) -> str:
+    return (
+        "fakeshop: usage limit reached for AUTH. "
+        f"Access comes back at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}, later than the scan "
+        "would wait. The scan stops here; scan again after that time."
+    )
 
 
 def scan(data_root: Path, flow: Path, model: ScriptedChatModel) -> Result:
@@ -45,13 +48,14 @@ def test_a_limit_that_resets_in_days_stops_the_scan_without_a_wait(
     sleeps: list[float],
 ) -> None:
     model.limited.add("AUTH")
-    model.resets_at = datetime.now(UTC) + timedelta(days=5)
+    resets_at = datetime.now(UTC) + timedelta(days=5)
+    model.resets_at = resets_at
 
     result = scan(data_root, flow, model)
 
     assert result.exit_code == 1, result.output
     assert sleeps == [], "the scan waited for a limit that resets in days"
-    assert FAR in result.stderr
+    assert far(resets_at) in result.stderr
     [run] = store.list_runs()
     assert run.status is RunStatus.STOPPED
     assert re.search(rf"fakeshop\s+│ {run.id}\s+│ started\s+│ stopped", result.output)
@@ -97,12 +101,15 @@ def test_a_limit_that_resets_later_than_the_waits_left_stops_the_scan(
     model.limited.add("AUTH")
     model.resets_at = clock.now + timedelta(minutes=20)
     slept: list[float] = []
+    last_reset = model.resets_at
 
     def wait(seconds: float) -> None:
         slept.append(seconds)
         clock.now += timedelta(seconds=seconds)
         if len(slept) == 6:
             model.resets_at = clock.now + timedelta(hours=3)
+            nonlocal last_reset
+            last_reset = model.resets_at
 
     monkeypatch.setattr(bench_scan, "sleep", wait)
 
@@ -110,7 +117,8 @@ def test_a_limit_that_resets_later_than_the_waits_left_stops_the_scan(
 
     assert result.exit_code == 1, result.output
     assert slept == [20 * 60] * 6, "six waits, then the 3 hours the limit needs do not fit"
-    assert FAR in result.stderr
+    assert last_reset is not None
+    assert far(last_reset) in result.stderr
     [run] = store.list_runs()
     assert run.status is RunStatus.STOPPED
 
@@ -157,12 +165,13 @@ def test_a_limit_that_resets_ten_minutes_after_the_last_wait_ends_stops_the_scan
     monkeypatch.setattr(bench_scan, "utcnow", clock)
     model.limited.add("AUTH")
     twelve_waits = timedelta(seconds=bench_scan.MAX_RESUMES * bench_scan.WAIT_SECONDS)
-    model.resets_at = clock.now + twelve_waits + timedelta(minutes=10)
+    resets_at = clock.now + twelve_waits + timedelta(minutes=10)
+    model.resets_at = resets_at
 
     result = scan(data_root, flow, model)
 
     assert result.exit_code == 1, result.output
     assert sleeps == [], "twelve waits end before the reset, so the scan does not wait"
-    assert FAR in result.stderr
+    assert far(resets_at) in result.stderr
     [run] = store.list_runs()
     assert run.status is RunStatus.STOPPED

@@ -517,6 +517,24 @@ def test_a_run_stopped_by_a_usage_limit_tells_the_observer_when_access_comes_bac
     ]
 
 
+def test_an_observer_told_of_a_usage_limit_already_finds_the_run_stopped(env: Env) -> None:
+    seen: list[Run] = []
+
+    def observe(event: RunEvent) -> None:
+        if isinstance(event, UsageLimitReached):
+            seen.extend(env.store.list_runs())
+
+    engine = replace(env.engine, observer=observe)
+    env.model.limited.add("AUTH")
+    env.model.resets_at = RESETS_AT
+
+    engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    [told] = seen
+    assert told.status is RunStatus.STOPPED, "the observer found the run still recorded as running"
+    assert told.stop_reason == "usage limit reached for AUTH"
+
+
 def change_prompt(env: Env, name: str, prompt: str) -> None:
     (env.flow_path.parent / "prompts" / f"{name}.md").write_text(prompt, encoding="utf-8")
 

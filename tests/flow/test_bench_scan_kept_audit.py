@@ -45,7 +45,8 @@ def test_a_scan_stops_at_a_stopped_audit_that_kept_its_result_without_a_wait(
     assert scan.run_id == run.id
     assert (
         f"demo: run {run.id} was stopped and its audit kept its result, so it cannot be "
-        "resumed. The scan stops here; --again starts a new run."
+        "resumed. The scan stops here. The case needs a new run: bench scan with --again, "
+        "or bench rerun with a new --as label."
     ) in capsys.readouterr().err
 
 
