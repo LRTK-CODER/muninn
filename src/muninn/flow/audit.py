@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from muninn.core.audit import (
     ARCHITECTURE_FILE,
     MAX_SHOWN_ID_CHARACTERS,
+    UNFINISHED_STATUSES,
     AuditCheck,
     OpenWork,
     is_agent_id,
@@ -31,6 +32,7 @@ from muninn.core.audit import (
 from muninn.core.errors import (
     BudgetReachedError,
     ModelCallError,
+    SpendCapReachedError,
     ToolUnavailableError,
     UsageLimitError,
 )
@@ -51,6 +53,8 @@ from muninn.flow.audit_check import (
     check_audit_output,
     read_open_work,
     read_output_state,
+    read_run_state,
+    read_units_and_records,
 )
 from muninn.flow.audit_tools import OUTPUT, AuditScriptTools
 from muninn.flow.audit_work import (
@@ -98,6 +102,13 @@ MAX_SEND_BACKS = 2
 CRITIC_SECTION = "## Coverage-critic waves"
 CRITIC_SOURCE = "HUNTING.md"
 INCOMPLETE_REASON = "coverage_critic_not_clean"
+STOP_REASONS: tuple[tuple[type[Exception], str], ...] = (
+    (SpendCapReachedError, "spending_cap_reached"),
+    (BudgetReachedError, "budget_reached"),
+    (UsageLimitError, "usage_limit_reached"),
+    (ModelCallError, "model_call_failed"),
+)
+STOPS = tuple(kind for kind, _ in STOP_REASONS)
 _CLAIMS_TO_BE_JSON = re.compile(r"\s*(```(?i:json)?\s*)?\{")
 MAX_UNREADABLE_CHARACTERS = 200
 
@@ -481,15 +492,8 @@ def run_audit(  # noqa: PLR0913
             hunters = Hunters(subagents, hunting)
             tools += hunters.tools()
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
-    conversation.send(task.first_message)
-    check = _settled(
-        conversation, task.output, scripts, subagents.agent_ids, watch, subagents.main_stopped
-    )
-    coverage = None
-    open_work = None
-    if watch is not None and not check.problems and check.run_status is not None:
-        gate = _StopGate(task, subagents, conversation, scripts, watch).run(check)
-        check, coverage, open_work = gate.check, gate.coverage, gate.open_work
+    ended = _conversed(task, conversation, folders, scripts, subagents, watch)
+    check = ended.check
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
     hunting_result = _hunting_result(hunting, ledger)
@@ -506,11 +510,83 @@ def run_audit(  # noqa: PLR0913
         ledger=check.ledger,
         findings=check.findings,
         files=_files(task.output),
-        coverage_critic=coverage,
-        open_work=open_work,
+        coverage_critic=ended.coverage,
+        open_work=ended.open_work,
         hunting=hunting_result,
         model_retries=transcript.model_retries,
+        stopped_by=ended.stopped_by,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Ended:
+    """How the main conversation ended: the last check, what the critic said last, the work rounds
+    and, for an audit that muninn closed after an error, that error's first line."""
+
+    check: AuditCheck
+    coverage: CoverageCritic | None = None
+    open_work: OpenWorkRounds | None = None
+    stopped_by: str | None = None
+
+
+def _conversed(  # noqa: PLR0913
+    task: AuditTask,
+    conversation: AgentConversation,
+    folders: Folders,
+    scripts: SkillScripts,
+    subagents: "_Subagents",
+    watch: _ReportWatch | None,
+) -> _Ended:
+    try:
+        conversation.send(task.first_message)
+        check = _settled(
+            conversation, task.output, scripts, subagents.agent_ids, watch, subagents.main_stopped
+        )
+        if watch is None or check.problems or check.run_status is None:
+            return _Ended(check)
+        gate = _StopGate(task, subagents, conversation, scripts, watch).run(check)
+        return _Ended(gate.check, gate.coverage, gate.open_work)
+    except STOPS as error:
+        kept = _kept_check(error, task.output, folders, scripts, subagents, watch)
+        if kept is None:
+            raise
+        return _Ended(kept, stopped_by=(str(error).splitlines() or [""])[0][:MAX_ERROR_CHARACTERS])
+
+
+def _stop_reason(error: Exception) -> str:
+    return next(reason for kind, reason in STOP_REASONS if isinstance(error, kind))
+
+
+def _kept_check(  # noqa: PLR0913
+    error: Exception,
+    output: Path,
+    folders: Folders,
+    scripts: SkillScripts,
+    subagents: "_Subagents",
+    watch: _ReportWatch | None,
+) -> AuditCheck | None:
+    """End an audit whose main conversation `error` stopped, from what the output folder holds.
+
+    The state in run-metadata.json is set to incomplete with the reason of the error, unless the
+    file says incomplete with a reason already. Then the output check runs once, as at any stop of
+    the main agent, and its verdict is returned when it has no problem and the folder holds
+    something to keep. The result is None, and `error` stays the end of the audit, when a step
+    cannot be done: the audit has nothing to keep, the metadata cannot be read or set, a validator
+    could not run, or the check finds a problem. No error of these steps replaces `error`."""
+    try:
+        status, reason = read_run_state(output)
+        if status is None:
+            return None
+        if not (status == "incomplete" and reason is not None):
+            _write_run_state(folders, "incomplete", _stop_reason(error))
+        check = _checked(output, scripts, subagents.agent_ids, watch, subagents.main_stopped)
+        units, records = read_units_and_records(output)
+    except Exception:  # noqa: BLE001
+        return None
+    kept = records or any(unit.get("status") not in UNFINISHED_STATUSES for unit in units)
+    if check.problems or check.run_status is None or not kept:
+        return None
+    return check
 
 
 def _hunting_result(hunting: HuntingTime | None, ledger: LedgerTools | None) -> HuntingLimit | None:

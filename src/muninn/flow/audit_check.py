@@ -238,6 +238,13 @@ def _read_json(path: Path) -> object:
         return _UNREADABLE
 
 
+def read_run_state(output_dir: Path) -> tuple[str | None, str | None]:
+    """The run_status and the incomplete_reason run-metadata.json holds, read with no model call.
+    The status is None when the file is missing, is not a readable JSON object or has no
+    run_status, and the reason is None when it is absent or blank."""
+    return _run_state(output_dir / METADATA_FILE, [])
+
+
 def _run_state(path: Path, problems: list[str]) -> tuple[str | None, str | None]:
     if not _present(path, problems):
         return None, None
