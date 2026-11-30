@@ -2,6 +2,7 @@ import json
 import threading
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,6 +11,8 @@ from test_hunting_audit import after_the_limit, limited_flow
 from test_hunting_audit import clock as clock
 from test_hunting_time import Clock
 from test_running_audit_nodes import (
+    REPORT_NODE,
+    REPORT_TEXT,
     UNIT_IDS,
     Env,
     Turn,
@@ -33,11 +36,16 @@ from audit_fixtures import (
     needs_validation_record,
     valid_records,
 )
-from fakes import text
+from fakes import provider_for, text
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.cli.app import app
 from muninn.core.audit import NOT_RUN, ScriptRun
-from muninn.core.errors import ModelCallError, SpendCapReachedError, UsageLimitError
+from muninn.core.errors import (
+    ModelCallError,
+    RunNotResumableError,
+    SpendCapReachedError,
+    UsageLimitError,
+)
 from muninn.core.models import NodeStatus, Run, RunStatus
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_path
@@ -85,10 +93,19 @@ def metadata_text(env: Env, run: Run) -> str:
     return (output / "run-metadata.json").read_text(encoding="utf-8")
 
 
-def assert_kept(env: Env, run: Run, reason: str) -> AuditOutput:
-    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+def assert_kept(
+    env: Env,
+    run: Run,
+    reason: str,
+    error: str | None = None,
+    ended: RunStatus = RunStatus.FAILED,
+) -> AuditOutput:
     node = env.node(run)
-    assert (node.status, node.error) == (NodeStatus.SUCCEEDED, None)
+    assert node.status is NodeStatus.FAILED
+    assert node.error is not None
+    assert error is None or node.error == error
+    expected = node.error if ended is RunStatus.STOPPED else f"node audit failed: {node.error}"
+    assert (run.status, run.stop_reason) == (ended, expected)
     result = audit_result(env, run)
     assert (result.run_status, result.incomplete_reason) == ("incomplete", reason)
     return result
@@ -101,7 +118,7 @@ def assert_failed_as_before(env: Env, run: Run, message: str) -> None:
     assert env.store.read_node_result(run.id, "audit") is None
 
 
-def test_run_show_prints_what_stopped_an_incomplete_audit_under_its_line(env: Env) -> None:
+def test_run_show_prints_what_stopped_a_kept_audit_under_its_incomplete_line(env: Env) -> None:
     env.script.main = output_then(AT_WORK, raises(ModelCallError(CALL_FAILED)))
     run = env.start()
     assert_kept(env, run, "model_call_failed")
@@ -112,7 +129,7 @@ def test_run_show_prints_what_stopped_an_incomplete_audit_under_its_line(env: En
     assert shown.output.splitlines()[:3] == [
         "Audit node audit ended incomplete: model_call_failed",
         f"  stopped by: {CALL_FAILED}",
-        f"Run {run.id}: succeeded",
+        f"Run {run.id}: failed",
     ]
 
 
@@ -136,12 +153,12 @@ def test_run_show_prints_no_stopped_by_line_when_the_audit_ended_on_its_own(env:
     assert "stopped by" not in shown.output
 
 
-def test_a_failed_call_after_work_ends_the_node_as_incomplete_with_what_it_holds(env: Env) -> None:
+def test_a_failed_call_after_work_keeps_what_it_holds_and_fails_the_run(env: Env) -> None:
     env.script.main = output_then(AT_WORK, raises(ModelCallError(CALL_FAILED)))
 
     run = env.start()
 
-    result = assert_kept(env, run, "model_call_failed")
+    result = assert_kept(env, run, "model_call_failed", CALL_FAILED)
     assert result.stopped_by == CALL_FAILED
     assert result.records == {"confirmed": 0, "needs_validation": 2, "rejected": 1}
     assert result.ledger is not None
@@ -193,18 +210,18 @@ def test_each_error_that_stops_the_conversation_gives_its_own_reason(
 
     run = env.start()
 
-    result = assert_kept(env, run, reason)
+    result = assert_kept(env, run, reason, str(error), RunStatus.STOPPED)
     assert result.stopped_by == str(error)
     assert f'"incomplete_reason": "{reason}"' in metadata_text(env, run)
 
 
-def test_the_budget_of_the_run_ends_the_audit_as_incomplete_with_what_it_holds(env: Env) -> None:
+def test_the_budget_of_the_run_stops_the_run_and_keeps_what_it_holds(env: Env) -> None:
     env.script.sub = hunter_sub
     env.script.main = hunted_then(lambda messages: text("not asked"))
 
     run = env.start(bookkeeping="muninn", budget=0.40)
 
-    result = assert_kept(env, run, "budget_reached")
+    result = assert_kept(env, run, "budget_reached", ended=RunStatus.STOPPED)
     assert result.stopped_by is not None
     assert result.stopped_by.startswith("budget of $0.40 reached")
     assert ledger_of_run(env, run)[UNIT_IDS[0]]["status"] == "covered"
@@ -229,7 +246,7 @@ def test_a_budget_reached_inside_a_sub_agent_ends_the_audit_and_frees_the_units_
 
     run = env.start(bookkeeping="muninn", budget=0.75)
 
-    result = assert_kept(env, run, "budget_reached")
+    result = assert_kept(env, run, "budget_reached", ended=RunStatus.STOPPED)
     assert result.stopped_by is not None
     assert result.stopped_by.startswith("budget of $0.75 reached")
     ledger = ledger_of_run(env, run)
@@ -372,7 +389,7 @@ def test_an_error_that_is_not_one_of_the_four_fails_the_node_whatever_the_audit_
     assert metadata_text(env, run) == OWN_REASON
 
 
-def test_an_audit_that_says_complete_and_is_stopped_in_the_stop_gate_ends_as_incomplete(
+def test_an_audit_that_says_complete_and_is_stopped_in_the_stop_gate_keeps_incomplete(
     env: Env,
 ) -> None:
     env.script.main = [
@@ -409,3 +426,113 @@ def test_with_the_hunting_time_over_the_unfinished_units_are_deferred_and_the_re
         "deferred",
         "deferred",
     ]
+
+
+USAGE_LIMIT = "usage limit reached"
+NOT_RESUMABLE = (
+    "node 'audit' of run {run} was stopped and kept its result as incomplete, and a resume "
+    "would erase it. Start a new run for a full audit."
+)
+
+
+def kept_after_a_usage_limit(env: Env) -> Run:
+    env.script.main = [
+        three_spawns,
+        lambda messages: output_writes(valid_records(), AT_WORK, report=True, hunter=False),
+        raises(UsageLimitError(USAGE_LIMIT)),
+    ]
+    run = env.start()
+    assert_kept(env, run, "usage_limit_reached", USAGE_LIMIT, RunStatus.STOPPED)
+    return run
+
+
+def held_by(env: Env, run: Run) -> dict[str, Any]:
+    folder = env.store.node_output(run.id, "audit")
+    assert folder is not None
+    return {
+        "files": {
+            str(path.relative_to(folder)): path.read_bytes()
+            for path in sorted(folder.rglob("*"))
+            if path.is_file()
+        },
+        "result": env.store.read_node_result(run.id, "audit"),
+        "node": env.node(run),
+        "run": env.store.get_run(run.id),
+    }
+
+
+def test_no_node_after_a_kept_audit_runs(env: Env) -> None:
+    env.script.main = output_then(AT_WORK, raises(UsageLimitError(USAGE_LIMIT)))
+
+    run = env.engine().start(env.project, env.flow(4, None, REPORT_NODE))
+
+    assert (run.status, run.stop_reason) == (RunStatus.STOPPED, USAGE_LIMIT)
+    rows = {row.node_id: row.status for row in env.store.list_node_runs(run.id)}
+    assert rows["audit"] is NodeStatus.FAILED
+    assert rows.get("report") in (None, NodeStatus.PENDING)
+    assert env.requests("report") == []
+    assert env.store.read_node_result(run.id, "report") is None
+
+
+def test_a_resume_of_a_kept_audit_is_refused_and_erases_nothing(env: Env) -> None:
+    run = kept_after_a_usage_limit(env)
+    before = held_by(env, run)
+    made = len(env.model.requests)
+
+    with pytest.raises(RunNotResumableError) as refused:
+        env.engine().resume(run.id)
+
+    assert str(refused.value) == NOT_RESUMABLE.format(run=run.id)
+    assert held_by(env, run) == before
+    assert len(env.model.requests) == made
+
+
+def test_run_resume_refuses_a_kept_audit_with_the_message_and_erases_nothing(env: Env) -> None:
+    run = kept_after_a_usage_limit(env)
+    before = held_by(env, run)
+    made = len(env.model.requests)
+
+    resumed = runner_cli.invoke(
+        app, ["run", "resume", run.id], obj={"model_provider": provider_for(env.model)}
+    )
+
+    assert resumed.exit_code == 1, resumed.output
+    assert NOT_RESUMABLE.format(run=run.id) in " ".join(resumed.output.split())
+    assert "Traceback" not in resumed.output
+    assert held_by(env, run) == before
+    assert len(env.model.requests) == made
+
+
+def test_run_show_of_a_stopped_run_with_a_kept_audit_prints_the_incomplete_lines_and_the_report(
+    env: Env,
+) -> None:
+    run = kept_after_a_usage_limit(env)
+
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+
+    assert shown.exit_code == 0, shown.output
+    lines = shown.output.splitlines()
+    assert lines[:3] == [
+        "Audit node audit ended incomplete: usage_limit_reached",
+        f"  stopped by: {USAGE_LIMIT}",
+        f"Run {run.id}: stopped",
+    ]
+    assert f"Stopped because: {USAGE_LIMIT}" in lines
+    assert "Report of audit node audit (REPORT.md):" in shown.output
+    assert REPORT_TEXT.strip() in shown.output
+
+
+def test_run_export_audit_copies_the_folder_of_a_kept_result(env: Env, tmp_path: Path) -> None:
+    run = kept_after_a_usage_limit(env)
+    folder = env.store.node_output(run.id, "audit")
+    assert folder is not None
+    destination = tmp_path / "exported"
+
+    exported = runner_cli.invoke(
+        app, ["run", "export", run.id, "--format", "audit", "--out", str(destination)]
+    )
+
+    assert exported.exit_code == 0, exported.output
+    copied = {path.name: path.read_bytes() for path in destination.iterdir()}
+    assert copied == {path.name: path.read_bytes() for path in folder.iterdir()}
+    assert "REPORT.md" in copied

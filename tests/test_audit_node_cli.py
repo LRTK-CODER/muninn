@@ -17,6 +17,7 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli.app import app
 from muninn.core import skills
+from muninn.core.errors import ModelCallError, UsageLimitError
 from muninn.core.models import Billing, RunStatus
 from muninn.core.pricing import TokenUsage
 from muninn.core.skills import skill_path
@@ -940,3 +941,38 @@ def test_node_show_of_a_sub_agent_prints_its_send_backs_only_when_there_were_som
 
     assert "Reply send-backs: 2" in sent_back[:3]
     assert "send-backs" not in plain
+
+
+def stopping_after_the_output(error: Exception) -> ScriptedChatModel:
+    written = auditor(writes_output=True)
+
+    def respond(messages: Sequence[BaseMessage]) -> AIMessage:
+        first = messages[0]
+        main = isinstance(first, SystemMessage) and first.text.startswith("You are the main")
+        if main and any(isinstance(message, ToolMessage) for message in messages):
+            raise error
+        return written.respond(messages)
+
+    return ScriptedChatModel(respond=respond, answer=lambda messages: {})
+
+
+@pytest.mark.usefixtures("skill_copy")
+@pytest.mark.parametrize(
+    ("error", "status", "exit_code"),
+    [
+        (UsageLimitError("usage limit reached"), RunStatus.STOPPED, 130),
+        (ModelCallError("API call failed: main"), RunStatus.FAILED, 1),
+    ],
+)
+def test_a_run_that_kept_its_audit_names_a_new_run_and_not_the_resume_command(
+    muninn_home: Path, tmp_path: Path, error: Exception, status: RunStatus, exit_code: int
+) -> None:
+    started = start(muninn_home, tmp_path, stopping_after_the_output(error))
+
+    [run] = LocalRunStore(muninn_home).list_runs()
+    assert (run.status, started.exit_code) == (status, exit_code), started.output
+    assert started.output.splitlines()[-1] == (
+        "The audit kept its result as incomplete, and a resume would erase it. "
+        "Start a new run for a full audit."
+    )
+    assert "Resume with" not in started.output
