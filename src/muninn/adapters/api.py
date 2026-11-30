@@ -41,6 +41,8 @@ def _translate(error: Exception, variable: str) -> Exception:
             f"the API rejected the key; check {variable} or the saved key "
             "(replace it with `muninn auth login <provider>`)"
         )
+    if (limit := _account_limit_message(error)) is not None:
+        return _account_limit(limit, _request_id(error))
     message = getattr(error, "message", None) or str(error)
     if status == httpx.codes.TOO_MANY_REQUESTS:
         resets_at = _retry_after(getattr(error, "response", None))
@@ -49,17 +51,28 @@ def _translate(error: Exception, variable: str) -> Exception:
                 f"API rate limit reached; resets at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}",
                 resets_at,
             )
-    if _ACCOUNT_LIMIT_WORDS in message:
-        return _account_limit(message, _request_id(error))
     if status is not None:
         return ModelCallError(f"the API returned status {status}: {message}")
     return ModelCallError(f"API call failed: {message}")
 
 
+def _account_limit_message(error: Exception) -> str | None:
+    """The message the Anthropic API gave for the error, when it holds the words of the account
+    limit. The client's own `message` holds the whole body, so the body's `error` object is read."""
+    if not isinstance(error, anthropic.APIStatusError) or not isinstance(error.body, dict):
+        return None
+    detail = error.body.get("error")
+    message = detail.get("message") if isinstance(detail, dict) else None
+    return message if isinstance(message, str) and _ACCOUNT_LIMIT_WORDS in message else None
+
+
 def _request_id(error: Exception) -> str | None:
     body = getattr(error, "body", None)
     request_id = body.get("request_id") if isinstance(body, dict) else None
-    return request_id if isinstance(request_id, str) else None
+    if isinstance(request_id, str):
+        return request_id
+    from_header = getattr(error, "request_id", None)
+    return from_header if isinstance(from_header, str) else None
 
 
 def _account_limit(message: str, request_id: str | None) -> UsageLimitError:
