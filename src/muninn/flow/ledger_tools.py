@@ -56,7 +56,6 @@ from muninn.flow.hunting import (
     HuntingTime,
     deferred_by_the_limit,
     deferred_for,
-    is_deferred_for_a_decline,
     is_deferred_for_the_limit,
 )
 from muninn.flow.ports import SkillScripts
@@ -162,6 +161,8 @@ class LedgerTools:
         self._given: set[str] = set()
         self._holding: dict[str, str] = {}
         self._holding_lock = threading.Lock()
+        self._declined: set[str] = set()
+        self._declined_lock = threading.Lock()
 
     def start(self) -> None:
         """Make findings.json hold no records when it is not there, so that an audit with no
@@ -207,9 +208,16 @@ class LedgerTools:
         return sum(1 for unit in units if is_deferred_for_the_limit(unit))
 
     def deferred_for_a_decline(self) -> int:
-        """How many units the ledger defers for a declined hunter now."""
+        """How many units that muninn deferred for a declined hunter the ledger still holds as
+        deferred. A unit the main agent planned again does not count until it is deferred again."""
         units = self._units(self._read(LEDGER_FILE))
-        return sum(1 for unit in units if is_deferred_for_a_decline(unit))
+        with self._declined_lock:
+            declined = set(self._declined)
+        return sum(
+            1
+            for unit in units
+            if unit["coverage_id"] in declined and unit.get("status") == "deferred"
+        )
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:
@@ -256,6 +264,8 @@ class LedgerTools:
         return reply
 
     def update_unit(self, unit: str, fields: dict[str, Any]) -> str:
+        renamed: list[tuple[str, str]] = []
+
         def make(old: list[Unit], table: HandleTable) -> _Change:
             coverage_id, handle = self._named(unit, old, table)
             hunter = self._holder(coverage_id)
@@ -275,11 +285,18 @@ class LedgerTools:
                 )
             now = [changed if entry["coverage_id"] == coverage_id else entry for entry in old]
             table = table.renamed(coverage_id, changed["coverage_id"])
+            renamed[:] = [(coverage_id, changed["coverage_id"])]
             names = ", ".join(sorted(fields))
             reply = f"updated {handle} ({names}); it is now {changed.get('status')}"
             return _Change(now, table, reply)
 
-        return self._change_ledger(make)
+        reply = self._change_ledger(make)
+        with self._declined_lock:
+            for old_id, new_id in renamed:
+                if old_id in self._declined:
+                    self._declined.discard(old_id)
+                    self._declined.add(new_id)
+        return reply
 
     def reassign_unit(self, unit: str, reason: str) -> str:
         if self._hunting is not None and self._hunting.over():
@@ -491,8 +508,11 @@ class LedgerTools:
     def defer_declined(self, coverage_ids: Sequence[str], agent_id: str, reason: str) -> list[str]:
         """Defer the units that are still in_progress with `agent_id`, with no owner and `reason`
         as their only reason, in one change of the ledger. Returns their handles. Unlike a unit
-        planned again, a deferred unit is not given to another hunter by muninn."""
+        planned again, a deferred unit is not given to another hunter by muninn. muninn remembers
+        the units it deferred here, so that the end of the audit does not read the reasons the main
+        agent can edit."""
         deferred: list[str] = []
+        ids: list[str] = []
 
         def make(old: list[Unit], table: HandleTable) -> _Change:
             now = {
@@ -502,10 +522,13 @@ class LedgerTools:
                 and unit.get("status") == "in_progress"
                 and unit.get("agent_id") == agent_id
             }
-            deferred.extend(table.handle(coverage_id) or "?" for coverage_id in now)
+            deferred[:] = [table.handle(coverage_id) or "?" for coverage_id in now]
+            ids[:] = list(now)
             return _Change(_replaced(old, now), table, "")
 
         self._change_ledger(make)
+        with self._declined_lock:
+            self._declined.update(ids)
         return deferred
 
     def defer_unstarted(self, owners: Mapping[str, str]) -> int:

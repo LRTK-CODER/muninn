@@ -77,6 +77,7 @@ from muninn.flow.folders import (
 )
 from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, Hunters, refuse_units
 from muninn.flow.hunting import (
+    DECLINED_HUNTER,
     HuntingTime,
     declined_hunter_reason,
     hunting_notice,
@@ -1180,8 +1181,7 @@ class _Subagents:
             shown_line = first_line[:MAX_ERROR_CHARACTERS]
             declined = error if isinstance(error, ModelDeclinedError) else None
             if declined is not None and start.defer_declined:
-                reason = declined_hunter_reason(shown_line)
-                failure = f"error: {reason}" + self._deferred(given, reason)
+                failure = self._deferred_for_a_decline(given, shown_line)
             else:
                 failure = f"error: the sub-agent failed: {shown_line}" + self._released(given)
             return _Spawned(failure + self._hunting_note(start), failed=True, declined=declined)
@@ -1245,13 +1245,26 @@ class _Subagents:
         handles = self._ledger.release(given.coverage_ids, given.agent_id)
         return f"; {', '.join(handles)} planned again with no owner" if handles else ""
 
-    def _deferred(self, given: _Given | None, reason: str) -> str:
+    def _deferred_for_a_decline(self, given: _Given | None, explanation: str) -> str:
+        """The failure line of a declined hunter whose units are deferred. The reason has the
+        provider's explanation when the ledger takes it, and the fixed words alone when it
+        refuses."""
+        reason = declined_hunter_reason(explanation)
         if given is None or self._ledger is None:
-            return ""
-        handles = self._ledger.defer_declined(given.coverage_ids, given.agent_id, reason)
-        if not handles:
-            return ""
-        return f"; {', '.join(handles)} deferred, since a new hunter would be sent the same task"
+            return f"error: {reason}"
+        try:
+            handles = self._ledger.defer_declined(given.coverage_ids, given.agent_id, reason)
+        except ValueError:
+            if reason == DECLINED_HUNTER:
+                raise
+            reason = DECLINED_HUNTER
+            handles = self._ledger.defer_declined(given.coverage_ids, given.agent_id, reason)
+        line = f"error: {reason}"
+        if handles:
+            line += (
+                f"; {', '.join(handles)} deferred, since a new hunter would be sent the same task"
+            )
+        return line
 
     def _converse(
         self,

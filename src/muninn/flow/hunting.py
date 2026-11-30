@@ -139,18 +139,12 @@ def status_after_a_decline(
 
 def declined_hunter_reason(explanation: str) -> str:
     """The reason for a unit deferred because its hunter was declined: the fixed words and the
-    explanation, with each run of blanks one space and none at either end, which the ledger
-    validator requires of a reason. An empty explanation leaves the fixed words alone."""
-    words = _BLANKS.sub(" ", explanation).strip(" ")
+    explanation, without what cannot be written as UTF-8 and with each run of blanks one space and
+    none at either end, which the ledger validator requires of a reason. An empty explanation
+    leaves the fixed words alone."""
+    writable = explanation.encode("utf-8", errors="ignore").decode("utf-8")
+    words = _BLANKS.sub(" ", writable).strip(" ")
     return f"{DECLINED_HUNTER}: {words}" if words else DECLINED_HUNTER
-
-
-def is_deferred_for_a_decline(unit: Unit) -> bool:
-    """Whether the unit is deferred with a first reason that muninn wrote for a declined hunter."""
-    if unit.get("status") != "deferred":
-        return False
-    reasons = unit.get("unresolved") or []
-    return bool(reasons) and isinstance(reasons[0], str) and reasons[0].startswith(DECLINED_HUNTER)
 
 
 def deferred_for(unit: Unit, reason: str) -> Unit:
