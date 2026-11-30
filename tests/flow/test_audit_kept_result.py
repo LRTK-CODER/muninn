@@ -249,7 +249,11 @@ def test_a_record_of_a_unit_that_was_planned_again_is_work_to_keep(env: Env) -> 
     fingerprint = "src-handler-missing-check"
     refs = ALL_REFS[0]
     unit = ledger_unit(scripts.coverage_id(refs), refs)
-    earlier = {**attempt_of("hunter-1"), "status": "candidate", "result_fingerprints": [fingerprint]}
+    earlier = {
+        **attempt_of("hunter-1"),
+        "status": "candidate",
+        "result_fingerprints": [fingerprint],
+    }
     unit.update(wave=2, attempts=[earlier])
     ledger = scripts.sorted_ledger(json.dumps([unit]))
     records = [needs_validation_record(fingerprint)]
@@ -354,6 +358,17 @@ def test_an_audit_that_says_incomplete_keeps_its_own_reason_and_gains_stopped_by
 
     result = assert_kept(env, run, "the agent ran out of ideas")
     assert result.stopped_by == CALL_FAILED
+    assert metadata_text(env, run) == OWN_REASON
+
+
+def test_an_error_that_is_not_one_of_the_four_fails_the_node_whatever_the_audit_holds(
+    env: Env,
+) -> None:
+    env.script.main = output_then(OWN_REASON, raises(RuntimeError("an unexpected error")))
+
+    run = env.start()
+
+    assert_failed_as_before(env, run, "an unexpected error")
     assert metadata_text(env, run) == OWN_REASON
 
 
