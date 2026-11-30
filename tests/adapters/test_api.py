@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,7 +25,7 @@ from fake_api import (
     openai_reply,
     openai_text_reply,
 )
-from fake_codex import Reply
+from fake_codex import Reply, with_headers
 from folder_cases import list_files_tool, list_with_unencodable_name, strings_in
 from muninn.adapters.api import ApiProvider
 from muninn.adapters.api_keys import api_keys_path, save_api_key
@@ -515,11 +516,11 @@ ACCOUNT_RESETS_AT = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
 
 
 def asked_and_refused(
-    way: Callable[[str, FakeApi], Any], reply: Reply, server: FakeApi
+    way: Callable[[str, FakeApi], Any], reply: Reply, server: FakeApi, name: str = "anthropic"
 ) -> UsageLimitError | ModelCallError:
     server.replies.append(reply)
     with pytest.raises((UsageLimitError, ModelCallError)) as caught:
-        way("anthropic", server)
+        way(name, server)
     assert len(server.requests) == 1
     error = caught.value
     assert isinstance(error, UsageLimitError | ModelCallError)
@@ -608,6 +609,59 @@ def test_another_bad_request_is_a_model_call_error_that_names_status_400(
 
     assert not isinstance(caught.value, UsageLimitError)
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_usage_limit_of_an_anthropic_account_at_status_429_keeps_the_time_of_the_reply(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    reply = with_headers(invalid_request_reply(ACCOUNT_LIMIT, status=429), {"retry-after": "120"})
+    error = asked_and_refused(way, reply, server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert error.resets_at == ACCOUNT_RESETS_AT, f"resets_at was {error.resets_at}"
+    assert "access comes back at" in str(error)
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_words_of_the_account_limit_in_an_openai_reply_are_an_ordinary_failed_call(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    error = asked_and_refused(way, invalid_request_reply(ACCOUNT_LIMIT), server, "openai")
+
+    assert not isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert str(error).startswith("the API returned status 400: "), f"message was: {error}"
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_words_of_the_account_limit_outside_the_message_of_an_anthropic_error_are_ordinary(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    body = {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "messages: bad"},
+        "request_id": REQUEST_ID,
+        "note": ACCOUNT_LIMIT,
+    }
+    error = asked_and_refused(
+        way, Reply(400, json.dumps(body).encode(), "application/json"), server
+    )
+
+    assert not isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert str(error).startswith("the API returned status 400: "), f"message was: {error}"
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_usage_limit_of_an_anthropic_account_names_the_request_id_of_the_header(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    reply = with_headers(
+        invalid_request_reply(ACCOUNT_LIMIT, request_id=None), {"request-id": "req_fromheader"}
+    )
+    error = asked_and_refused(way, reply, server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert str(error).endswith("(request req_fromheader)"), f"message was: {error}"
 
 
 @pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
