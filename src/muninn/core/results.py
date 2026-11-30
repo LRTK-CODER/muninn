@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic_core import to_jsonable_python
 
 from muninn.core.audit import ScriptRun
-from muninn.core.models import JsonObject
+from muninn.core.models import JsonObject, NodeStatus
 
 _PARAMETER_SEGMENT = re.compile(r"\{[^{}]*\}|<[^<>]*>|:[A-Za-z_][\w-]*")
 _SLASHES = re.compile(r"/{2,}")
@@ -774,8 +774,9 @@ class AuditOutput(NodeResult):
     the saved result when there were none. Each sub-agent's own count is in its record.
 
     `stopped_by` is the first line of the error that ended the main conversation, for an audit
-    that muninn closed as incomplete from what its output folder held. It is left out of the saved
-    result when the audit ended on its own."""
+    that muninn kept as incomplete from what its output folder held when that error stopped it. It
+    marks a kept result: the node of such a result failed with that error. It is left out of the
+    saved result when the audit ended on its own."""
 
     name: ClassVar[str] = "audit-output"
     version: ClassVar[int] = 1
@@ -823,3 +824,24 @@ def parse_result(saved: JsonObject) -> NodeResult | None:
         return result_type.from_json(saved)
     except ValueError:
         return None
+
+
+def audit_output(status: NodeStatus, saved: JsonObject | None) -> AuditOutput | None:
+    """The audit output a node holds: its saved result when the node succeeded, or when the
+    result has `stopped_by`, the mark of a result kept from an audit that an error stopped."""
+    if saved is None:
+        return None
+    output = parse_result(saved)
+    if not isinstance(output, AuditOutput):
+        return None
+    return output if status is NodeStatus.SUCCEEDED or output.stopped_by is not None else None
+
+
+def has_audit_output(status: NodeStatus, saved: JsonObject | None) -> bool:
+    """Whether a node holds an audit output: it succeeded, or it kept a result."""
+    return status is NodeStatus.SUCCEEDED or audit_output(status, saved) is not None
+
+
+def holds_kept_result(status: NodeStatus, saved: JsonObject | None) -> bool:
+    """Whether a node that did not succeed kept the result of an audit that an error stopped."""
+    return status is not NodeStatus.SUCCEEDED and audit_output(status, saved) is not None

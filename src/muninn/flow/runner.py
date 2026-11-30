@@ -54,7 +54,13 @@ from muninn.core.models import (
 )
 from muninn.core.ports import RunStore, SpendBook
 from muninn.core.pricing import Price
-from muninn.core.results import RESULT_SCHEMAS, Evidence, NodeResult, ResultInParts
+from muninn.core.results import (
+    RESULT_SCHEMAS,
+    Evidence,
+    NodeResult,
+    ResultInParts,
+    holds_kept_result,
+)
 from muninn.core.skills import skill_digest, skill_path
 from muninn.core.spend import Payer
 from muninn.core.tool_execution import ToolExecution, tool_output
@@ -635,15 +641,7 @@ class Engine:
             raise RunNotResumableError(
                 f"nothing to resume: run {run_id} has a valid result for every node"
             )
-        for step in unresolved[first:]:
-            if any(
-                line.get("role") == "user"
-                for line in self.store.read_messages(run_id, step.node.id)
-            ):
-                raise RunNotResumableError(
-                    f"node {step.node.id!r} of run {run_id} holds a person's message, and a "
-                    "resume would erase it. Start the chat again from the run it came from."
-                )
+        self._refuse_erasing(run_id, unresolved[first:])
         steps = self._steps(run.project, flow, resolve_from=first)
         if continue_from is not None:
             self._mark_pending(run_id, steps[first:])
@@ -666,6 +664,28 @@ class Engine:
         run = replace(run, status=RunStatus.RUNNING, stop_reason=None, ended_at=None)
         self.store.save_run(run)
         return self._execute(run, steps, None, fork.config)
+
+    def _refuse_erasing(self, run_id: str, steps: Sequence[Step]) -> None:
+        """Refuse a resume that would run again a node that holds a person's message or a kept
+        result, as running it again empties the node's folder."""
+        rows = {row.node_id: row for row in self.store.list_node_runs(run_id)}
+        for step in steps:
+            if any(
+                line.get("role") == "user"
+                for line in self.store.read_messages(run_id, step.node.id)
+            ):
+                raise RunNotResumableError(
+                    f"node {step.node.id!r} of run {run_id} holds a person's message, and a "
+                    "resume would erase it. Start the chat again from the run it came from."
+                )
+            row = rows.get(step.node.id)
+            if row is not None and holds_kept_result(
+                row.status, self.store.read_node_result(run_id, step.node.id)
+            ):
+                raise RunNotResumableError(
+                    f"node {step.node.id!r} of run {run_id} was stopped and kept its result as "
+                    "incomplete, and a resume would erase it. Start a new run for a full audit."
+                )
 
     def _require_new_result(
         self,
@@ -942,6 +962,7 @@ class Engine:
                 self.skill_scripts(skill),
                 transcript,
                 partial(self.store.save_subagent, run_id, node.id),
+                lambda kept: self.store.write_node_result(run_id, node.id, kept.to_json()),
             )
             return result.to_json(), []
 

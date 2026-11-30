@@ -11,8 +11,15 @@ from muninn.cli.common import fail, visible
 from muninn.cli.flow_changes import stored_flow
 from muninn.core.audit import MISSING_UNITS, REPORT_FILE
 from muninn.core.flow import AuditNode
-from muninn.core.models import NodeRun, NodeStatus, Run
-from muninn.core.results import AuditOutput, Findings, parse_result, plural
+from muninn.core.models import NodeRun, Run
+from muninn.core.results import (
+    AuditOutput,
+    Findings,
+    audit_output,
+    has_audit_output,
+    holds_kept_result,
+    plural,
+)
 
 MISSING_NAMES = {MISSING_UNITS: "coverage unit"}
 MAX_REPORT_CHARACTERS = 100_000
@@ -22,10 +29,18 @@ def _audit_nodes(store: LocalRunStore, run: Run) -> list[NodeRun]:
     return [node for node in store.list_node_runs(run.id) if node.kind == "audit"]
 
 
+def kept_audit(store: LocalRunStore, run: Run) -> bool:
+    """Whether an audit node of the run failed and kept its result."""
+    return any(
+        holds_kept_result(node.status, store.read_node_result(run.id, node.node_id))
+        for node in _audit_nodes(store, run)
+    )
+
+
 def print_incomplete(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         saved = store.read_node_result(run.id, node.node_id)
-        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        output = audit_output(node.status, saved)
         if isinstance(output, AuditOutput) and output.run_status == "incomplete":
             reason = " ".join((output.incomplete_reason or "no reason given").split())
             typer.echo(visible(f"Audit node {node.node_id} ended incomplete: {reason}"))
@@ -36,7 +51,7 @@ def print_incomplete(store: LocalRunStore, run: Run) -> None:
 def print_open_work(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         saved = store.read_node_result(run.id, node.node_id)
-        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        output = audit_output(node.status, saved)
         if not isinstance(output, AuditOutput) or output.open_work is None:
             continue
         work = output.open_work
@@ -56,7 +71,7 @@ def print_open_work(store: LocalRunStore, run: Run) -> None:
 def print_model_retries(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         saved = store.read_node_result(run.id, node.node_id)
-        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        output = audit_output(node.status, saved)
         if isinstance(output, AuditOutput) and output.model_retries:
             typer.echo(
                 visible(f"Model retries of audit node {node.node_id}: {output.model_retries}")
@@ -66,7 +81,7 @@ def print_model_retries(store: LocalRunStore, run: Run) -> None:
 def print_coverage_critics(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         saved = store.read_node_result(run.id, node.node_id)
-        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        output = audit_output(node.status, saved)
         if isinstance(output, AuditOutput) and output.coverage_critic is not None:
             critic = output.coverage_critic
             typer.echo(
@@ -81,7 +96,7 @@ def print_coverage_critics(store: LocalRunStore, run: Run) -> None:
 def print_hunting_limits(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
         saved = store.read_node_result(run.id, node.node_id)
-        output = parse_result(saved) if node.status is NodeStatus.SUCCEEDED and saved else None
+        output = audit_output(node.status, saved)
         if isinstance(output, AuditOutput) and output.hunting is not None:
             limit = output.hunting
             typer.echo(
@@ -101,7 +116,7 @@ def plural_minutes(minutes: float) -> str:
 
 def print_reports(store: LocalRunStore, run: Run) -> None:
     for node in _audit_nodes(store, run):
-        if node.status is not NodeStatus.SUCCEEDED:
+        if not has_audit_output(node.status, store.read_node_result(run.id, node.node_id)):
             continue
         folder = store.node_output(run.id, node.node_id)
         report = None if folder is None else folder / REPORT_FILE
@@ -142,7 +157,7 @@ def export_output_folder(store: LocalRunStore, run: Run, destination: Path) -> N
         )
     [node] = nodes
     folder = store.node_output(run.id, node.node_id)
-    if node.status is not NodeStatus.SUCCEEDED:
+    if not has_audit_output(node.status, store.read_node_result(run.id, node.node_id)):
         kept = (
             "it has no output folder"
             if folder is None

@@ -21,6 +21,7 @@ from muninn.adapters.spend_book import LocalSpendBook
 from muninn.cli.audit_output import (
     audit_without_findings,
     export_output_folder,
+    kept_audit,
     print_coverage_critics,
     print_hunting_limits,
     print_incomplete,
@@ -462,12 +463,17 @@ def _progress() -> RunProgress:
 
 def _finish(store: LocalRunStore, run: Run) -> None:
     _print_run(store, run)
-    if run.status is RunStatus.FAILED:
+    if run.status not in (RunStatus.FAILED, RunStatus.STOPPED):
+        return
+    if kept_audit(store, run):
+        typer.echo(
+            "\nThe audit kept its result as incomplete, and a resume would erase it. "
+            "Start a new run for a full audit.",
+            err=True,
+        )
+    else:
         typer.echo(f"\nResume with: muninn run resume {run.id}", err=True)
-        raise typer.Exit(1)
-    if run.status is RunStatus.STOPPED:
-        typer.echo(f"\nResume with: muninn run resume {run.id}", err=True)
-        raise typer.Exit(INTERRUPTED_EXIT_CODE)
+    raise typer.Exit(1 if run.status is RunStatus.FAILED else INTERRUPTED_EXIT_CODE)
 
 
 def _print_run(store: LocalRunStore, run: Run) -> None:

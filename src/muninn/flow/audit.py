@@ -448,6 +448,7 @@ def run_audit(  # noqa: PLR0913
     scripts: SkillScripts,
     transcript: Transcript,
     save_subagent: Callable[[SubagentRun], None],
+    keep: Callable[[AuditOutput], None],
     clock: Callable[[], float] = time.monotonic,
 ) -> AuditOutput:
     """Run the main agent until it stops, then check the output folder it wrote.
@@ -463,9 +464,11 @@ def run_audit(  # noqa: PLR0913
     fingerprint with no record and a missing architecture.md are not problems of the check.
 
     A model call that fails, a usage limit, the budget or the spending cap can stop the main
-    conversation. muninn then ends the audit as incomplete from what the output folder holds, when
-    the check has no problem and there is something to keep: see `_kept_check`. Otherwise the error
-    ends the node as it does for every other error.
+    conversation. When the check has no problem and there is something to keep (see
+    `_kept_check`), muninn builds the result of an audit that ended as incomplete from what the
+    output folder holds, hands it to `keep`, and raises the error that stopped the conversation, so
+    the node and the run end as they do for every other error. An error of `keep` does not replace
+    it. Otherwise nothing is kept and the error is raised as it is.
 
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
@@ -498,6 +501,22 @@ def run_audit(  # noqa: PLR0913
             tools += hunters.tools()
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
     ended = _conversed(task, conversation, folders, scripts, subagents, watch)
+    if ended.error is None:
+        return _audit_output(ended, folders, task.output, subagents, hunting, ledger, transcript)
+    with contextlib.suppress(Exception):
+        keep(_audit_output(ended, folders, task.output, subagents, hunting, ledger, transcript))
+    raise ended.error
+
+
+def _audit_output(  # noqa: PLR0913
+    ended: "_Ended",
+    folders: Folders,
+    output: Path,
+    subagents: "_Subagents",
+    hunting: HuntingTime | None,
+    ledger: LedgerTools | None,
+    transcript: Transcript,
+) -> AuditOutput:
     check = ended.check
     if check.problems or check.run_status is None:
         raise AuditOutputRefusedError(check.problems)
@@ -514,24 +533,26 @@ def run_audit(  # noqa: PLR0913
         subagents=subagents.started,
         ledger=check.ledger,
         findings=check.findings,
-        files=_files(task.output),
+        files=_files(output),
         coverage_critic=ended.coverage,
         open_work=ended.open_work,
         hunting=hunting_result,
         model_retries=transcript.model_retries,
-        stopped_by=ended.stopped_by,
+        stopped_by=None
+        if ended.error is None
+        else (str(ended.error).splitlines() or [""])[0][:MAX_ERROR_CHARACTERS],
     )
 
 
 @dataclass(frozen=True, slots=True)
 class _Ended:
     """How the main conversation ended: the last check, what the critic said last, the work rounds
-    and, for an audit that muninn closed after an error, that error's first line."""
+    and, for an audit that an error stopped and muninn will keep, that error."""
 
     check: AuditCheck
     coverage: CoverageCritic | None = None
     open_work: OpenWorkRounds | None = None
-    stopped_by: str | None = None
+    error: Exception | None = None
 
 
 def _conversed(  # noqa: PLR0913
@@ -555,7 +576,7 @@ def _conversed(  # noqa: PLR0913
         kept = _kept_check(error, task.output, folders, scripts, subagents, watch)
         if kept is None:
             raise
-        return _Ended(kept, stopped_by=(str(error).splitlines() or [""])[0][:MAX_ERROR_CHARACTERS])
+        return _Ended(kept, error=error)
 
 
 def _stop_reason(error: Exception) -> str:
@@ -570,15 +591,15 @@ def _kept_check(  # noqa: PLR0913
     subagents: "_Subagents",
     watch: _ReportWatch | None,
 ) -> AuditCheck | None:
-    """End an audit whose main conversation `error` stopped, from what the output folder holds.
+    """Check an audit whose main conversation `error` stopped, for the result to keep.
 
     The folder must hold work to keep: see `_holds_work`. Then the state in run-metadata.json is
     set to incomplete with the reason of the error, unless the file says incomplete with a reason
     already, and the output check runs once, as at any stop of the main agent. Its verdict is
-    returned when it has no problem. The result is None, and `error` stays the end of the audit,
-    when a step cannot be done: the metadata cannot be read, the audit has nothing to keep, the
-    state cannot be set, a validator could not run, or the check finds a problem. An audit with
-    nothing to keep leaves the folder as it was. No error of these steps replaces `error`."""
+    returned when it has no problem. The result is None, and nothing is kept, when a step cannot be
+    done: the metadata cannot be read, the audit has nothing to keep, the state cannot be set, a
+    validator could not run, or the check finds a problem. An audit with nothing to keep leaves the
+    folder as it was. No error of these steps replaces `error`."""
     try:
         status, reason = read_run_state(output)
         if status is None or not _holds_work(output):
