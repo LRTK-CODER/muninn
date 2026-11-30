@@ -11,6 +11,7 @@ from rich.table import Table
 from benchmarks.scoring.runs import human_nodes
 from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.audit_output import kept_audit
+from muninn.cli.common import visible
 from muninn.cli.flow_changes import stored_flow
 from muninn.cli.run import open_engine
 from muninn.core.errors import FlowLoadError, RunNotFoundError, RunNotResumableError
@@ -195,29 +196,7 @@ def advance(  # noqa: PLR0913
     try:
         run = begin()
         for waited in range(1, MAX_RESUMES + 1):
-            if run.status is not RunStatus.STOPPED or run.stop_reason == INTERRUPTED:
-                break
-            if _stopped_by_cap(name, run):
-                break
-            if kept_audit(store, run):
-                typer.echo(
-                    f"{name}: run {run.id} was stopped and its audit kept its result, so it "
-                    "cannot be resumed. The scan stops here. The case needs a new run: bench scan "
-                    "with --again, or bench rerun with a new --as label.",
-                    err=True,
-                )
-                break
-            waits_left = MAX_RESUMES - waited + 1
-            reset = limits.resets_at
-            if reset is not None and reset > utcnow() + timedelta(
-                seconds=waits_left * WAIT_SECONDS
-            ):
-                typer.echo(
-                    f"{name}: {run.stop_reason}. Access comes back at "
-                    f"{reset.astimezone():%Y-%m-%d %H:%M %Z}, later than the scan would wait. "
-                    "The scan stops here; scan again after that time.",
-                    err=True,
-                )
+            if _scan_stops(store, name, run, limits, MAX_RESUMES - waited + 1):
                 break
             typer.echo(
                 f"{name}: usage limit, waiting {WAIT_SECONDS // 60} minutes "
@@ -236,7 +215,7 @@ def advance(  # noqa: PLR0913
                 )
             run = _resume(store, provider, run.id, limits)
         else:
-            _stopped_by_cap(name, run)
+            _scan_stops(store, name, run, limits, 0)
     except (FlowLoadError, RunNotFoundError, RunNotResumableError) as error:
         typer.echo(f"{name}: {error}", err=True)
         return CaseScan(name, ScanResult.FAILED, previous, action)
@@ -245,6 +224,33 @@ def advance(  # noqa: PLR0913
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _scan_stops(
+    store: LocalRunStore, name: str, run: Run, limits: LimitWatch, waits_left: int
+) -> bool:
+    if run.status is not RunStatus.STOPPED or run.stop_reason == INTERRUPTED:
+        return True
+    if _stopped_by_cap(name, run):
+        return True
+    if kept_audit(store, run):
+        typer.echo(
+            f"{name}: run {run.id} was stopped and its audit kept its result, so it "
+            "cannot be resumed. The scan stops here. The case needs a new run: bench scan "
+            "with --again, or bench rerun with a new --as label.",
+            err=True,
+        )
+        return True
+    reset = limits.resets_at
+    if reset is not None and reset > utcnow() + timedelta(seconds=waits_left * WAIT_SECONDS):
+        typer.echo(
+            visible(f"{name}: {run.stop_reason}")
+            + f". Access comes back at {reset.astimezone():%Y-%m-%d %H:%M %Z}, later than the "
+            "scan would wait. The scan stops here; scan again after that time.",
+            err=True,
+        )
+        return True
+    return False
 
 
 def _stopped_by_cap(name: str, run: Run) -> bool:
