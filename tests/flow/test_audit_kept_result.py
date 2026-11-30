@@ -472,7 +472,7 @@ def test_an_audit_that_says_complete_and_is_stopped_in_the_stop_gate_keeps_incom
 
     result = assert_kept(env, run, "model_call_failed")
     assert result.stopped_by == CALL_FAILED
-    assert (result.coverage_critic, result.open_work) == (None, None)
+    assert result.coverage_critic is None
     assert metadata_text(env, run) == (
         '{"run_status": "incomplete", "incomplete_reason": "model_call_failed"}'
     )
@@ -690,3 +690,51 @@ def test_a_rerun_from_the_audit_node_of_a_kept_run_audits_again_in_a_new_run(env
     assert again.status is RunStatus.SUCCEEDED, again.stop_reason
     assert env.store.read_node_result(again.id, "audit") != before["result"]
     assert held_by(env, run) == before
+
+
+def test_a_failed_call_before_the_gate_keeps_the_open_work_with_no_round_sent(env: Env) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = hunted_then(raises(ModelCallError(CALL_FAILED)))
+
+    run = env.start(critic_rounds=1, bookkeeping="muninn")
+
+    result = assert_kept(env, run, "model_call_failed", CALL_FAILED)
+    assert result.open_work is not None
+    assert result.open_work.model_dump() == {
+        "rounds": 0,
+        "unfinished_units": 2,
+        "unrecorded_fingerprints": 0,
+        "missing": [],
+        "stale_report": False,
+    }
+    shown = runner_cli.invoke(app, ["run", "show", run.id])
+    assert (
+        "Open work of audit node audit: 0 work rounds sent, at the end 2 units with no result"
+        in shown.output
+    )
+
+
+def test_a_failed_call_in_the_gate_keeps_the_rounds_muninn_sent_before_it(env: Env) -> None:
+    env.script.main = [
+        three_spawns,
+        lambda messages: output_writes(valid_records(), COMPLETE, hunter=False),
+        lambda messages: text("done"),
+        raises(ModelCallError(CALL_FAILED)),
+    ]
+
+    run = env.start(critic_rounds=1)
+
+    result = assert_kept(env, run, "model_call_failed", CALL_FAILED)
+    assert result.open_work is not None
+    assert result.open_work.rounds == 1
+
+
+def test_an_audit_without_the_stop_gate_keeps_a_result_with_no_open_work(env: Env) -> None:
+    env.script.sub = hunter_sub
+    env.script.main = hunted_then(raises(ModelCallError(CALL_FAILED)))
+
+    run = env.start(bookkeeping="muninn")
+
+    result = assert_kept(env, run, "model_call_failed", CALL_FAILED)
+    assert ledger_of_run(env, run)[UNIT_IDS[1]]["status"] == "planned"
+    assert result.open_work is None
