@@ -632,6 +632,9 @@ class NoCalls:
     def cost_unknown(self, conversation: str) -> None:
         pass
 
+    def declined(self, conversation: str, source: CallSource, error: ModelCallError) -> None:
+        pass
+
     def replied(self, conversation: str, reply: ToolMessage) -> None:
         pass
 

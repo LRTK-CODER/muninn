@@ -13,14 +13,20 @@ OPENAI_PATH = "/v1/responses"
 
 
 def anthropic_reply(
-    args: dict[str, Any], *, input_tokens: int = 10, cache_read: int = 90, output_tokens: int = 5
+    args: dict[str, Any],
+    *,
+    input_tokens: int = 10,
+    cache_read: int = 90,
+    output_tokens: int = 5,
+    tool: str = "Answer",
+    call_id: str = "toolu_1",
 ) -> Reply:
     body = {
         "id": "msg_1",
         "type": "message",
         "role": "assistant",
         "model": "claude-fake",
-        "content": [{"type": "tool_use", "id": "toolu_1", "name": "Answer", "input": args}],
+        "content": [{"type": "tool_use", "id": call_id, "name": tool, "input": args}],
         "stop_reason": "tool_use",
         "stop_sequence": None,
         "usage": {
@@ -64,6 +70,46 @@ def anthropic_text_reply_with_usage(text: str, usage: Any) -> Reply:
     return Reply(200, json.dumps(body).encode(), "application/json")
 
 
+DECLINED_DETAILS = {
+    "type": "refusal",
+    "category": "cyber",
+    "explanation": "The request was declined by a safety classifier.",
+}
+
+
+def anthropic_declined_reply(
+    details: Any = DECLINED_DETAILS,
+    *,
+    content: list[dict[str, Any]] | None = None,
+    usage: Any = None,
+) -> Reply:
+    """A reply the API declined: an HTTP 200 with `stop_reason: refusal`. `details` is the
+    `stop_details` object, None for a null one, ABSENT for a reply that has no such key."""
+    body = {
+        "id": "msg_3",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-fake",
+        "content": content or [],
+        "stop_reason": "refusal",
+        "stop_sequence": None,
+        "stop_details": details,
+        "usage": {
+            "input_tokens": 12,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 3,
+        }
+        if usage is None
+        else usage,
+    }
+    if details is ABSENT:
+        del body["stop_details"]
+    if usage is ABSENT:
+        del body["usage"]
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
 def openai_reply(
     args: dict[str, Any], *, prompt_tokens: int = 100, cached: int = 90, output_tokens: int = 5
 ) -> Reply:
@@ -103,6 +149,32 @@ def openai_text_reply(text: str) -> Reply:
     }
     body = {
         "id": "resp_2",
+        "object": "response",
+        "created_at": 1,
+        "status": "completed",
+        "model": "gpt-fake",
+        "output": [message],
+        "usage": {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15,
+        },
+    }
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
+def openai_refusal_reply(refusal: str) -> Reply:
+    message = {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "refusal", "refusal": refusal}],
+    }
+    body = {
+        "id": "resp_4",
         "object": "response",
         "created_at": 1,
         "status": "completed",
