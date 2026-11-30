@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -27,6 +28,10 @@ from muninn.flow.ports import ChatModel, StructuredOutput
 
 DEFAULT_TIMEOUT = 600.0
 UNAUTHORIZED = 401
+_ACCOUNT_LIMIT_WORDS = "You have reached your specified API usage limits"
+_ACCESS_COMES_BACK = re.compile(
+    r"You will regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC"
+)
 
 
 def _translate(error: Exception, variable: str) -> Exception:
@@ -36,6 +41,8 @@ def _translate(error: Exception, variable: str) -> Exception:
             f"the API rejected the key; check {variable} or the saved key "
             "(replace it with `muninn auth login <provider>`)"
         )
+    if (limit := _account_limit_message(error)) is not None:
+        return _account_limit(limit, _request_id(error))
     message = getattr(error, "message", None) or str(error)
     if status == httpx.codes.TOO_MANY_REQUESTS:
         resets_at = _retry_after(getattr(error, "response", None))
@@ -47,6 +54,45 @@ def _translate(error: Exception, variable: str) -> Exception:
     if status is not None:
         return ModelCallError(f"the API returned status {status}: {message}")
     return ModelCallError(f"API call failed: {message}")
+
+
+def _account_limit_message(error: Exception) -> str | None:
+    """The message the Anthropic API gave for the error, when it holds the words of the account
+    limit. The client's own `message` holds the whole body, so the body's `error` object is read."""
+    if not isinstance(error, anthropic.APIStatusError) or not isinstance(error.body, dict):
+        return None
+    detail = error.body.get("error")
+    message = detail.get("message") if isinstance(detail, dict) else None
+    return message if isinstance(message, str) and _ACCOUNT_LIMIT_WORDS in message else None
+
+
+def _request_id(error: Exception) -> str | None:
+    body = getattr(error, "body", None)
+    request_id = body.get("request_id") if isinstance(body, dict) else None
+    if isinstance(request_id, str):
+        return request_id
+    from_header = getattr(error, "request_id", None)
+    return from_header if isinstance(from_header, str) else None
+
+
+def _account_limit(message: str, request_id: str | None) -> UsageLimitError:
+    """The Anthropic API answers a reached account limit with a status 400 that carries no code and
+    no header for it, so the words of the reply are the only mark, whatever its status."""
+    found = _ACCESS_COMES_BACK.search(message)
+    try:
+        resets_at = (
+            datetime.strptime(f"{found[1]} {found[2]}", "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
+            if found
+            else None
+        )
+    except ValueError:
+        resets_at = None
+    text = "the Anthropic account reached its usage limit"
+    if resets_at is not None:
+        text += f"; access comes back at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}"
+    if request_id is not None:
+        text += f" (request {request_id})"
+    return UsageLimitError(text, resets_at)
 
 
 def _retry_after(response: httpx.Response | None) -> datetime | None:

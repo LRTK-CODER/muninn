@@ -1,6 +1,7 @@
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,14 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from typer.testing import CliRunner
 
 from demo import SCHEMAS, create_project, demo_model, write_flow
-from fake_api import ABSENT, anthropic_text_reply, anthropic_text_reply_with_usage, fake_api
+from fake_api import (
+    ABSENT,
+    REQUEST_ID,
+    anthropic_text_reply,
+    anthropic_text_reply_with_usage,
+    fake_api,
+    invalid_request_reply,
+)
 from fake_codex import Reply
 from fakes import FakeProvider, ScriptedChatModel, chat_for
 from muninn.adapters.api import ApiProvider
@@ -289,3 +297,65 @@ def test_an_anthropic_reply_that_gives_no_token_counts_leaves_a_line_of_unknown_
     assert amounts[0] is None, "the reply with no token counts has a line with no amount"
     assert amounts[1:] == [pytest.approx(10 * 0.001 + 5 * 0.002)], "the next reply has its amount"
     assert "1 reply of unknown cost" in status()
+
+
+ACCOUNT_LIMIT = (
+    "You have reached your specified API usage limits. "
+    "You will regain access on 2026-12-01 at 00:00 UTC."
+)
+
+
+def run_that_meets_the_usage_limit_of_an_anthropic_account(
+    muninn_home: Path, tmp_path: Path, reply: Reply
+) -> tuple[Run, int]:
+    store = LocalRunStore(muninn_home)
+    project = create_project(store, tmp_path)
+    flow = write_flow_of_the_first_node(tmp_path / "flow", "anthropic:model-fake")
+    with fake_api() as server, open_checkpointer(muninn_home) as saver:
+        server.replies.append(reply)
+        api = ApiProvider(
+            "anthropic",
+            home=muninn_home,
+            environ={"ANTHROPIC_API_KEY": "not-a-real-key"},
+            base_url=server.url,
+        )
+        engine = Engine(
+            store,
+            ProviderTable({"anthropic": api}),
+            saver,
+            SCHEMAS,
+            prices={"model-fake": Price(Rates(input=0.001, cached_input=0.001, output=0.002))},
+            spend_book=LocalSpendBook(muninn_home),
+        )
+
+        run = engine.start(project, load_flow(flow, SCHEMAS))
+
+        return run, len(server.requests)
+
+
+def test_a_run_that_meets_the_usage_limit_of_an_anthropic_account_stops_with_the_time(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    run, asked = run_that_meets_the_usage_limit_of_an_anthropic_account(
+        muninn_home, tmp_path, invalid_request_reply(ACCOUNT_LIMIT)
+    )
+
+    resets_at = datetime(2026, 12, 1, tzinfo=UTC).astimezone()
+    assert run.status is RunStatus.STOPPED, run.stop_reason
+    assert run.stop_reason is not None
+    assert "usage limit" in run.stop_reason
+    assert f"{resets_at:%Y-%m-%d %H:%M %Z}" in run.stop_reason
+    assert asked == 1
+    assert [line for line in lines(muninn_home) if line[2] is None] == []
+
+
+def test_a_run_that_meets_the_usage_limit_of_an_anthropic_account_stops_with_the_request_id(
+    muninn_home: Path, tmp_path: Path
+) -> None:
+    run, _ = run_that_meets_the_usage_limit_of_an_anthropic_account(
+        muninn_home, tmp_path, invalid_request_reply(ACCOUNT_LIMIT)
+    )
+
+    assert run.status is RunStatus.STOPPED, run.stop_reason
+    assert run.stop_reason is not None
+    assert REQUEST_ID in run.stop_reason

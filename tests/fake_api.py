@@ -214,6 +214,21 @@ def failure_reply(
     return Reply(status, json.dumps(body).encode(), "application/json", headers or {})
 
 
+REQUEST_ID = "req_011CZfakefakefakefakefake"
+
+
+def invalid_request_reply(
+    message: str, status: int = 400, request_id: str | None = REQUEST_ID
+) -> Reply:
+    body: dict[str, Any] = {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": message},
+    }
+    if request_id is not None:
+        body["request_id"] = request_id
+    return Reply(status, json.dumps(body).encode(), "application/json")
+
+
 @dataclass
 class FakeApi:
     """A local stand-in for the Anthropic and OpenAI chat endpoints."""
