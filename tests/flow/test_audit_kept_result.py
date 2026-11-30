@@ -25,6 +25,7 @@ from test_running_audit_nodes import (
     seeded_three,
     spawn,
     three_spawns,
+    valid_output_writes,
 )
 from test_running_audit_nodes import env as env
 from typer.testing import CliRunner
@@ -47,6 +48,7 @@ from muninn.core.errors import (
     SpendCapReachedError,
     UsageLimitError,
 )
+from muninn.core.flow import AgentNode, AuditNode, Flow
 from muninn.core.models import NodeStatus, Run, RunStatus
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_path
@@ -500,6 +502,10 @@ NOT_RESUMABLE = (
     "node 'audit' of run {run} was stopped and kept its result as incomplete, and a resume "
     "would erase it. Start a new run for a full audit."
 )
+NOT_RERUNNABLE = (
+    "node 'audit' of run {run} was stopped and kept its result as incomplete, so no later node "
+    "runs from it. Rerun from 'audit' or start a new run."
+)
 
 
 def kept_after_a_usage_limit(env: Env) -> Run:
@@ -523,7 +529,7 @@ def held_by(env: Env, run: Run) -> dict[str, Any]:
             if path.is_file()
         },
         "result": env.store.read_node_result(run.id, "audit"),
-        "node": env.node(run),
+        "nodes": env.store.list_node_runs(run.id),
         "run": env.store.get_run(run.id),
     }
 
@@ -603,3 +609,84 @@ def test_run_export_audit_copies_the_folder_of_a_kept_result(env: Env, tmp_path:
     copied = {path.name: path.read_bytes() for path in destination.iterdir()}
     assert copied == {path.name: path.read_bytes() for path in folder.iterdir()}
     assert "REPORT.md" in copied
+
+
+def kept_before_a_report_node(env: Env) -> tuple[Flow, Run]:
+    env.script.main = output_then(AT_WORK, raises(UsageLimitError(USAGE_LIMIT)))
+    flow = env.flow(4, None, REPORT_NODE)
+    run = env.engine().start(env.project, flow)
+    rows = {row.node_id: row.status for row in env.store.list_node_runs(run.id)}
+    assert rows["audit"] is NodeStatus.FAILED
+    assert (run.status, run.stop_reason) == (RunStatus.STOPPED, USAGE_LIMIT)
+    assert audit_result(env, run).incomplete_reason == "usage_limit_reached"
+    return flow, run
+
+
+def write_flow_files(directory: Path, flow: Flow) -> Path:
+    directory.mkdir()
+    audit, report = flow.nodes
+    assert isinstance(audit, AuditNode)
+    assert isinstance(report, AgentNode)
+    (directory / "task.md").write_text(audit.task, encoding="utf-8")
+    (directory / "report.md").write_text(report.prompt, encoding="utf-8")
+    path = directory / "flow.yaml"
+    path.write_text(
+        f"name: audit\nmodel: {flow.model}\nnodes:\n"
+        f"  - {{id: audit, kind: audit, model: {audit.model}, skill: security-audit, "
+        "task: task.md, max_subagents: 4}\n"
+        "  - {id: report, kind: agent, prompt: report.md, output: findings}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_rerun_from_a_node_after_a_kept_audit_is_refused_and_changes_nothing(env: Env) -> None:
+    flow, run = kept_before_a_report_node(env)
+    before = held_by(env, run)
+    made = len(env.model.requests)
+
+    with pytest.raises(RunNotResumableError) as refused:
+        env.engine().rerun(run.id, flow, "report")
+
+    assert str(refused.value) == NOT_RERUNNABLE.format(run=run.id)
+    assert len(env.model.requests) == made
+    assert env.requests("report") == []
+    assert [row.id for row in env.store.list_runs()] == [run.id]
+    assert held_by(env, run) == before
+
+
+def test_run_rerun_from_a_node_after_a_kept_audit_prints_the_message_and_exits_one(
+    env: Env, tmp_path: Path
+) -> None:
+    flow, run = kept_before_a_report_node(env)
+    before = held_by(env, run)
+    made = len(env.model.requests)
+    flow_file = write_flow_files(tmp_path / "rerun-flow", flow)
+
+    rerun = runner_cli.invoke(
+        app,
+        ["run", "rerun", run.id, "--from", "report", "--flow", str(flow_file)],
+        obj={"model_provider": provider_for(env.model)},
+    )
+
+    assert rerun.exit_code == 1, rerun.output
+    assert NOT_RERUNNABLE.format(run=run.id) in " ".join(rerun.output.split())
+    assert "Traceback" not in rerun.output
+    assert len(env.model.requests) == made
+    assert [row.id for row in env.store.list_runs()] == [run.id]
+    assert held_by(env, run) == before
+
+
+def test_a_rerun_from_the_audit_node_of_a_kept_run_audits_again_in_a_new_run(env: Env) -> None:
+    flow, run = kept_before_a_report_node(env)
+    before = held_by(env, run)
+    env.script.main_calls = 0
+    env.script.main = [lambda messages: valid_output_writes()]
+    env.model.answer = lambda messages: {"findings": []}
+
+    again = env.engine().rerun(run.id, flow, "audit")
+
+    assert again.id != run.id
+    assert again.status is RunStatus.SUCCEEDED, again.stop_reason
+    assert env.store.read_node_result(again.id, "audit") != before["result"]
+    assert held_by(env, run) == before
