@@ -436,7 +436,7 @@ def test_before_the_limit_the_gate_runs_the_critic_as_before(env: Env, clock: Cl
 class LateCritic(list[str | Exception]):
     """Critic replies that pass the limit while each of them is being given."""
 
-    def __init__(self, clock: Clock, *replies: str) -> None:
+    def __init__(self, clock: Clock, *replies: str | Exception) -> None:
         super().__init__(replies)
         self.clock = clock
 
