@@ -52,6 +52,7 @@ from muninn.core.flow import AgentNode, AuditNode, Flow
 from muninn.core.models import NodeStatus, Run, RunStatus
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_path
+from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.ledger_tools import LedgerTools
 
 runner_cli = CliRunner()
@@ -170,6 +171,26 @@ def test_a_failed_call_after_work_keeps_what_it_holds_and_fails_the_run(env: Env
     assert result.subagents == 3
     assert result.files == ["coverage-ledger.json", "findings.json", "run-metadata.json"]
     assert metadata_text(env, run) == KEPT_AS_WRITTEN
+
+
+def test_a_declined_call_of_the_main_agent_after_work_fails_the_run_and_keeps_the_result(
+    env: Env,
+) -> None:
+    message = "the model declined the request (category cyber): The request was declined."
+    declined = ModelDeclinedError(
+        AIMessage(
+            content="",
+            usage_metadata={"input_tokens": 100, "output_tokens": 4, "total_tokens": 104},
+        ),
+        "cyber",
+        "The request was declined.",
+    )
+    env.script.main = output_then(AT_WORK, raises(declined))
+
+    run = env.start()
+
+    result = assert_kept(env, run, "model_call_failed", message)
+    assert result.stopped_by == message
 
 
 def test_a_failed_call_after_a_finished_unit_keeps_the_ledger_of_muninn(env: Env) -> None:
