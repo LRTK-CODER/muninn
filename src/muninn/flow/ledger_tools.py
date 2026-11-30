@@ -55,6 +55,7 @@ from muninn.flow.hunting import (
     HUNTING_TIME_OVER,
     HuntingTime,
     deferred_by_the_limit,
+    deferred_for,
     is_deferred_for_the_limit,
 )
 from muninn.flow.ports import SkillScripts
@@ -480,6 +481,26 @@ class LedgerTools:
         self._change_ledger(make)
         self.defer_after_limit()
         return released
+
+    def defer_declined(self, coverage_ids: Sequence[str], agent_id: str, reason: str) -> list[str]:
+        """Defer the units that are still in_progress with `agent_id`, with no owner and `reason`
+        as their only reason, in one change of the ledger. Returns their handles. Unlike a unit
+        planned again, a deferred unit is not given to another hunter by muninn."""
+        deferred: list[str] = []
+
+        def make(old: list[Unit], table: HandleTable) -> _Change:
+            now = {
+                coverage_id: deferred_for(unit, reason)
+                for unit in old
+                if (coverage_id := unit["coverage_id"]) in coverage_ids
+                and unit.get("status") == "in_progress"
+                and unit.get("agent_id") == agent_id
+            }
+            deferred.extend(table.handle(coverage_id) or "?" for coverage_id in now)
+            return _Change(_replaced(old, now), table, "")
+
+        self._change_ledger(make)
+        return deferred
 
     def defer_unstarted(self, owners: Mapping[str, str]) -> int:
         """After the hunting time, defer every unit of `owners` that is still in_progress with the

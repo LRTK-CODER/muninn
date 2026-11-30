@@ -38,6 +38,7 @@ class Kind(StrEnum):
     REFUSED = "refused"
     UNREADABLE = "unreadable"
     FAILED = "failed"
+    DECLINED = "declined"
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +70,7 @@ _STATUS: Mapping[Kind, str] = {
     Kind.REFUSED: "not applied, refused: {reason}",
     Kind.UNREADABLE: "not applied, unreadable: {reason}",
     Kind.FAILED: "failed: {reason}",
+    Kind.DECLINED: "declined by the API: {reason}",
 }
 _NOTES: Mapping[Kind, str] = {
     Kind.REPLACEMENT: (
@@ -79,6 +81,10 @@ _NOTES: Mapping[Kind, str] = {
     Kind.OTHER_FINGERPRINT: (
         "A reply about another fingerprint is applied to nothing. Read it at the path of its "
         "line, as the skill says."
+    ),
+    Kind.DECLINED: (
+        "A verifier the API declined is not run again by muninn: a fresh verifier would be sent "
+        "the same task."
     ),
 }
 _RETRY = (Kind.REFUSED, Kind.UNREADABLE, Kind.FAILED)
@@ -341,13 +347,17 @@ def _read(reply: str | None, kind: ReplyKind) -> _Read | str:
 
 class Started(Protocol):
     """What a sub-agent that muninn started returned: the text for the main agent, and whether it
-    reports a sub-agent that did not start or did not finish."""
+    reports a sub-agent that did not start or did not finish, and whether the API declined its
+    call."""
 
     @property
     def text(self) -> str: ...
 
     @property
     def failed(self) -> bool: ...
+
+    @property
+    def was_declined(self) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -661,7 +671,7 @@ def _failed(ran: _Ran, replies: Replies) -> Outcome:
     return Outcome(
         ran.target.fingerprint,
         ran.agent_id,
-        Kind.FAILED,
+        Kind.DECLINED if ran.started.was_declined else Kind.FAILED,
         reason=_cut(ran.started.text.removeprefix("error: ")),
         path=replies.path_of(ran.agent_id),
     )

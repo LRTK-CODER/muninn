@@ -919,6 +919,10 @@ class _Spawned:
     refused: bool = False
     declined: ModelDeclinedError | None = None
 
+    @property
+    def was_declined(self) -> bool:
+        return self.declined is not None
+
 
 @dataclass(frozen=True, slots=True)
 class _Given:
@@ -940,6 +944,7 @@ class _Start:
     given: _Given | None
     check: ReplyCheck | None = None
     note_hunting: bool = True
+    defer_declined: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1163,9 +1168,15 @@ class _Subagents:
         except ModelCallError as error:
             end(SubagentStatus.FAILED, str(error))
             first_line = (str(error).splitlines() or [""])[0]
-            failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
-            failure += self._released(given)
+            shown_line = first_line[:MAX_ERROR_CHARACTERS]
             declined = error if isinstance(error, ModelDeclinedError) else None
+            if declined is not None and start.defer_declined:
+                failure = f"error: the API declined the call of this hunter: {shown_line}"
+                failure += self._deferred(
+                    given, f"the API declined the call of this hunter: {shown_line}"
+                )
+            else:
+                failure = f"error: the sub-agent failed: {shown_line}" + self._released(given)
             return _Spawned(failure + self._hunting_note(start), failed=True, declined=declined)
         except BaseException as error:
             end(SubagentStatus.FAILED, str(error) or type(error).__name__)
@@ -1226,6 +1237,14 @@ class _Subagents:
             return ""
         handles = self._ledger.release(given.coverage_ids, given.agent_id)
         return f"; {', '.join(handles)} planned again with no owner" if handles else ""
+
+    def _deferred(self, given: _Given | None, reason: str) -> str:
+        if given is None or self._ledger is None:
+            return ""
+        handles = self._ledger.defer_declined(given.coverage_ids, given.agent_id, reason)
+        if not handles:
+            return ""
+        return f"; {', '.join(handles)} deferred, since a new hunter would be sent the same task"
 
     def _converse(
         self,
@@ -1387,7 +1406,16 @@ class _Subagents:
     @staticmethod
     def _started(item: GivenUnit, number: int, message: str) -> _Start:
         given = _Given(item.agent_id, (item.unit.coverage_id,))
-        return _Start("general", message, (), number, item.agent_id, given, note_hunting=False)
+        return _Start(
+            "general",
+            message,
+            (),
+            number,
+            item.agent_id,
+            given,
+            note_hunting=False,
+            defer_declined=True,
+        )
 
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments, for a call that starts several sub-agents with one prompt.

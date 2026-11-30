@@ -122,12 +122,17 @@ def status_after_the_limit(
     return status, reason
 
 
-def deferred_by_the_limit(unit: Unit) -> Unit:
-    """The unit deferred because the hunting time is over: no owner, no evidence, and the reason."""
+def deferred_for(unit: Unit, reason: str) -> Unit:
+    """The unit deferred with one reason: no owner, no evidence, and the reason."""
     deferred = planned_again(unit)
     deferred["status"] = "deferred"
-    deferred["unresolved"] = [HUNTING_TIME_OVER]
+    deferred["unresolved"] = [reason]
     return deferred
+
+
+def deferred_by_the_limit(unit: Unit) -> Unit:
+    """The unit deferred because the hunting time is over: no owner, no evidence, and the reason."""
+    return deferred_for(unit, HUNTING_TIME_OVER)
 
 
 def is_deferred_for_the_limit(unit: Unit) -> bool:
