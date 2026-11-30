@@ -113,3 +113,56 @@ def test_a_limit_that_resets_later_than_the_waits_left_stops_the_scan(
     assert FAR in result.stderr
     [run] = store.list_runs()
     assert run.status is RunStatus.STOPPED
+
+
+def test_a_limit_that_resets_ten_minutes_before_the_last_wait_ends_is_waited_for(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(bench_scan, "utcnow", clock)
+    model.limited.add("AUTH")
+    twelve_waits = timedelta(seconds=bench_scan.MAX_RESUMES * bench_scan.WAIT_SECONDS)
+    model.resets_at = clock.now + twelve_waits - timedelta(minutes=10)
+    slept: list[float] = []
+
+    def lift_limit(seconds: float) -> None:
+        slept.append(seconds)
+        model.limited.clear()
+
+    monkeypatch.setattr(bench_scan, "sleep", lift_limit)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert slept == [20 * 60], "the reset falls into the twelfth wait, so the scan waits"
+    [run] = store.list_runs()
+    assert run.status is RunStatus.SUCCEEDED
+
+
+def test_a_limit_that_resets_ten_minutes_after_the_last_wait_ends_stops_the_scan(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(bench_scan, "utcnow", clock)
+    model.limited.add("AUTH")
+    twelve_waits = timedelta(seconds=bench_scan.MAX_RESUMES * bench_scan.WAIT_SECONDS)
+    model.resets_at = clock.now + twelve_waits + timedelta(minutes=10)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 1, result.output
+    assert sleeps == [], "twelve waits end before the reset, so the scan does not wait"
+    assert FAR in result.stderr
+    [run] = store.list_runs()
+    assert run.status is RunStatus.STOPPED
