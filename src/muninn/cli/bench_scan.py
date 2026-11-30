@@ -10,12 +10,12 @@ from rich.table import Table
 
 from benchmarks.scoring.runs import human_nodes
 from muninn.adapters.run_store import LocalRunStore
+from muninn.cli.audit_output import kept_audit
 from muninn.cli.flow_changes import stored_flow
 from muninn.cli.run import open_engine
 from muninn.core.errors import FlowLoadError, RunNotFoundError, RunNotResumableError
 from muninn.core.flow import Flow, flow_digest, rerun_flow
 from muninn.core.models import Project, Run, RunStatus, chat_mark
-from muninn.core.results import holds_kept_result
 from muninn.core.spend import capped_provider
 from muninn.flow.ports import ModelProvider, RunEvent, UsageLimitReached
 
@@ -199,7 +199,7 @@ def advance(  # noqa: PLR0913
                 break
             if _stopped_by_cap(name, run):
                 break
-            if _kept_result(store, run):
+            if kept_audit(store, run):
                 typer.echo(
                     f"{name}: run {run.id} was stopped and its audit kept its result, so it "
                     "cannot be resumed. The scan stops here; --again starts a new run.",
@@ -244,13 +244,6 @@ def advance(  # noqa: PLR0913
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-def _kept_result(store: LocalRunStore, run: Run) -> bool:
-    return any(
-        holds_kept_result(row.status, store.read_node_result(run.id, row.node_id))
-        for row in store.list_node_runs(run.id)
-    )
 
 
 def _stopped_by_cap(name: str, run: Run) -> bool:
