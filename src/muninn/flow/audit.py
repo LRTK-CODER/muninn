@@ -1113,7 +1113,8 @@ class _Subagents:
     ) -> tuple[str, str | None, str | None]:
         """The sub-agent's final reply, why it is not JSON when it begins like JSON and the agent
         did not fix it in MAX_SEND_BACKS send-backs, and the error of a send-back call that
-        failed. Then the reply is the last one the sub-agent gave. Once muninn has sent a reply
+        failed. Then the reply is the last one the sub-agent gave. A send-back call that the API
+        declined raises ModelDeclinedError instead. Once muninn has sent a reply
         back, every reply must be one JSON value, whatever it begins with.
 
         For a sub-agent that was given units, the reply must be one JSON value from the start,
@@ -1129,6 +1130,8 @@ class _Subagents:
             self._meter.sent_back(spec.name, problem.request)
             try:
                 reply_again = conversation.send(problem.request)
+            except ModelDeclinedError:
+                raise
             except ModelCallError as error:
                 return reply, problem.reason, str(error)
             reply = reply_again
