@@ -1,7 +1,7 @@
 import json
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from audit_fixtures import (
 )
 from fakes import provider_for, text
 from muninn.adapters.node_scripts import NodeSkillScripts
+from muninn.adapters.run_store import LocalRunStore
 from muninn.cli.app import app
 from muninn.core.audit import NOT_RUN, ScriptRun
 from muninn.core.errors import (
@@ -259,6 +260,22 @@ def test_a_budget_reached_inside_a_sub_agent_ends_the_audit_and_frees_the_units_
     time.sleep(0.2)
     assert len(env.model.requests) == made
     assert [thread for thread in threading.enumerate() if thread not in before] == []
+
+
+def test_a_result_that_cannot_be_saved_leaves_the_error_that_stopped_the_audit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses(
+        self: LocalRunStore, run_id: str, node_id: str, result: Mapping[str, object]
+    ) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(LocalRunStore, "write_node_result", refuses)
+    env.script.main = output_then(AT_WORK, raises(ModelCallError(CALL_FAILED)))
+
+    run = env.start()
+
+    assert_failed_as_before(env, run, CALL_FAILED)
 
 
 def test_a_record_of_a_unit_that_was_planned_again_is_work_to_keep(env: Env) -> None:
