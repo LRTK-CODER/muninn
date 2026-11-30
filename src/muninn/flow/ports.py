@@ -1,5 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -209,7 +210,14 @@ class NodeFinished:
     issues: int = 0
 
 
-RunEvent = NodeStarted | NodeProgress | NodeFinished
+@dataclass(frozen=True, slots=True)
+class UsageLimitReached:
+    """A usage limit stopped the run. `resets_at` is when access comes back, if the limit says."""
+
+    resets_at: datetime | None
+
+
+RunEvent = NodeStarted | NodeProgress | NodeFinished | UsageLimitReached
 
 
 RunObserver = Callable[[RunEvent], None]

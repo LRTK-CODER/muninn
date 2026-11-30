@@ -58,7 +58,7 @@ from muninn.core.models import NodeRun, Run, RunStatus, SubagentRun
 from muninn.core.pricing import Price
 from muninn.core.results import Finding, FindingReports, Findings, NodeResult
 from muninn.core.sarif import sarif_log
-from muninn.flow.ports import ModelProvider
+from muninn.flow.ports import ModelProvider, RunEvent, RunObserver, ignore_events
 from muninn.flow.runner import Engine
 
 run_app = typer.Typer(name="run", help="Start, resume, and inspect runs.", no_args_is_help=True)
@@ -431,15 +431,23 @@ def chat_node(  # noqa: PLR0913
 
 @contextmanager
 def open_engine(
-    store: LocalRunStore, provider: ModelProvider, budget: float | None = None
+    store: LocalRunStore,
+    provider: ModelProvider,
+    budget: float | None = None,
+    watch: RunObserver = ignore_events,
 ) -> Iterator[Engine]:
     prices = _prices()
     with open_checkpointer(muninn_home()) as saver, _progress() as progress:
+
+        def observe(event: RunEvent) -> None:
+            progress(event)
+            watch(event)
+
         yield Engine(
             store,
             provider,
             saver,
-            observer=progress,
+            observer=observe,
             tool_runner=DockerToolRunner(on_pull=_announce_pull),
             prices=prices,
             budget=budget,

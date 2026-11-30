@@ -22,7 +22,7 @@ from muninn.core.flow import load_flow
 from muninn.core.models import Billing, NodeStatus, Project, Run, RunStatus
 from muninn.core.results import NodeResult
 from muninn.core.usage import Usage, UsageWindow
-from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent
+from muninn.flow.ports import NodeFinished, NodeProgress, NodeStarted, RunEvent, UsageLimitReached
 from muninn.flow.runner import Engine
 from sample_prices import sample_prices
 
@@ -497,9 +497,42 @@ def test_a_node_stopped_by_a_usage_limit_still_reports_the_usage(env: Env) -> No
     run = engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
 
     assert run.status is RunStatus.STOPPED
-    failure = events[-1]
-    assert isinstance(failure, NodeFinished)
+    [failure] = [event for event in events if isinstance(event, NodeFinished)][-1:]
     assert failure.usage == (window,)
+
+
+def test_a_run_stopped_by_a_usage_limit_tells_the_observer_when_access_comes_back(
+    env: Env,
+) -> None:
+    events: list[RunEvent] = []
+    engine = replace(env.engine, observer=events.append)
+    env.model.limited.add("AUTH")
+    env.model.resets_at = RESETS_AT
+
+    run = engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    assert run.status is RunStatus.STOPPED
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [
+        UsageLimitReached(RESETS_AT)
+    ]
+
+
+def test_an_observer_told_of_a_usage_limit_already_finds_the_run_stopped(env: Env) -> None:
+    seen: list[Run] = []
+
+    def observe(event: RunEvent) -> None:
+        if isinstance(event, UsageLimitReached):
+            seen.extend(env.store.list_runs())
+
+    engine = replace(env.engine, observer=observe)
+    env.model.limited.add("AUTH")
+    env.model.resets_at = RESETS_AT
+
+    engine.start(env.project, load_flow(env.flow_path, SCHEMAS))
+
+    [told] = seen
+    assert told.status is RunStatus.STOPPED, "the observer found the run still recorded as running"
+    assert told.stop_reason == "usage limit reached for AUTH"
 
 
 def change_prompt(env: Env, name: str, prompt: str) -> None:
