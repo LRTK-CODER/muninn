@@ -175,3 +175,73 @@ def test_a_limit_that_resets_ten_minutes_after_the_last_wait_ends_stops_the_scan
     assert far(resets_at) in result.stderr
     [run] = store.list_runs()
     assert run.status is RunStatus.STOPPED
+
+
+def test_a_limit_that_names_a_far_reset_only_at_the_last_resume_stops_the_scan_with_the_notice(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(bench_scan, "utcnow", clock)
+    model.limited.add("AUTH")
+    slept: list[float] = []
+    resets_at = clock.now + timedelta(days=5)
+
+    def wait(seconds: float) -> None:
+        slept.append(seconds)
+        clock.now += timedelta(seconds=seconds)
+        if len(slept) == bench_scan.MAX_RESUMES:
+            model.resets_at = resets_at
+
+    monkeypatch.setattr(bench_scan, "sleep", wait)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 1, result.output
+    assert slept == [20 * 60] * bench_scan.MAX_RESUMES
+    assert far(resets_at) in result.stderr
+    [run] = store.list_runs()
+    assert run.status is RunStatus.STOPPED
+
+
+def test_a_limit_that_never_names_a_reset_prints_no_far_reset_line_after_the_last_resume(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+) -> None:
+    model.limited.add("AUTH")
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 1, result.output
+    assert sleeps == [20 * 60] * bench_scan.MAX_RESUMES
+    assert "Access comes back" not in result.stderr
+    [run] = store.list_runs()
+    assert run.status is RunStatus.STOPPED
+
+
+def test_the_far_reset_line_writes_out_the_control_characters_of_the_stop_reason(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+) -> None:
+    model.limited.add("AUTH")
+    model.limit_note = " request \x07"
+    model.resets_at = datetime.now(UTC) + timedelta(days=5)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 1, result.output
+    assert sleeps == []
+    assert "\x07" not in result.stderr, "a raw control character reached the terminal"
+    assert "AUTH request \\x07. Access comes back at" in result.stderr

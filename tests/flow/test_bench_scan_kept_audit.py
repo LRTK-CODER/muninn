@@ -66,3 +66,27 @@ def test_a_later_scan_reports_a_run_that_kept_its_result_as_failed_and_goes_on(
     assert scan.run_id == run.id
     assert sleeps == []
     assert NOT_RESUMABLE.format(run=run.id) in " ".join(capsys.readouterr().err.split())
+
+
+def test_a_scan_says_so_when_the_last_resume_is_the_first_to_keep_a_result(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(bench_scan, "sleep", sleeps.append)
+    limited = raises(UsageLimitError(USAGE_LIMIT))
+    env.script.main = [
+        *[limited] * (bench_scan.MAX_RESUMES),
+        *output_then(AT_WORK, limited),
+    ]
+
+    scan = scanned_once(env)
+
+    [run] = env.store.list_runs()
+    assert_kept(env, run, "usage_limit_reached", USAGE_LIMIT, RunStatus.STOPPED)
+    assert sleeps == [20 * 60] * bench_scan.MAX_RESUMES
+    assert scan.result is ScanResult.STOPPED
+    assert (
+        f"demo: run {run.id} was stopped and its audit kept its result, so it cannot be "
+        "resumed. The scan stops here. The case needs a new run: bench scan with --again, "
+        "or bench rerun with a new --as label."
+    ) in capsys.readouterr().err

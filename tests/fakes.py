@@ -62,6 +62,7 @@ class ScriptedChatModel(BaseChatModel):
     failing: set[str] = Field(default_factory=set)
     limited: set[str] = Field(default_factory=set)
     resets_at: datetime | None = None
+    limit_note: str = ""
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
 
     @property
@@ -115,7 +116,9 @@ class ScriptedChatModel(BaseChatModel):
         prompt = messages[0].text
         self.calls.append(prompt)
         if prompt in self.limited:
-            raise UsageLimitError(f"usage limit reached for {prompt}", self.resets_at)
+            raise UsageLimitError(
+                f"usage limit reached for {prompt}{self.limit_note}", self.resets_at
+            )
         if prompt in self.failing:
             raise RuntimeError(f"model unavailable for {prompt}")
 
