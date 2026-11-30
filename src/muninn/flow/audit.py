@@ -61,6 +61,7 @@ from muninn.flow.audit_work import (
     not_closed_problem,
     work_message,
 )
+from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.folders import (
     Attached,
     Attachment,
@@ -720,6 +721,10 @@ class _Meter:
                 transcript.add(_role(received, conversation), received)
             else:
                 transcript.count(received)
+
+    def declined(self, conversation: str, source: CallSource, error: ModelDeclinedError) -> None:
+        with self._lock:
+            self._conversations[conversation].declined(error, source)
 
     def retrying(self, conversation: str, notice: RetryNotice) -> None:
         what = "summarizer call" if notice.source is CallSource.SUMMARIZATION else "model call"

@@ -14,8 +14,8 @@ from muninn.core.checks import Issue, SourceLines, check_result
 from muninn.core.flow import AgentNode
 from muninn.core.models import JsonObject
 from muninn.core.results import NodeResult, ResultInParts, parse_result
-from muninn.flow.failed_calls import may_have_been_billed
-from muninn.flow.ports import StructuredOutput
+from muninn.flow.failed_calls import ModelDeclinedError, may_have_been_billed
+from muninn.flow.ports import CallSource, StructuredOutput
 from muninn.flow.transcript import Transcript
 
 MAX_MODEL_CALLS = 40
@@ -267,6 +267,9 @@ def _call_model(model: Runnable[Any, Any], transcript: Transcript) -> Any:
     transcript.allowance.check()
     try:
         return model.invoke(transcript.messages)
+    except ModelDeclinedError as error:
+        transcript.declined(error, CallSource.AGENT)
+        raise
     except Exception as error:
         if may_have_been_billed(error):
             transcript.forget_cost()

@@ -562,4 +562,8 @@ def _format_message(message: dict[str, Any]) -> str:
     lines = [visible(f"[{message['role']}] {message['content']}").rstrip()]
     for call in message.get("tool_calls", []):
         lines.append(f"  call {visible(call['name'])}({json.dumps(call['args'])})")
+    if (declined := message.get("declined")) is not None:
+        category = f" (category {declined['category']})" if declined.get("category") else ""
+        explanation = f": {declined['explanation']}" if declined.get("explanation") else ""
+        lines.append(visible(f"  declined{category}{explanation}"))
     return "\n".join(lines)

@@ -22,6 +22,7 @@ from muninn.adapters.model_retry import ResponseFailedError
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
+from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.ports import ChatModel, StructuredOutput
 
 DEFAULT_TIMEOUT = 600.0
@@ -82,6 +83,17 @@ def _raise_if_failed_or_unreadable(error: Exception) -> None:
         raise _unreadable(error) from error
 
 
+def _declined(reply: AIMessage) -> ModelDeclinedError:
+    details = reply.response_metadata.get("stop_details")
+    fields = details if isinstance(details, dict) else {}
+    category, explanation = fields.get("category"), fields.get("explanation")
+    return ModelDeclinedError(
+        reply,
+        category if isinstance(category, str) else None,
+        explanation if isinstance(explanation, str) else None,
+    )
+
+
 _PROVIDER_ANSWERED: ContextVar[bool] = ContextVar("provider_answered", default=False)
 
 
@@ -93,7 +105,11 @@ class ApiChatAnthropic(ChatAnthropic):
     belongs to one call, because one model object serves several calls at once.
 
     LangChain's Anthropic model fills a count the reply does not give with zero, so a reply that
-    gives no token counts would be written to the spending book as a reply that cost nothing."""
+    gives no token counts would be written to the spending book as a reply that cost nothing.
+
+    A reply whose stop reason is `refusal` is a declined call, not an empty answer: it raises
+    `ModelDeclinedError`, which carries the reply, and is not mistaken for a reply that could not
+    be read."""
 
     key_variable: ClassVar[str] = "ANTHROPIC_API_KEY"
 
@@ -105,6 +121,9 @@ class ApiChatAnthropic(ChatAnthropic):
             for generation in result.generations:
                 if isinstance(generation.message, AIMessage):
                     generation.message.usage_metadata = None
+        reply = result.generations[0].message
+        if isinstance(reply, AIMessage) and reply.response_metadata.get("stop_reason") == "refusal":
+            raise _declined(reply)
         return result
 
     def _create(self, payload: dict[str, Any]) -> Any:
@@ -121,6 +140,8 @@ class ApiChatAnthropic(ChatAnthropic):
         token = _PROVIDER_ANSWERED.set(False)
         try:
             return super()._generate(*args, **kwargs)
+        except ModelDeclinedError:
+            raise
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
         except Exception as error:
@@ -134,6 +155,8 @@ class ApiChatAnthropic(ChatAnthropic):
         token = _PROVIDER_ANSWERED.set(False)
         try:
             return await super()._agenerate(*args, **kwargs)
+        except ModelDeclinedError:
+            raise
         except _API_ERRORS as error:
             raise _translate(error, self.key_variable) from error
         except Exception as error:
