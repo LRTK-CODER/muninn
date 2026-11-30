@@ -1676,19 +1676,19 @@ class _StopGate:
 
     def _ask(self) -> _CriticReply | None:
         """The critic's reply, or None when the hunting time ended before it gave a readable one.
-        A critic whose call the API declined is not started again: its ModelDeclinedError is
-        raised."""
+        A critic whose call the API declined is not started again: while the hunting time is open
+        its ModelDeclinedError is raised."""
         replies: list[str] = []
         for _ in range(2):
             prompt, attachments = self._request()
             spawned = self._subagents.run("research", prompt, attachments)
-            if spawned.declined is not None:
-                raise spawned.declined
             read = None if spawned.failed else _critic_reply(spawned.text)
             if read is not None:
                 return read
             if self._subagents.hunting_over():
                 return None
+            if spawned.declined is not None:
+                raise spawned.declined
             replies.append(spawned.text)
         last = " ".join(replies[-1].split())[:MAX_UNREADABLE_CHARACTERS]
         raise AuditOutputRefusedError(
