@@ -895,6 +895,8 @@ def _role(message: BaseMessage, conversation: str) -> str:
 def _again(failure: BaseException) -> Exception:
     if isinstance(failure, UsageLimitError):
         return UsageLimitError(str(failure), failure.resets_at)
+    if isinstance(failure, SpendCapReachedError):
+        return SpendCapReachedError(str(failure))
     if isinstance(failure, BudgetReachedError):
         return BudgetReachedError(str(failure))
     return SubagentFailedError(f"stopped because a sub-agent failed: {failure}")
