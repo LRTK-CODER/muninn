@@ -22,6 +22,11 @@ NOT_STARTED = (
     "error: no sub-agent started: the hunting time ended before it started, and muninn deferred "
     "its unit"
 )
+DECLINED_NOTE = (
+    "A unit whose hunter the API declined is deferred with the decline as its reason. muninn does "
+    "not start a hunter for it again; plan it again with update_unit only when the task for it "
+    "changes."
+)
 RETRY_NOTE = (
     "A unit whose hunter failed is planned again with no owner. Call hunt_units again to start a "
     "fresh hunter for each unit that is planned."
@@ -236,8 +241,10 @@ class Hunters:
         tail: list[str] = []
         if refused and hunting is not None:
             tail.append(hunting.refusal())
-        elif not over and any(item.hunted.failed for item in ran):
+        elif not over and any(item.hunted.failed and not item.hunted.was_declined for item in ran):
             tail.append(RETRY_NOTE)
+        if any(item.hunted.was_declined for item in ran):
+            tail.append(DECLINED_NOTE)
         tail += [f"muninn: {note}" for note in notes]
         if hunting is not None and not refused:
             tail.append(hunting.line())

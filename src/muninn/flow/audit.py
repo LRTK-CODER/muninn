@@ -76,7 +76,14 @@ from muninn.flow.folders import (
     write_tools,
 )
 from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, Hunters, refuse_units
-from muninn.flow.hunting import HuntingTime, hunting_notice, status_after_the_limit
+from muninn.flow.hunting import (
+    DECLINED_HUNTER,
+    HuntingTime,
+    declined_hunter_reason,
+    hunting_notice,
+    status_after_a_decline,
+    status_after_the_limit,
+)
 from muninn.flow.ledger_tools import KEPT_FILES, GivenUnit, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
@@ -524,6 +531,9 @@ def _audit_output(  # noqa: PLR0913
     run_status, incomplete_reason = status_after_the_limit(
         check.run_status, check.incomplete_reason, hunting_result
     )
+    run_status, incomplete_reason = status_after_a_decline(
+        run_status, incomplete_reason, 0 if ledger is None else ledger.deferred_for_a_decline()
+    )
     if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
         _write_run_state(folders, run_status, incomplete_reason)
     return AuditOutput(
@@ -919,6 +929,10 @@ class _Spawned:
     refused: bool = False
     declined: ModelDeclinedError | None = None
 
+    @property
+    def was_declined(self) -> bool:
+        return self.declined is not None
+
 
 @dataclass(frozen=True, slots=True)
 class _Given:
@@ -940,6 +954,7 @@ class _Start:
     given: _Given | None
     check: ReplyCheck | None = None
     note_hunting: bool = True
+    defer_declined: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1163,9 +1178,12 @@ class _Subagents:
         except ModelCallError as error:
             end(SubagentStatus.FAILED, str(error))
             first_line = (str(error).splitlines() or [""])[0]
-            failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
-            failure += self._released(given)
+            shown_line = first_line[:MAX_ERROR_CHARACTERS]
             declined = error if isinstance(error, ModelDeclinedError) else None
+            if declined is not None and start.defer_declined:
+                failure = self._deferred_for_a_decline(given, shown_line)
+            else:
+                failure = f"error: the sub-agent failed: {shown_line}" + self._released(given)
             return _Spawned(failure + self._hunting_note(start), failed=True, declined=declined)
         except BaseException as error:
             end(SubagentStatus.FAILED, str(error) or type(error).__name__)
@@ -1226,6 +1244,27 @@ class _Subagents:
             return ""
         handles = self._ledger.release(given.coverage_ids, given.agent_id)
         return f"; {', '.join(handles)} planned again with no owner" if handles else ""
+
+    def _deferred_for_a_decline(self, given: _Given | None, explanation: str) -> str:
+        """The failure line of a declined hunter whose units are deferred. The reason has the
+        provider's explanation when the ledger takes it, and the fixed words alone when it
+        refuses."""
+        reason = declined_hunter_reason(explanation)
+        if given is None or self._ledger is None:
+            return f"error: {reason}"
+        try:
+            handles = self._ledger.defer_declined(given.coverage_ids, given.agent_id, reason)
+        except ValueError:
+            if reason == DECLINED_HUNTER:
+                raise
+            reason = DECLINED_HUNTER
+            handles = self._ledger.defer_declined(given.coverage_ids, given.agent_id, reason)
+        line = f"error: {reason}"
+        if handles:
+            line += (
+                f"; {', '.join(handles)} deferred, since a new hunter would be sent the same task"
+            )
+        return line
 
     def _converse(
         self,
@@ -1387,7 +1426,16 @@ class _Subagents:
     @staticmethod
     def _started(item: GivenUnit, number: int, message: str) -> _Start:
         given = _Given(item.agent_id, (item.unit.coverage_id,))
-        return _Start("general", message, (), number, item.agent_id, given, note_hunting=False)
+        return _Start(
+            "general",
+            message,
+            (),
+            number,
+            item.agent_id,
+            given,
+            note_hunting=False,
+            defer_declined=True,
+        )
 
     def attach(self, attachments: Sequence[Attachment]) -> Attached:
         """The text of the attachments, for a call that starts several sub-agents with one prompt.
@@ -1670,7 +1718,8 @@ class _StopGate:
 
     After the hunting time, muninn runs no critic: with nothing open the gate ends and does not
     change the status. `run_audit` does, once the gate has ended: an audit with a unit deferred
-    for the limit that says complete ends as incomplete (`status_after_the_limit`). A critic whose
+    for the limit or for a declined hunter that says complete ends as incomplete
+    (`status_after_the_limit`, `status_after_a_decline`). A critic whose
     reply comes after the time is over sends nothing back, and one that gave no readable reply is
     not asked again.
 
