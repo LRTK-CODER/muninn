@@ -1,3 +1,5 @@
+import functools
+import itertools
 import json
 import re
 import threading
@@ -848,14 +850,25 @@ def test_the_main_agent_is_told_what_the_two_tools_do(env: Env) -> None:
 def test_two_calls_of_a_verifier_tool_in_one_reply_get_verifiers_with_their_own_ids(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    both_chosen = threading.Barrier(2, timeout=5)
+    second_entered = threading.Event()
+    entries = itertools.count(1)
     original = _Subagents.start_verifier
+    original_call = Verifiers.verify_candidates
 
-    def start_together(self: _Subagents, role: Any, message: str, agent_id: str, check: Any) -> Any:
-        both_chosen.wait()
+    @functools.wraps(original_call)
+    def counted(self: Verifiers, *args: Any, **kwargs: Any) -> str:
+        if next(entries) == 2:
+            second_entered.set()
+        return original_call(self, *args, **kwargs)
+
+    def start_after_both_calls_entered(
+        self: _Subagents, role: Any, message: str, agent_id: str, check: Any
+    ) -> Any:
+        assert second_entered.wait(5), "the second call did not enter"
         return original(self, role, message, agent_id, check)
 
-    monkeypatch.setattr(_Subagents, "start_verifier", start_together)
+    monkeypatch.setattr(Verifiers, "verify_candidates", counted)
+    monkeypatch.setattr(_Subagents, "start_verifier", start_after_both_calls_entered)
     scripted(env)
     both: Turn = lambda messages: calls(  # noqa: E731
         ("verify_candidates", {"prompt": f"{VERIFY}\nCheck.", "fingerprints": [FIRST]}),

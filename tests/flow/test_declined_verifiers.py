@@ -1,5 +1,9 @@
+import functools
+import itertools
 import json
+import threading
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage
@@ -30,6 +34,7 @@ from test_running_audit_nodes import (
     muninn_messages,
     seeded_three,
     stop,
+    tool_outputs,
 )
 from test_running_audit_nodes import env as running_env  # noqa: F401
 from test_verifier_tools import (
@@ -64,9 +69,17 @@ from fakes import text
 from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
 from muninn.flow.audit_check import check_audit_output
+from muninn.flow.replies import Replies
+from muninn.flow.verifiers import Verifiers
 
 NO_VERIFIER_RAN = "verify_candidates: no verifier ran"
 VERIFY_PROMPT = "VERIFY this candidate"
+NEW_STEP = (
+    "Validate the fingerprints listed above as the skill's Phase 3 says: call verify_candidates "
+    "with the verifier's prompt and no fingerprints. It gives each of them to a fresh verifier "
+    "and saves the record of each reply it can apply. Deal with each line of its summary that "
+    "says a reply was not applied. No target code runs here, so no record is confirmed."
+)
 
 
 @pytest.fixture
@@ -466,3 +479,98 @@ def test_a_record_the_main_agent_writes_for_a_declined_candidate_gets_a_record_v
     assert second.splitlines()[0].startswith("verify_records: 3 verifiers ran"), second
     assert "did not start a verifier again" not in second
     assert FIRST in record_verifiers(env), "a candidate decline does not hold back its record"
+
+
+def test_two_calls_in_one_reply_start_no_second_verifier_for_a_declined_candidate(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    count = itertools.count(1)
+    original = Verifiers.verify_candidates
+    saw_the_second_wait: list[bool] = []
+    decides = declining(THIRD)
+
+    @functools.wraps(original)
+    def counted(self: Verifiers, *args: Any, **kwargs: Any) -> str:
+        if next(count) == 2:
+            entered.set()
+        return original(self, *args, **kwargs)
+
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        saw_the_second_wait.append(entered.wait(5))
+        return decides(messages, fingerprint)
+
+    monkeypatch.setattr(Verifiers, "verify_candidates", counted)
+    scripted(env, verifier=answer)
+    both: Turn = lambda messages: calls(  # noqa: E731
+        ("verify_candidates", {"prompt": f"{VERIFY_PROMPT}\nCheck."}),
+        ("verify_candidates", {"prompt": f"{VERIFY_PROMPT}\nCheck."}),
+    )
+
+    run = start_verifiers(env, *hunted(), both, max_subagents=4)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert saw_the_second_wait
+    assert all(saw_the_second_wait), "a verifier waited in vain for the second call"
+    replies = sorted(reply.text for reply in tool_outputs(env.requests("main")[3].messages)[-2:])
+    assert [reply.splitlines()[0] for reply in replies] == [
+        "verify_candidates: 3 verifiers ran: 2 applied, 1 declined",
+        NO_VERIFIER_RAN,
+    ]
+    assert replies[1].splitlines()[1] == left_out(1, THIRD)
+    assert len(started(env, run, "candidate-verifier")) == 3, "the declined candidate got one"
+
+
+@needs_node
+def test_the_work_message_asks_for_the_default_call_for_the_candidates_it_lists(
+    env: Env,
+) -> None:
+    scripted(env, verifier=declining(FIRST))
+
+    run = gated(
+        env,
+        [
+            *hunted(),
+            verify(fingerprints=[FIRST]),
+            writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE),
+            stop,
+            verify(),
+            writes("REPORT.md", metadata=AGENT_COMPLETE),
+        ],
+    )
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_, work] = muninn_messages(env, run)
+    assert SECOND in work
+    assert THIRD in work
+    assert FIRST not in work
+    assert NEW_STEP in work
+    assert "Validate each fingerprint with no record" not in work
+
+
+def test_a_decline_is_remembered_when_another_verifier_of_the_call_raises_an_error(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = Replies.keep
+    asked_for_the_third: list[str] = []
+    decides = declining(THIRD)
+
+    def keep_or_fail(self: Replies, agent_id: str, text: str) -> str:
+        if agent_id == "candidate-verifier-2":
+            raise OSError("the disk is full")
+        return original(self, agent_id, text)
+
+    def answer(messages: Sequence[BaseMessage], fingerprint: str) -> AIMessage:
+        if fingerprint == THIRD:
+            asked_for_the_third.append(fingerprint)
+        return decides(messages, fingerprint)
+
+    monkeypatch.setattr(Replies, "keep", keep_or_fail)
+    scripted(env, verifier=answer)
+
+    run = start_verifiers(env, *hunted(), verify(), verify())
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert reply_to(env, 3).startswith("error:")
+    assert left_out(1, THIRD) in reply_to(env, 4).splitlines()
+    assert asked_for_the_third == [THIRD], "the declined candidate got no second verifier"
