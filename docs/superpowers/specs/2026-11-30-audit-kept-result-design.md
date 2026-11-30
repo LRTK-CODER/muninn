@@ -63,7 +63,7 @@
 1. 남길 것이 있는지 먼저 본다. `findings.json`에 기록이 하나라도 있거나, 장부에 분석을 마친 점검 항목(`covered`, `candidate`, `blocked`)이 하나라도 있어야 한다. 분석 없이 미뤄지거나 빠진 항목(`deferred`, `not_applicable`, `out_of_scope`)은 한 일로 치지 않는다. 남길 것이 없으면 폴더를 건드리지 않는다.
 2. `run-metadata.json`의 `run_status`를 `incomplete`로, `incomplete_reason`을 위 표의 말로 적는다. 결정 0070이 쓰는 `_write_run_state`를 쓴다. 파일이 이미 `incomplete`와 이유를 담고 있으면 건드리지 않는다.
 3. 메인 에이전트가 멈출 때마다 도는 출력 검사를 한 번 돌린다. 분석 제한 시간이 지났으면 끝나지 않은 점검 항목을 미루는 일도 평소처럼 먼저 한다.
-4. 검사에 문제가 없으면 결과(`AuditOutput`)를 만들어 노드의 결과로 저장한다. 결과에는 `run_status`, `incomplete_reason`, 기록 수, 검증 스크립트의 출력, 파일 목록, 분석 제한 시간의 결과가 평소처럼 들어가고, `stopped_by`가 대화를 멈춘 오류의 첫 줄(500자까지)을 담는다.
+4. 검사에 문제가 없으면 결과(`AuditOutput`)를 만들어 노드의 결과로 저장한다. 결과에는 `run_status`, `incomplete_reason`, 기록 수, 검증 스크립트의 출력, 파일 목록, 분석 제한 시간의 결과가 평소처럼 들어가고, `stopped_by`가 대화를 멈춘 오류의 첫 줄(500자까지)을 담는다. 종료 관문을 쓰는 `audit`이면 열린 작업도 담는다. 멈추기 전에 muninn이 되돌려 보낸 횟수와, 멈출 때 출력 폴더에 남아 있던 것(결과 없는 점검 항목, 기록 없는 fingerprint, 없는 파일, 오래된 `REPORT.md`)이다.
 5. 대화를 멈춘 오류를 그대로 올린다. 노드는 그 오류로 실패하고, 실행은 전처럼 끝난다. `UsageLimitError`와 `BudgetReachedError`(지출 상한 포함)는 `stopped`, `ModelCallError`는 `failed`다. 다음 노드는 돌지 않는다.
 
 1~4 가운데 하나라도 되지 않으면 결과를 저장하지 않고 5로 간다. `run-metadata.json`이 없거나 읽을 수 없는 경우, 검사가 문제를 찾은 경우, 검증 스크립트가 돌지 못한 경우, 남길 것이 없는 경우가 그렇다. 이 단계들의 오류가 원래 오류를 대신하지 않는다.
@@ -73,7 +73,7 @@
 ### 4.3 무엇이 보이나
 
 - `muninn run show`가 찍는 실행의 상태와 멈춘 이유는 전과 같다. 노드 표에서 `audit` 노드는 `failed`다.
-- 남긴 결과가 있으면 `incomplete`로 끝난 `audit`이 찍는 줄을 모두 찍는다. 첫머리의 `Audit node audit ended incomplete: <이유>`와 그 아래의 `stopped by: <오류>`, 열린 작업, 재시도, 커버리지 검토, 분석 제한 시간의 줄, 그리고 보고서다.
+- 남긴 결과가 있으면 `incomplete`로 끝난 `audit`이 찍는 줄을 찍는다. 첫머리의 `Audit node audit ended incomplete: <이유>`와 그 아래의 `stopped by: <오류>`, 열린 작업, 재시도, 분석 제한 시간의 줄, 그리고 보고서다. 최종 커버리지 검토는 돌지 않았으므로 그 줄은 없다.
 - 실행이 끝날 때 찍던 `Resume with: muninn run resume <id>` 자리에는, 결과를 남겼고 이으면 지워지니 새로 돌리라는 줄을 찍는다. 종료 코드는 전과 같다.
 - `muninn run export --format audit`은 남긴 폴더를 복사한다.
 
@@ -88,6 +88,8 @@ Anthropic API는 계정 한도에 닿으면 상태 400과 `You have reached your
 ### 4.5 이어 돌리기
 
 `muninn run resume`은 다시 돌릴 노드에 남긴 결과가 있으면 거절하고, 새 실행을 권한다. 이으면 출력 폴더를 비우고 노드를 처음부터 다시 돌리기 때문이다. 사람의 메시지가 있는 노드를 거절하는 것과 같은 자리에서 본다.
+
+`muninn run rerun --from <뒤 노드>`도 앞 노드에 남긴 결과가 있으면 거절한다. 실패한 노드의 결과로 뒤 노드를 돌리지 않는다. 전에는 실패한 노드에 결과가 없어서 거절됐고, 그 동작을 그대로 둔다. 그 `audit` 노드부터 다시 돌리는 것은 전과 같이 된다.
 
 ### 4.6 달라지는 것
 
