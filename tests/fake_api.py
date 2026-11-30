@@ -214,12 +214,18 @@ def failure_reply(
     return Reply(status, json.dumps(body).encode(), "application/json", headers or {})
 
 
-def invalid_request_reply(message: str, status: int = 400) -> Reply:
-    body = {
+REQUEST_ID = "req_011CZfakefakefakefakefake"
+
+
+def invalid_request_reply(
+    message: str, status: int = 400, request_id: str | None = REQUEST_ID
+) -> Reply:
+    body: dict[str, Any] = {
         "type": "error",
         "error": {"type": "invalid_request_error", "message": message},
-        "request_id": "req_011CZfakefakefakefakefake",
     }
+    if request_id is not None:
+        body["request_id"] = request_id
     return Reply(status, json.dumps(body).encode(), "application/json")
 
 

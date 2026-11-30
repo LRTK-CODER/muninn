@@ -12,6 +12,7 @@ from fake_api import (
     ABSENT,
     ANTHROPIC_PATH,
     OPENAI_PATH,
+    REQUEST_ID,
     FakeApi,
     anthropic_reply,
     anthropic_text_reply,
@@ -535,7 +536,7 @@ def test_the_usage_limit_of_an_anthropic_account_is_a_usage_limit_with_the_time_
     assert error.resets_at == ACCOUNT_RESETS_AT
     assert str(error) == (
         "the Anthropic account reached its usage limit; access comes back at "
-        f"{ACCOUNT_RESETS_AT.astimezone():%Y-%m-%d %H:%M %Z}"
+        f"{ACCOUNT_RESETS_AT.astimezone():%Y-%m-%d %H:%M %Z} (request {REQUEST_ID})"
     )
     assert getattr(error.__cause__, "status_code", None) == 400
     assert ACCOUNT_LIMIT_WORDS in str(getattr(error.__cause__, "message", ""))
@@ -558,8 +559,30 @@ def test_the_usage_limit_of_an_anthropic_account_with_no_readable_time_has_no_re
 
     assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
     assert error.resets_at is None
-    assert str(error) == "the Anthropic account reached its usage limit"
+    assert str(error) == f"the Anthropic account reached its usage limit (request {REQUEST_ID})"
     assert getattr(error.__cause__, "status_code", None) == 400
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            ACCOUNT_LIMIT,
+            "the Anthropic account reached its usage limit; access comes back at "
+            f"{ACCOUNT_RESETS_AT.astimezone():%Y-%m-%d %H:%M %Z}",
+        ),
+        (ACCOUNT_LIMIT_WORDS, "the Anthropic account reached its usage limit"),
+    ],
+    ids=["with a time", "no time"],
+)
+def test_the_usage_limit_of_an_anthropic_account_from_a_reply_with_no_request_id_names_none(
+    text: str, message: str, way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    error = asked_and_refused(way, invalid_request_reply(text, request_id=None), server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert str(error) == message
 
 
 @pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
