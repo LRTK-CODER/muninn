@@ -114,6 +114,27 @@ def test_a_declined_call_of_the_summarizer_fails_the_audit_and_is_recorded_as_th
     }
 
 
+def test_a_declined_call_of_the_main_agent_fails_the_audit_and_is_recorded_once(env: Env) -> None:
+    env.script.main = [
+        lambda messages: calls(("read_file", {"path": "/target/app.py"})),
+        declined_turn,
+    ]
+
+    run = env.start()
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).error == MESSAGE
+    assert env.sleeps == [], "a declined call is not waited for"
+    lines = env.store.read_messages(run.id, "audit")
+    assert ["declined" in line for line in lines].count(True) == 1
+    assert lines[-1]["role"] == "assistant"
+    assert lines[-1]["declined"] == {
+        "source": "agent",
+        "category": "cyber",
+        "explanation": "The request was declined.",
+    }
+
+
 def test_a_hunter_whose_send_back_call_was_declined_fails_and_its_units_are_planned_again(
     env: Env,
 ) -> None:
