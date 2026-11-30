@@ -771,7 +771,11 @@ class AuditOutput(NodeResult):
     """A finished audit: how it ended, how many records it holds, and what the validators said.
 
     `model_retries` counts the retries of the main conversation's model calls, and is left out of
-    the saved result when there were none. Each sub-agent's own count is in its record."""
+    the saved result when there were none. Each sub-agent's own count is in its record.
+
+    `stopped_by` is the first line of the error that ended the main conversation, for an audit
+    that muninn closed as incomplete from what its output folder held. It is left out of the saved
+    result when the audit ended on its own."""
 
     name: ClassVar[str] = "audit-output"
     version: ClassVar[int] = 1
@@ -789,6 +793,7 @@ class AuditOutput(NodeResult):
     open_work: OpenWorkRounds | None = Field(default=None, exclude_if=lambda value: value is None)
     hunting: HuntingLimit | None = Field(default=None, exclude_if=lambda value: value is None)
     model_retries: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    stopped_by: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 RESULT_SCHEMAS: dict[str, type[NodeResult]] = {

@@ -29,6 +29,8 @@ def print_incomplete(store: LocalRunStore, run: Run) -> None:
         if isinstance(output, AuditOutput) and output.run_status == "incomplete":
             reason = " ".join((output.incomplete_reason or "no reason given").split())
             typer.echo(visible(f"Audit node {node.node_id} ended incomplete: {reason}"))
+            if output.stopped_by is not None:
+                typer.echo(visible(f"  stopped by: {output.stopped_by}"))
 
 
 def print_open_work(store: LocalRunStore, run: Run) -> None:
