@@ -49,7 +49,7 @@ def _translate(error: Exception, variable: str) -> Exception:
                 f"API rate limit reached; resets at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}",
                 resets_at,
             )
-    if status == httpx.codes.BAD_REQUEST and _ACCOUNT_LIMIT_WORDS in message:
+    if _ACCOUNT_LIMIT_WORDS in message:
         return _account_limit(message)
     if status is not None:
         return ModelCallError(f"the API returned status {status}: {message}")
@@ -58,7 +58,7 @@ def _translate(error: Exception, variable: str) -> Exception:
 
 def _account_limit(message: str) -> UsageLimitError:
     """The Anthropic API answers a reached account limit with a status 400 that carries no code and
-    no header for it, so the words of the reply are the only mark."""
+    no header for it, so the words of the reply are the only mark, whatever its status."""
     found = _ACCESS_COMES_BACK.search(message)
     try:
         resets_at = (
