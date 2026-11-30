@@ -50,13 +50,19 @@ def _translate(error: Exception, variable: str) -> Exception:
                 resets_at,
             )
     if _ACCOUNT_LIMIT_WORDS in message:
-        return _account_limit(message)
+        return _account_limit(message, _request_id(error))
     if status is not None:
         return ModelCallError(f"the API returned status {status}: {message}")
     return ModelCallError(f"API call failed: {message}")
 
 
-def _account_limit(message: str) -> UsageLimitError:
+def _request_id(error: Exception) -> str | None:
+    body = getattr(error, "body", None)
+    request_id = body.get("request_id") if isinstance(body, dict) else None
+    return request_id if isinstance(request_id, str) else None
+
+
+def _account_limit(message: str, request_id: str | None) -> UsageLimitError:
     """The Anthropic API answers a reached account limit with a status 400 that carries no code and
     no header for it, so the words of the reply are the only mark, whatever its status."""
     found = _ACCESS_COMES_BACK.search(message)
@@ -69,11 +75,11 @@ def _account_limit(message: str) -> UsageLimitError:
     except ValueError:
         resets_at = None
     text = "the Anthropic account reached its usage limit"
-    if resets_at is None:
-        return UsageLimitError(text)
-    return UsageLimitError(
-        f"{text}; access comes back at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}", resets_at
-    )
+    if resets_at is not None:
+        text += f"; access comes back at {resets_at.astimezone():%Y-%m-%d %H:%M %Z}"
+    if request_id is not None:
+        text += f" (request {request_id})"
+    return UsageLimitError(text, resets_at)
 
 
 def _retry_after(response: httpx.Response | None) -> datetime | None:
