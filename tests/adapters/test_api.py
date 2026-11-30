@@ -18,6 +18,7 @@ from fake_api import (
     anthropic_text_reply_with_usage,
     failure_reply,
     fake_api,
+    invalid_request_reply,
     openai_failed_reply,
     openai_reply,
     openai_text_reply,
@@ -26,6 +27,7 @@ from fake_codex import Reply
 from folder_cases import list_files_tool, list_with_unencodable_name, strings_in
 from muninn.adapters.api import ApiProvider
 from muninn.adapters.api_keys import api_keys_path, save_api_key
+from muninn.adapters.model_retry import wait_at_least
 from muninn.core.errors import ModelCallError, ModelUnavailableError, UsageLimitError
 from muninn.core.flow import ModelSpec
 from muninn.core.models import Billing
@@ -504,3 +506,85 @@ def test_two_calls_at_once_on_one_model_are_told_apart(server: FakeApi) -> None:
     assert may_have_been_billed(answered), "the provider answered the first call"
     assert isinstance(never_sent, TypeError), f"the call never sent raised {never_sent!r}"
     assert len(server.requests) == 1
+
+
+ACCOUNT_LIMIT_WORDS = "You have reached your specified API usage limits."
+ACCOUNT_LIMIT = f"{ACCOUNT_LIMIT_WORDS} You will regain access on 2026-12-01 at 00:00 UTC."
+ACCOUNT_RESETS_AT = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+
+
+def asked_and_refused(
+    way: Callable[[str, FakeApi], Any], reply: Reply, server: FakeApi
+) -> UsageLimitError | ModelCallError:
+    server.replies.append(reply)
+    with pytest.raises((UsageLimitError, ModelCallError)) as caught:
+        way("anthropic", server)
+    assert len(server.requests) == 1
+    error = caught.value
+    assert isinstance(error, UsageLimitError | ModelCallError)
+    return error
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_usage_limit_of_an_anthropic_account_is_a_usage_limit_with_the_time_of_the_reply(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    error = asked_and_refused(way, invalid_request_reply(ACCOUNT_LIMIT), server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert error.resets_at == ACCOUNT_RESETS_AT
+    assert str(error) == (
+        "the Anthropic account reached its usage limit; access comes back at "
+        f"{ACCOUNT_RESETS_AT.astimezone():%Y-%m-%d %H:%M %Z}"
+    )
+    assert getattr(error.__cause__, "status_code", None) == 400
+    assert ACCOUNT_LIMIT_WORDS in str(getattr(error.__cause__, "message", ""))
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        ACCOUNT_LIMIT_WORDS,
+        f"{ACCOUNT_LIMIT_WORDS} You will regain access tomorrow.",
+        f"{ACCOUNT_LIMIT_WORDS} You will regain access on 2026-13-45 at 99:99 UTC.",
+    ],
+    ids=["no time", "no date", "a time that does not exist"],
+)
+def test_the_usage_limit_of_an_anthropic_account_with_no_readable_time_has_no_reset(
+    text: str, way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    error = asked_and_refused(way, invalid_request_reply(text), server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert error.resets_at is None
+    assert str(error) == "the Anthropic account reached its usage limit"
+    assert getattr(error.__cause__, "status_code", None) == 400
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_another_bad_request_is_a_model_call_error_that_names_status_400(
+    name: str, way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(invalid_request_reply("messages: text content blocks must be non-empty"))
+
+    with pytest.raises(ModelCallError, match=r"status 400.*non-empty") as caught:
+        way(name, server)
+
+    assert not isinstance(caught.value, UsageLimitError)
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_usage_limit_of_an_anthropic_account_is_not_waited_for_and_costs_nothing(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    in_two_days = (datetime.now(UTC) + timedelta(days=2)).strftime("%Y-%m-%d at %H:%M UTC")
+    text = f"{ACCOUNT_LIMIT_WORDS} You will regain access on {in_two_days}."
+    error = asked_and_refused(way, invalid_request_reply(text), server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert error.resets_at is not None
+    assert wait_at_least(error, 3600.0) is None
+    assert not may_have_been_billed(error)
