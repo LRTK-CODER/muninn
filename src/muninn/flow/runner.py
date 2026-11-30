@@ -723,6 +723,7 @@ class Engine:
         allowance: Allowance | None = None,
     ) -> Run:
         status, reason = RunStatus.SUCCEEDED, None
+        limit: UsageLimitError | None = None
         try:
             graph = self._graph(
                 run.id, steps, allowance or Allowance(self.budget, book=self.spend_book)
@@ -732,12 +733,13 @@ class Engine:
             status, reason = RunStatus.STOPPED, "interrupted"
         except (UsageLimitError, BudgetReachedError) as error:
             status, reason = RunStatus.STOPPED, str(error)
-            if isinstance(error, UsageLimitError):
-                self.observer(UsageLimitReached(error.resets_at))
+            limit = error if isinstance(error, UsageLimitError) else None
         except Exception as error:  # noqa: BLE001
             status, reason = RunStatus.FAILED, str(error)
         finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
         self.store.save_run(finished)
+        if limit is not None:
+            self.observer(UsageLimitReached(limit.resets_at))
         return finished
 
     def _steps(self, project: str, flow: Flow, resolve_from: int) -> list[Step]:

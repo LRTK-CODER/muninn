@@ -202,7 +202,8 @@ def advance(  # noqa: PLR0913
             if kept_audit(store, run):
                 typer.echo(
                     f"{name}: run {run.id} was stopped and its audit kept its result, so it "
-                    "cannot be resumed. The scan stops here; --again starts a new run.",
+                    "cannot be resumed. The scan stops here. The case needs a new run: bench scan "
+                    "with --again, or bench rerun with a new --as label.",
                     err=True,
                 )
                 break
@@ -212,8 +213,9 @@ def advance(  # noqa: PLR0913
                 seconds=waits_left * WAIT_SECONDS
             ):
                 typer.echo(
-                    f"{name}: {run.stop_reason}. Access comes back later than the scan would "
-                    "wait. The scan stops here; scan again after that time.",
+                    f"{name}: {run.stop_reason}. Access comes back at "
+                    f"{reset.astimezone():%Y-%m-%d %H:%M %Z}, later than the scan would wait. "
+                    "The scan stops here; scan again after that time.",
                     err=True,
                 )
                 break
