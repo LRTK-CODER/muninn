@@ -237,6 +237,13 @@ class Engine:
         with self.store.read_run(source):
             saved = Flow.model_validate_json(self.store.read_flow(source.id))
             earlier = self._reusable(source, saved, flow, index)
+        for kept in earlier:
+            if holds_kept_result(kept.row.status, kept.result):
+                raise RunNotResumableError(
+                    f"node {kept.row.node_id!r} of run {source.id} was stopped and kept its "
+                    f"result as incomplete, so no later node runs from it. Rerun from "
+                    f"{kept.row.node_id!r} or start a new run."
+                )
         recorded = rerun_flow(saved, flow, index)
         text = flow_text(recorded)
         run = Run(
