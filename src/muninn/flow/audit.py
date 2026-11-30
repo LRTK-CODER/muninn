@@ -462,6 +462,11 @@ def run_audit(  # noqa: PLR0913
     In that mode the check leaves the open work to the gate, so a unit that is not finished, a
     fingerprint with no record and a missing architecture.md are not problems of the check.
 
+    A model call that fails, a usage limit, the budget or the spending cap can stop the main
+    conversation. muninn then ends the audit as incomplete from what the output folder holds, when
+    the check has no problem and there is something to keep: see `_kept_check`. Otherwise the error
+    ends the node as it does for every other error.
+
     `transcript` records the main conversation and holds the node's totals. Each sub-agent gets
     a transcript of its own, and `save_subagent` writes its record when it starts and ends.
 
