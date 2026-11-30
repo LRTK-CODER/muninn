@@ -5,6 +5,7 @@ import os
 import shutil
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -429,6 +430,63 @@ def test_three_sub_agents_of_one_turn_answer_in_the_next_main_call(env: Env) -> 
         "answer to UNIT-3 check the parser",
     ]
     assert len(env.requests("research", "general")) == 3
+
+
+def first_to_quiet_leaves_first(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Hold the first two threads that tell `warnings` to ignore something after the returned
+    function is called: the first waits until the second has done the same, and the second then
+    waits while the first goes on. `warnings.catch_warnings` saves and restores the filters of the
+    whole process, so the first thread to leave such a block ends the quiet of the other."""
+    armed = threading.Event()
+    second_is_inside = threading.Event()
+    lock = threading.Lock()
+    inside: list[int] = []
+
+    def hold() -> None:
+        thread = threading.get_ident()
+        with lock:
+            if not armed.is_set() or thread in inside or len(inside) == 2:
+                return
+            inside.append(thread)
+            first = len(inside) == 1
+        if first:
+            second_is_inside.wait(2)
+        else:
+            second_is_inside.set()
+            time.sleep(0.2)
+
+    def held(real: Callable[..., None]) -> Callable[..., None]:
+        def quiet(action: str, *args: Any, **kwargs: Any) -> None:
+            real(action, *args, **kwargs)
+            if action == "ignore":
+                hold()
+
+        return quiet
+
+    monkeypatch.setattr(warnings, "simplefilter", held(warnings.simplefilter))
+    monkeypatch.setattr(warnings, "filterwarnings", held(warnings.filterwarnings))
+    return armed.set
+
+
+def test_two_sub_agents_of_one_turn_both_answer_when_the_first_to_quiet_a_warning_leaves_first(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arm = first_to_quiet_leaves_first(monkeypatch)
+
+    def two_spawns(messages: Sequence[BaseMessage]) -> AIMessage:
+        arm()
+        return calls(spawn("UNIT-1 check the router"), spawn("UNIT-2 check the store"))
+
+    env.script.main = [two_spawns]
+
+    run = env.start()
+
+    mains = env.requests("main")
+    assert len(mains) > 1, run.stop_reason
+    assert [output.text for output in tool_outputs(mains[1].messages)] == [
+        "answer to UNIT-1 check the router",
+        "answer to UNIT-2 check the store",
+    ]
 
 
 def test_the_main_conversation_is_recorded_each_message_once_in_order(env: Env) -> None:

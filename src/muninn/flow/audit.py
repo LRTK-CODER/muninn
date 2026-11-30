@@ -975,6 +975,7 @@ class _Subagents:
         self._replies = replies
         self._hunting = hunting
         self._folders = task.folders(output_writable=False)
+        self._read_tools = read_tools(self._folders)
         self._attachable = task.folders(
             output_writable=False, replies=None if replies is None else replies.folder
         )
@@ -1141,7 +1142,7 @@ class _Subagents:
         instructions = SUBAGENT_INSTRUCTIONS.format(
             role=role, work=ROLE_WORK[role], skill=self._task.skill_root
         )
-        spec = AgentSpec(name, model.chat, instructions, read_tools(self._folders))
+        spec = AgentSpec(name, model.chat, instructions, self._read_tools)
         transcript = self._meter.open_subagent(name, number, model)
         record = SubagentRun(
             number=number,
