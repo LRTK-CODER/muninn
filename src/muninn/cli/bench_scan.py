@@ -232,7 +232,6 @@ def advance(  # noqa: PLR0913
                 return CaseScan(
                     name, _result(run) if after is ScanAction.DONE else SKIPS[after], run.id, action
                 )
-            limits.resets_at = None
             run = _resume(store, provider, run.id, limits)
         else:
             _stopped_by_cap(name, run)
