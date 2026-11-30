@@ -24,5 +24,6 @@ The design is in `docs/superpowers/specs/2026-11-30-anthropic-prompt-cache-desig
 - A conversation of one call pays the write rate and reads nothing.
 - When the main agent of an audit waits for its sub-agents longer than five minutes, the cache of the main conversation is gone and the next call writes the whole conversation again. The cache that lives an hour costs twice the input rate for each write and is not used.
 - A summary changes the conversation, so the call after it reads nothing from the cache. The last call of an agent node, which asks for the structured answer without the tools, reads nothing either.
+- The call that makes a summary carries the marker like every other call. What it reads from the cache and what it writes for nothing is not known before the real run.
 - Sub-agents that start together cannot read each other's cache, and no marker sits on the system prompt that they share.
 - The real cost of these is not measured yet. One real audit run after the merge is to show the tokens read from the cache and written to it.
