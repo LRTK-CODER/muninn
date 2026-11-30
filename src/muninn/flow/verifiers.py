@@ -1,4 +1,5 @@
 import json
+import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -527,6 +528,7 @@ class Verifiers:
         self._ledger = ledger
         self._subagents = subagents
         self._together = Together(limit)
+        self._call = threading.Lock()
 
     def verify_candidates(
         self,
@@ -534,20 +536,22 @@ class Verifiers:
         attachments: list[Attachment] | None = None,
         fingerprints: list[str] | None = None,
     ) -> str:
-        self._ledger.defer_after_limit()
-        units, records = read_units_and_records(self._output)
-        open_fingerprints = [
-            found.fingerprint for found in open_work(units, records, architecture=True).fingerprints
-        ]
-        targets = candidate_targets(units, open_fingerprints, fingerprints or [], self._replies)
-        return self._verify(
-            _CANDIDATES,
-            targets,
-            given=bool(fingerprints),
-            prompt=prompt,
-            attachments=attachments,
-            judge=self._candidate_outcome,
-        )
+        with self._call:
+            self._ledger.defer_after_limit()
+            units, records = read_units_and_records(self._output)
+            open_fingerprints = [
+                found.fingerprint
+                for found in open_work(units, records, architecture=True).fingerprints
+            ]
+            targets = candidate_targets(units, open_fingerprints, fingerprints or [], self._replies)
+            return self._verify(
+                _CANDIDATES,
+                targets,
+                given=bool(fingerprints),
+                prompt=prompt,
+                attachments=attachments,
+                judge=self._candidate_outcome,
+            )
 
     def verify_records(
         self,
@@ -555,17 +559,18 @@ class Verifiers:
         attachments: list[Attachment] | None = None,
         fingerprints: list[str] | None = None,
     ) -> str:
-        self._ledger.defer_after_limit()
-        _, records = read_units_and_records(self._output)
-        targets = record_targets(records, fingerprints or [])
-        return self._verify(
-            _RECORDS,
-            targets,
-            given=bool(fingerprints),
-            prompt=prompt,
-            attachments=attachments,
-            judge=self._record_outcome,
-        )
+        with self._call:
+            self._ledger.defer_after_limit()
+            _, records = read_units_and_records(self._output)
+            targets = record_targets(records, fingerprints or [])
+            return self._verify(
+                _RECORDS,
+                targets,
+                given=bool(fingerprints),
+                prompt=prompt,
+                attachments=attachments,
+                judge=self._record_outcome,
+            )
 
     def tools(self) -> list[BaseTool]:
         shared = (
@@ -629,10 +634,6 @@ class Verifiers:
         outcomes = [
             _failed(item, self._replies) if item.started.failed else judge(item) for item in ran
         ]
-        self._ledger.remember_declined_verifiers(
-            tool.name,
-            [outcome.fingerprint for outcome in outcomes if outcome.kind is Kind.DECLINED],
-        )
         return summary(tool.name, outcomes, [*attached.notes, *notes])
 
     def _start_all(
@@ -649,6 +650,8 @@ class Verifiers:
                 f"{shared}\n\n{target.material}\n\nmuninn adds the shape of your reply:\n{shape}"
             )
             started = self._subagents.start_verifier(tool.role, message, agent_id, check)
+            if started.was_declined:
+                self._ledger.remember_declined_verifiers(tool.name, [fingerprint])
             return _Ran(target, agent_id, started)
 
         return self._together.run(jobs, work)
