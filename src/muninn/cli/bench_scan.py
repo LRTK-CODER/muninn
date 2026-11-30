@@ -1,5 +1,6 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from time import sleep
 
@@ -14,8 +15,9 @@ from muninn.cli.run import open_engine
 from muninn.core.errors import FlowLoadError, RunNotFoundError, RunNotResumableError
 from muninn.core.flow import Flow, flow_digest, rerun_flow
 from muninn.core.models import Project, Run, RunStatus, chat_mark
+from muninn.core.results import holds_kept_result
 from muninn.core.spend import capped_provider
-from muninn.flow.ports import ModelProvider
+from muninn.flow.ports import ModelProvider, RunEvent, UsageLimitReached
 
 WAIT_SECONDS = 20 * 60
 MAX_RESUMES = 12
@@ -70,6 +72,17 @@ class ScanSetup:
 
 class LabelClashError(Exception):
     pass
+
+
+class LimitWatch:
+    """Learns from the engine when the usage limit that just stopped a run lets access come back."""
+
+    def __init__(self) -> None:
+        self.resets_at: datetime | None = None
+
+    def __call__(self, event: RunEvent) -> None:
+        if isinstance(event, UsageLimitReached):
+            self.resets_at = event.resets_at
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,15 +170,17 @@ def _scan_once(setup: ScanSetup, project: Project, target: int, *, again: bool) 
         check_label(setup)
     previous = newest.id if newest else None
 
+    limits = LimitWatch()
+
     def begin() -> Run:
         if action is ScanAction.RERUN:
-            return _rerun(setup, name, runs, setup.rerun_from or "")
+            return _rerun(setup, name, runs, setup.rerun_from or "", limits)
         if action is ScanAction.START or newest is None:
-            with open_engine(store, provider) as engine:
+            with open_engine(store, provider, watch=limits) as engine:
                 return engine.start(project, flow, setup.label)
-        return _resume(store, provider, newest.id)
+        return _resume(store, provider, newest.id, limits)
 
-    return advance(store, provider, name, action, previous, begin)
+    return advance(store, provider, name, action, previous, begin, limits)
 
 
 def advance(  # noqa: PLR0913
@@ -175,6 +190,7 @@ def advance(  # noqa: PLR0913
     action: ScanAction,
     previous: str | None,
     begin: Callable[[], Run],
+    limits: LimitWatch,
 ) -> CaseScan:
     try:
         run = begin()
@@ -182,6 +198,24 @@ def advance(  # noqa: PLR0913
             if run.status is not RunStatus.STOPPED or run.stop_reason == INTERRUPTED:
                 break
             if _stopped_by_cap(name, run):
+                break
+            if _kept_result(store, run):
+                typer.echo(
+                    f"{name}: run {run.id} was stopped and its audit kept its result, so it "
+                    "cannot be resumed. The scan stops here; --again starts a new run.",
+                    err=True,
+                )
+                break
+            waits_left = MAX_RESUMES - waited + 1
+            reset = limits.resets_at
+            if reset is not None and reset > utcnow() + timedelta(
+                seconds=waits_left * WAIT_SECONDS
+            ):
+                typer.echo(
+                    f"{name}: {run.stop_reason}. Access comes back later than the scan would "
+                    "wait. The scan stops here; scan again after that time.",
+                    err=True,
+                )
                 break
             typer.echo(
                 f"{name}: usage limit, waiting {WAIT_SECONDS // 60} minutes "
@@ -198,13 +232,25 @@ def advance(  # noqa: PLR0913
                 return CaseScan(
                     name, _result(run) if after is ScanAction.DONE else SKIPS[after], run.id, action
                 )
-            run = _resume(store, provider, run.id)
+            limits.resets_at = None
+            run = _resume(store, provider, run.id, limits)
         else:
             _stopped_by_cap(name, run)
     except (FlowLoadError, RunNotFoundError, RunNotResumableError) as error:
         typer.echo(f"{name}: {error}", err=True)
         return CaseScan(name, ScanResult.FAILED, previous, action)
     return CaseScan(name, _result(run), run.id, action)
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _kept_result(store: LocalRunStore, run: Run) -> bool:
+    return any(
+        holds_kept_result(row.status, store.read_node_result(run.id, row.node_id))
+        for row in store.list_node_runs(run.id)
+    )
 
 
 def _stopped_by_cap(name: str, run: Run) -> bool:
@@ -251,14 +297,14 @@ def check_label(setup: ScanSetup) -> None:
         )
 
 
-def _rerun(setup: ScanSetup, name: str, runs: list[Run], node: str) -> Run:
+def _rerun(setup: ScanSetup, name: str, runs: list[Run], node: str, limits: LimitWatch) -> Run:
     source = base_runs(setup, name)[_succeeded(runs)]
-    with open_engine(setup.store, setup.provider) as engine:
+    with open_engine(setup.store, setup.provider, watch=limits) as engine:
         return engine.rerun(source.id, setup.flow, node, setup.label)
 
 
-def _resume(store: LocalRunStore, provider: ModelProvider, run_id: str) -> Run:
-    with open_engine(store, provider) as engine:
+def _resume(store: LocalRunStore, provider: ModelProvider, run_id: str, limits: LimitWatch) -> Run:
+    with open_engine(store, provider, watch=limits) as engine:
         return engine.resume(run_id)
 
 

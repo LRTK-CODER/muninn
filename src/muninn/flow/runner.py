@@ -83,6 +83,7 @@ from muninn.flow.ports import (
     RunObserver,
     SkillScripts,
     ToolRunner,
+    UsageLimitReached,
     ignore_events,
 )
 from muninn.flow.stored_conversation import (
@@ -731,6 +732,8 @@ class Engine:
             status, reason = RunStatus.STOPPED, "interrupted"
         except (UsageLimitError, BudgetReachedError) as error:
             status, reason = RunStatus.STOPPED, str(error)
+            if isinstance(error, UsageLimitError):
+                self.observer(UsageLimitReached(error.resets_at))
         except Exception as error:  # noqa: BLE001
             status, reason = RunStatus.FAILED, str(error)
         finished = replace(run, status=status, stop_reason=reason, ended_at=_now())
