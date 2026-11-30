@@ -7,6 +7,7 @@ from test_running_audit_nodes import (
     Env,
     Turn,
     calls,
+    complete_writes,
     hunting,
     kind_of,
     ledger_of_run,
@@ -175,3 +176,26 @@ def test_a_sub_agent_without_units_whose_send_back_call_was_declined_fails(env: 
     assert record.status is SubagentStatus.FAILED
     assert record.error == MESSAGE
     assert main_reply_to_the_spawn(env).startswith(f"error: the sub-agent failed: {MESSAGE}")
+
+
+def test_a_declined_final_coverage_critic_fails_the_audit_and_no_second_critic_is_started(
+    env: Env,
+) -> None:
+    reply = AIMessage(
+        content="",
+        usage_metadata={"input_tokens": 100, "output_tokens": 4, "total_tokens": 104},
+    )
+    env.script.main = [complete_writes]
+    env.script.critic = [
+        ModelDeclinedError(reply, "cyber", "The request was declined."),
+        "not reached",
+    ]
+
+    run = env.start(critic_rounds=2)
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).error == MESSAGE
+    assert env.script.critic_calls == 1, "a declined critic is not started again"
+    critic = env.store.list_subagents(run.id, "audit")[-1]
+    assert critic.status is SubagentStatus.FAILED
+    assert critic.error == MESSAGE
