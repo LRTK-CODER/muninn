@@ -65,7 +65,7 @@ from muninn.core.flow import Flow
 from muninn.core.models import Run, RunStatus
 from muninn.flow.audit_check import check_audit_output
 
-NO_CANDIDATE = "no fingerprint that a unit lists is without a record, so no verifier started"
+NO_VERIFIER_RAN = "verify_candidates: no verifier ran"
 VERIFY_PROMPT = "VERIFY this candidate"
 
 
@@ -83,7 +83,7 @@ def left_out(count: int, *fingerprints: str) -> str:
     shown = ", ".join(repr(fingerprint) for fingerprint in fingerprints)
     noun = "target" if count == 1 else "targets"
     return (
-        f"muninn did not start a verifier again for {count} {noun} whose verifier the API "
+        f"muninn: did not start a verifier again for {count} {noun} whose verifier the API "
         f"declined in this audit: {shown}"
     )
 
@@ -155,7 +155,7 @@ def test_a_call_with_no_fingerprints_starts_no_verifier_for_a_declined_candidate
         reply_to(env, 4).splitlines()[0]
         == "verify_candidates: 2 verifiers ran: 1 applied, 1 declined"
     )
-    assert reply_to(env, 5).splitlines() == [NO_CANDIDATE, left_out(1, THIRD)]
+    assert reply_to(env, 5).splitlines() == [NO_VERIFIER_RAN, left_out(1, THIRD)]
     assert started(env, run, "candidate-verifier") == [
         "candidate-verifier-1",
         "candidate-verifier-2",
