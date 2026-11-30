@@ -446,3 +446,23 @@ def test_a_declined_record_verifier_leaves_a_complete_audit_complete(env: Env) -
     result = audit_result(env, run)
     assert (result.run_status, result.incomplete_reason) == ("complete", None)
     assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+def test_a_record_the_main_agent_writes_for_a_declined_candidate_gets_a_record_verifier(
+    env: Env,
+) -> None:
+    scripted(env, verifier=declining(FIRST))
+
+    run = start_verifiers(
+        env, *hunted(), verify(), put_records(needs_validation_record(FIRST)), verify_records()
+    )
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert (
+        reply_to(env, 3).splitlines()[0]
+        == "verify_candidates: 3 verifiers ran: 2 applied, 1 declined"
+    )
+    second = reply_to(env, 5)
+    assert second.splitlines()[0].startswith("verify_records: 3 verifiers ran"), second
+    assert "did not start a verifier again" not in second
+    assert FIRST in record_verifiers(env), "a candidate decline does not hold back its record"
