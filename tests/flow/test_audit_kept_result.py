@@ -26,7 +26,13 @@ from test_running_audit_nodes import (
 from test_running_audit_nodes import env as env
 from typer.testing import CliRunner
 
-from audit_fixtures import ALL_REFS, ledger_unit, valid_records
+from audit_fixtures import (
+    ALL_REFS,
+    attempt_of,
+    ledger_unit,
+    needs_validation_record,
+    valid_records,
+)
 from fakes import text
 from muninn.adapters.node_scripts import NodeSkillScripts
 from muninn.cli.app import app
@@ -236,6 +242,28 @@ def test_a_budget_reached_inside_a_sub_agent_ends_the_audit_and_frees_the_units_
     time.sleep(0.2)
     assert len(env.model.requests) == made
     assert [thread for thread in threading.enumerate() if thread not in before] == []
+
+
+def test_a_record_of_a_unit_that_was_planned_again_is_work_to_keep(env: Env) -> None:
+    scripts = NodeSkillScripts(skill_path("security-audit"))
+    fingerprint = "src-handler-missing-check"
+    refs = ALL_REFS[0]
+    unit = ledger_unit(scripts.coverage_id(refs), refs)
+    earlier = {**attempt_of("hunter-1"), "status": "candidate", "result_fingerprints": [fingerprint]}
+    unit.update(wave=2, attempts=[earlier])
+    ledger = scripts.sorted_ledger(json.dumps([unit]))
+    records = [needs_validation_record(fingerprint)]
+    env.script.main = [
+        three_spawns,
+        lambda messages: output_writes(records, AT_WORK, ledger=ledger, hunter=False),
+        raises(ModelCallError(CALL_FAILED)),
+    ]
+
+    run = env.start()
+
+    result = assert_kept(env, run, "model_call_failed")
+    assert result.records == {"confirmed": 0, "needs_validation": 1, "rejected": 0}
+    assert [unit["status"] for unit in ledger_of_run(env, run).values()] == ["planned"]
 
 
 def test_an_audit_with_only_planned_units_and_no_record_fails_with_the_error(env: Env) -> None:
