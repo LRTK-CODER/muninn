@@ -37,6 +37,7 @@ from muninn.core.models import Run, RunStatus, SubagentStatus
 from muninn.core.results import AuditOutput, CoverageCritic
 from muninn.flow.audit import BOOKKEEPING_NOTICE, MAIN_INSTRUCTIONS, run_audit
 from muninn.flow.audit_check import MAX_READ_BYTES, check_audit_output
+from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.hunting import HUNTING_TIME_OVER, hunting_notice
 
 runner_cli = CliRunner()
@@ -435,7 +436,7 @@ def test_before_the_limit_the_gate_runs_the_critic_as_before(env: Env, clock: Cl
 class LateCritic(list[str | Exception]):
     """Critic replies that pass the limit while each of them is being given."""
 
-    def __init__(self, clock: Clock, *replies: str) -> None:
+    def __init__(self, clock: Clock, *replies: str | Exception) -> None:
         super().__init__(replies)
         self.clock = clock
 
@@ -474,6 +475,34 @@ def test_a_critic_that_gives_an_unreadable_reply_after_the_limit_is_not_asked_ag
     result = result_of(env, run)
     assert result.run_status == "incomplete"
     assert result.coverage_critic is None
+
+
+@needs_node
+def test_a_critic_whose_call_is_declined_after_the_limit_does_not_fail_the_audit(
+    env: Env, clock: Clock
+) -> None:
+    declined = ModelDeclinedError(
+        AIMessage(
+            content="",
+            usage_metadata={"input_tokens": 100, "output_tokens": 4, "total_tokens": 104},
+        ),
+        "cyber",
+        "The request was declined.",
+    )
+    env.script.main = [not_hunted, writes("architecture.md", "REPORT.md")]
+    env.script.critic = LateCritic(clock, declined, "not reached")
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert env.script.critic_calls == 1, "a declined critic is not started again"
+    result = result_of(env, run)
+    assert result.run_status == "incomplete"
+    assert result.coverage_critic is None
+    critic = env.store.list_subagents(run.id, "audit")[-1]
+    assert critic.status is SubagentStatus.FAILED
+    assert critic.error is not None
+    assert critic.error.startswith("the model declined the request")
 
 
 @needs_node

@@ -10,7 +10,7 @@ import openai
 from langchain_core.exceptions import ContextOverflowError
 
 from muninn.core.errors import ModelCallError, UsageLimitError
-from muninn.flow.failed_calls import may_have_been_billed
+from muninn.flow.failed_calls import ModelDeclinedError, may_have_been_billed
 from muninn.flow.ports import CallSource, ModelCalls, RetryNotice
 
 RETRY_WAITS = (5.0, 10.0, 20.0, 40.0, 60.0)
@@ -108,7 +108,8 @@ def _delay_asked_for(cause: BaseException) -> float | None:
 class ModelRetry:
     """Tries a failed model call of one conversation again, as often as `waits` has entries, after
     waiting that long. It tells `calls` before each wait. The error of the last try is raised, and
-    `calls` is told when the cost of a call that ended in an error is not known."""
+    `calls` is told when the cost of a call that ended in an error is not known. A call the
+    provider declined is not tried again: `calls` is told and the error is raised."""
 
     def __init__(
         self,
@@ -125,6 +126,9 @@ class ModelRetry:
     def run[T](self, source: CallSource, call: Callable[[], T]) -> T:
         try:
             return self._run(source, call)
+        except ModelDeclinedError as error:
+            self._calls.declined(self._conversation, source, error)
+            raise
         except Exception as error:
             if may_have_been_billed(error):
                 self._calls.cost_unknown(self._conversation)

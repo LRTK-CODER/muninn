@@ -1,4 +1,5 @@
 from langchain_core.exceptions import ContextOverflowError
+from langchain_core.messages import AIMessage
 
 from muninn.core.errors import ModelCallError, UsageLimitError
 
@@ -7,6 +8,25 @@ _NEVER_SENT = frozenset(
     {"ConnectError", "ConnectTimeout", "PoolTimeout", "ProxyError", "UnsupportedProtocol"}
 )
 _HTTP_LIBRARIES = frozenset({"httpx", "httpx2"})
+
+
+class ModelDeclinedError(ModelCallError):
+    """The provider answered a call and declined it. It is not tried again. `reply` is the reply as
+    the adapter would have returned it, with its usage, and `category` and `explanation` are what
+    the provider said about the refusal, when it said anything."""
+
+    def __init__(
+        self, reply: AIMessage, category: str | None = None, explanation: str | None = None
+    ) -> None:
+        message = "the model declined the request"
+        if category:
+            message += f" (category {category})"
+        if explanation:
+            message += f": {explanation}"
+        super().__init__(message)
+        self.reply = reply
+        self.category = category
+        self.explanation = explanation
 
 
 def may_have_been_billed(error: Exception) -> bool:

@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages.ai import UsageMetadata
 
 from demo import create_project
@@ -10,7 +10,8 @@ from muninn.adapters.run_store import LocalRunStore
 from muninn.core.models import Run, RunStatus
 from muninn.core.usage import Usage, UsageWindow
 from muninn.flow.agent import _send_back
-from muninn.flow.ports import NodeProgress, RunEvent
+from muninn.flow.failed_calls import ModelDeclinedError
+from muninn.flow.ports import CallSource, NodeProgress, RunEvent
 from muninn.flow.transcript import Transcript
 from sample_prices import sample_price
 
@@ -124,3 +125,30 @@ def test_feedback_answers_a_tool_call_whose_arguments_could_not_be_parsed(
     [sent] = transcript.messages
     assert isinstance(sent, ToolMessage)
     assert sent.tool_call_id == "call_1"
+
+
+def test_a_declined_reply_is_recorded_and_counted_but_does_not_join_the_messages(
+    store: LocalRunStore,
+) -> None:
+    transcript = Transcript(store, RUN_ID, "list", price=sample_price("gpt-5.6-sol"))
+    transcript.add("muninn", HumanMessage("the task"))
+    declined = AIMessage(
+        content="",
+        usage_metadata=UsageMetadata(input_tokens=100, output_tokens=4, total_tokens=104),
+    )
+
+    transcript.declined(ModelDeclinedError(declined, "cyber", "Not allowed."), CallSource.AGENT)
+
+    assert [message.text for message in transcript.messages] == ["the task"]
+    last = store.read_messages(RUN_ID, "list")[-1]
+    assert (last["role"], last["content"]) == ("assistant", "")
+    assert last["declined"] == {
+        "source": "agent",
+        "category": "cyber",
+        "explanation": "Not allowed.",
+    }
+    assert (transcript.model_calls, transcript.input_tokens, transcript.output_tokens) == (
+        1,
+        100,
+        4,
+    )

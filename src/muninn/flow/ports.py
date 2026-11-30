@@ -14,6 +14,7 @@ from muninn.core.models import Billing, NodeStatus
 from muninn.core.tool_definition import ToolDefinition
 from muninn.core.tool_execution import ToolExecution
 from muninn.core.usage import Usage
+from muninn.flow.failed_calls import ModelDeclinedError
 
 
 def not_measured() -> Usage | None:
@@ -96,6 +97,11 @@ class ModelCalls(Protocol):
     def cost_unknown(self, conversation: str) -> None:
         """Called when a call ended in an error, retries included, and the provider may have
         processed its request, so what it cost is not known. It is not a retry."""
+        ...
+
+    def declined(self, conversation: str, source: CallSource, error: ModelDeclinedError) -> None:
+        """Called when the provider declined a call. The error carries the reply. The call is not
+        tried again and the conversation stops, so `finished` is not called for that reply."""
         ...
 
     def replied(self, conversation: str, reply: ToolMessage) -> None:

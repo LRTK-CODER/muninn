@@ -61,6 +61,7 @@ from muninn.flow.audit_work import (
     not_closed_problem,
     work_message,
 )
+from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.folders import (
     Attached,
     Attachment,
@@ -721,6 +722,10 @@ class _Meter:
             else:
                 transcript.count(received)
 
+    def declined(self, conversation: str, source: CallSource, error: ModelDeclinedError) -> None:
+        with self._lock:
+            self._conversations[conversation].declined(error, source)
+
     def retrying(self, conversation: str, notice: RetryNotice) -> None:
         what = "summarizer call" if notice.source is CallSource.SUMMARIZATION else "model call"
         reason = (str(notice.error).splitlines() or [""])[0][:MAX_ERROR_CHARACTERS]
@@ -791,6 +796,7 @@ class _Spawned:
     text: str
     failed: bool
     refused: bool = False
+    declined: ModelDeclinedError | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1037,7 +1043,8 @@ class _Subagents:
             first_line = (str(error).splitlines() or [""])[0]
             failure = f"error: the sub-agent failed: {first_line[:MAX_ERROR_CHARACTERS]}"
             failure += self._released(given)
-            return _Spawned(failure + self._hunting_note(start), failed=True)
+            declined = error if isinstance(error, ModelDeclinedError) else None
+            return _Spawned(failure + self._hunting_note(start), failed=True, declined=declined)
         except BaseException as error:
             end(SubagentStatus.FAILED, str(error) or type(error).__name__)
             self._meter.fail(error)
@@ -1108,7 +1115,8 @@ class _Subagents:
     ) -> tuple[str, str | None, str | None]:
         """The sub-agent's final reply, why it is not JSON when it begins like JSON and the agent
         did not fix it in MAX_SEND_BACKS send-backs, and the error of a send-back call that
-        failed. Then the reply is the last one the sub-agent gave. Once muninn has sent a reply
+        failed. Then the reply is the last one the sub-agent gave. A send-back call that the API
+        declined raises ModelDeclinedError instead. Once muninn has sent a reply
         back, every reply must be one JSON value, whatever it begins with.
 
         For a sub-agent that was given units, the reply must be one JSON value from the start,
@@ -1124,6 +1132,8 @@ class _Subagents:
             self._meter.sent_back(spec.name, problem.request)
             try:
                 reply_again = conversation.send(problem.request)
+            except ModelDeclinedError:
+                raise
             except ModelCallError as error:
                 return reply, problem.reason, str(error)
             reply = reply_again
@@ -1665,7 +1675,9 @@ class _StopGate:
         )
 
     def _ask(self) -> _CriticReply | None:
-        """The critic's reply, or None when the hunting time ended before it gave a readable one."""
+        """The critic's reply, or None when the hunting time ended before it gave a readable one.
+        A critic whose call the API declined is not started again: while the hunting time is open
+        its ModelDeclinedError is raised."""
         replies: list[str] = []
         for _ in range(2):
             prompt, attachments = self._request()
@@ -1675,6 +1687,8 @@ class _StopGate:
                 return read
             if self._subagents.hunting_over():
                 return None
+            if spawned.declined is not None:
+                raise spawned.declined
             replies.append(spawned.text)
         last = " ".join(replies[-1].split())[:MAX_UNREADABLE_CHARACTERS]
         raise AuditOutputRefusedError(

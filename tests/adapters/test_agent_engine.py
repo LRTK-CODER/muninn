@@ -68,6 +68,7 @@ class Recorder:
     refuse: Callable[[str, CallSource], bool] = lambda conversation, source: False
     heard: list[Heard] = field(default_factory=list)
     retries: list[Retry] = field(default_factory=list)
+    declinations: list[tuple[str, CallSource, ModelCallError]] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def starting(self, conversation: str, source: CallSource, sent: Sequence[BaseMessage]) -> None:
@@ -99,6 +100,10 @@ class Recorder:
 
     def cost_unknown(self, conversation: str) -> None:
         pass
+
+    def declined(self, conversation: str, source: CallSource, error: ModelCallError) -> None:
+        with self.lock:
+            self.declinations.append((conversation, source, error))
 
     def count(self, event: str, source: CallSource = CallSource.AGENT) -> int:
         return sum(1 for each in self.heard if each.event == event and each.source is source)

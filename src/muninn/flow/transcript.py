@@ -10,7 +10,8 @@ from muninn.core.pricing import Price, TokenUsage
 from muninn.core.spend import Payer
 from muninn.core.usage import Usage
 from muninn.flow.allowance import Allowance, PaidAllowance
-from muninn.flow.ports import NodeProgress, RunObserver, ignore_events, not_measured
+from muninn.flow.failed_calls import ModelDeclinedError
+from muninn.flow.ports import CallSource, NodeProgress, RunObserver, ignore_events, not_measured
 
 
 class Transcript:
@@ -79,6 +80,20 @@ class Transcript:
 
     def add(self, role: str, message: BaseMessage) -> BaseMessage:
         self.messages.append(message)
+        return self._record(role, message)
+
+    def declined(self, error: ModelDeclinedError, source: CallSource) -> None:
+        """Record the reply the provider declined as an assistant line with a `declined` entry,
+        and count its usage. The reply does not join `messages`: the conversation stops."""
+        self._record(
+            "assistant",
+            error.reply,
+            {"source": source.value, "category": error.category, "explanation": error.explanation},
+        )
+
+    def _record(
+        self, role: str, message: BaseMessage, declined: JsonObject | None = None
+    ) -> BaseMessage:
         line: JsonObject = {"role": role, "content": message.text}
         if isinstance(message, AIMessage):
             if message.tool_calls:
@@ -89,6 +104,8 @@ class Transcript:
             line_usage = self.count(message)
             if line_usage:
                 line["usage"] = line_usage
+        if declined is not None:
+            line["declined"] = declined
         if isinstance(message, ToolMessage):
             line["tool_call_id"] = message.tool_call_id
             if role == "tool":
