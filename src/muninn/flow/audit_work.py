@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from dataclasses import replace
 
 from muninn.core.audit import (
     ARCHITECTURE_FILE,
@@ -61,6 +62,17 @@ FINGERPRINTS_REST = (
     f"every fingerprint in a unit's result_fingerprints with no record in {OUTPUT}/{FINDINGS_FILE}"
 )
 FINISHING = "Finish again. muninn reads the output folder again after you stop."
+
+
+def without_fingerprints(work: OpenWork, left_out: Collection[str]) -> OpenWork:
+    """The open work with the fingerprints in `left_out` taken out of its list of fingerprints with
+    no record."""
+    return replace(
+        work,
+        fingerprints=tuple(
+            found for found in work.fingerprints if found.fingerprint not in left_out
+        ),
+    )
 
 
 def work_message(

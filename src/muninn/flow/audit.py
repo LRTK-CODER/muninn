@@ -63,6 +63,7 @@ from muninn.flow.audit_work import (
     MAX_WORK_ROUNDS,
     last_work_message,
     not_closed_problem,
+    without_fingerprints,
     work_message,
 )
 from muninn.flow.failed_calls import ModelDeclinedError
@@ -98,7 +99,7 @@ from muninn.flow.replies import Replies
 from muninn.flow.together import Line
 from muninn.flow.tools import SandboxError
 from muninn.flow.transcript import Transcript
-from muninn.flow.verifiers import ReplyCheck, Verifiers
+from muninn.flow.verifiers import VERIFY_CANDIDATES, ReplyCheck, Verifiers
 
 MAIN = "main"
 SPAWN_TOOL = "spawn_subagent"
@@ -532,7 +533,10 @@ def _audit_output(  # noqa: PLR0913
         check.run_status, check.incomplete_reason, hunting_result
     )
     run_status, incomplete_reason = status_after_a_decline(
-        run_status, incomplete_reason, 0 if ledger is None else ledger.deferred_for_a_decline()
+        run_status,
+        incomplete_reason,
+        0 if ledger is None else ledger.deferred_for_a_decline(),
+        _unjudged_declined_candidates(output, ledger),
     )
     if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
         _write_run_state(folders, run_status, incomplete_reason)
@@ -552,6 +556,15 @@ def _audit_output(  # noqa: PLR0913
         if ended.error is None
         else (str(ended.error).splitlines() or [""])[0][:MAX_ERROR_CHARACTERS],
     )
+
+
+def _unjudged_declined_candidates(output: Path, ledger: LedgerTools | None) -> int:
+    """How many fingerprints that a unit lists still have no record in the output folder now, and
+    had their candidate verifier declined by the API."""
+    if ledger is None:
+        return 0
+    declined = ledger.declined_verifiers(VERIFY_CANDIDATES)
+    return sum(1 for found in read_open_work(output).fingerprints if found.fingerprint in declined)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1025,6 +1038,12 @@ class _Subagents:
 
     def hunting_over(self) -> bool:
         return self._hunting is not None and self._hunting.over()
+
+    def declined_candidates(self) -> frozenset[str]:
+        """The fingerprints whose candidate verifier the API declined."""
+        if self._ledger is None:
+            return frozenset()
+        return self._ledger.declined_verifiers(VERIFY_CANDIDATES)
 
     def main_stopped(self) -> bool:
         """The main agent has stopped and nothing runs: after the hunting time, defer every unit
@@ -1800,7 +1819,10 @@ class _StopGate:
     def _read_work(self) -> OpenWork:
         if self._subagents.main_stopped():
             self._watch.look()
-        return read_open_work(self._task.output, stale_report=self._watch.stale)
+        return without_fingerprints(
+            read_open_work(self._task.output, stale_report=self._watch.stale),
+            self._subagents.declined_candidates(),
+        )
 
     def _ended(
         self,

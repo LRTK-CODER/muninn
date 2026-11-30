@@ -9,6 +9,7 @@ from muninn.core.results import HuntingLimit, plural
 
 HUNTING_TIME_OVER = "hunting_time_over"
 HUNTER_DECLINED = "hunter_declined"
+VERIFIER_DECLINED = "verifier_declined"
 DECLINED_HUNTER = "the API declined the call of this hunter"
 SECONDS_PER_MINUTE = 60
 _BLANKS = re.compile(r"[\s\ufeff]+")
@@ -127,13 +128,17 @@ def status_after_the_limit(
 
 
 def status_after_a_decline(
-    status: str, reason: str | None, declined_units: int
+    status: str, reason: str | None, declined_units: int, declined_candidates: int = 0
 ) -> tuple[str, str | None]:
     """The status and the reason an audit ends with once the hunting time has had its say. A
     `complete` audit with a unit deferred for a declined hunter ends as incomplete with
-    `hunter_declined`, and every other state is kept."""
+    `hunter_declined`. When it has none, one with a candidate whose verifier the API declined and
+    that still has no record ends as incomplete with `verifier_declined`. Every other state is
+    kept."""
     if status == "complete" and declined_units > 0:
         return "incomplete", HUNTER_DECLINED
+    if status == "complete" and declined_candidates > 0:
+        return "incomplete", VERIFIER_DECLINED
     return status, reason
 
 

@@ -20,6 +20,7 @@ from muninn.flow.ledger_tools import MAX_REASON_CHARACTERS, MAX_REPORTED_CHARACT
 from muninn.flow.replies import Replies, loads_strict
 from muninn.flow.together import Together
 
+VERIFY_CANDIDATES = "verify_candidates"
 CANDIDATE_VERIFIER = "candidate-verifier"
 RECORD_VERIFIER = "record-verifier"
 RECORD_VERDICTS = ("needs_validation", "confirmed")
@@ -462,7 +463,7 @@ class _Tool:
 
 
 _CANDIDATES = _Tool(
-    "verify_candidates",
+    VERIFY_CANDIDATES,
     "general",
     CANDIDATE_VERIFIER,
     "no fingerprint that a unit lists is without a record, so no verifier started",
@@ -539,7 +540,14 @@ class Verifiers:
             found.fingerprint for found in open_work(units, records, architecture=True).fingerprints
         ]
         targets = candidate_targets(units, open_fingerprints, fingerprints or [], self._replies)
-        return self._verify(_CANDIDATES, targets, prompt, attachments, self._candidate_outcome)
+        return self._verify(
+            _CANDIDATES,
+            targets,
+            given=bool(fingerprints),
+            prompt=prompt,
+            attachments=attachments,
+            judge=self._candidate_outcome,
+        )
 
     def verify_records(
         self,
@@ -550,7 +558,14 @@ class Verifiers:
         self._ledger.defer_after_limit()
         _, records = read_units_and_records(self._output)
         targets = record_targets(records, fingerprints or [])
-        return self._verify(_RECORDS, targets, prompt, attachments, self._record_outcome)
+        return self._verify(
+            _RECORDS,
+            targets,
+            given=bool(fingerprints),
+            prompt=prompt,
+            attachments=attachments,
+            judge=self._record_outcome,
+        )
 
     def tools(self) -> list[BaseTool]:
         shared = (
@@ -583,16 +598,25 @@ class Verifiers:
             ),
         ]
 
-    def _verify(
+    def _verify(  # noqa: PLR0913
         self,
         tool: _Tool,
         targets: Sequence[Target],
+        *,
+        given: bool,
         prompt: str,
         attachments: Sequence[Attachment] | None,
         judge: Callable[[_Ran], Outcome],
     ) -> str:
+        """Start a verifier for each target and summarize. Unless the caller named fingerprints, a
+        target whose verifier the API declined earlier in this audit is left out, and the reply
+        says so."""
+        declined = frozenset() if given else self._ledger.declined_verifiers(tool.name)
+        left = [target.fingerprint for target in targets if target.fingerprint in declined]
+        targets = [target for target in targets if target.fingerprint not in declined]
+        note = _left_out(left)
         if not targets:
-            return tool.nothing
+            return "\n".join([tool.nothing, *note])
         attached = self._subagents.attach(attachments or [])
         ids = self._subagents.pick_ids(tool.prefix, len(targets))
         ran = self._start_all(
@@ -603,7 +627,11 @@ class Verifiers:
         outcomes = [
             _failed(item, self._replies) if item.started.failed else judge(item) for item in ran
         ]
-        return summary(tool.name, outcomes, attached.notes)
+        self._ledger.remember_declined_verifiers(
+            tool.name,
+            [outcome.fingerprint for outcome in outcomes if outcome.kind is Kind.DECLINED],
+        )
+        return "\n".join([summary(tool.name, outcomes, attached.notes), *note])
 
     def _start_all(
         self, tool: _Tool, jobs: Sequence[tuple[Target, str]], shared: str
@@ -665,6 +693,16 @@ class Verifiers:
                 fingerprint, agent_id, Kind.OTHER_FINGERPRINT, read.verdict.decision, reason, path
             )
         return read
+
+
+def _left_out(fingerprints: Sequence[str]) -> list[str]:
+    """The line that says muninn started no verifier again for these fingerprints, or no line."""
+    if not fingerprints:
+        return []
+    return [
+        f"muninn did not start a verifier again for {plural(len(fingerprints), 'target')} whose "
+        f"verifier the API declined in this audit: {_named(fingerprints)}"
+    ]
 
 
 def _failed(ran: _Ran, replies: Replies) -> Outcome:
