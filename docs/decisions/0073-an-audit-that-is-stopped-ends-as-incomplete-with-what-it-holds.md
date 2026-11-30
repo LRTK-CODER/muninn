@@ -9,11 +9,11 @@
 
 When the main conversation of an `audit` node cannot go on, muninn tries to end the audit itself. This holds for a failed model call, a usage limit, the budget of the run and the spending cap.
 
-muninn sets `run_status` in `run-metadata.json` to `incomplete` with the `incomplete_reason` `model_call_failed`, `usage_limit_reached`, `budget_reached` or `spending_cap_reached`. Then it runs the output check that every stop of the main agent gets. The node ends as succeeded with that result when the check finds no problem and there is something to keep: a unit of the ledger that is finished, or a record in `findings.json`. The result names the error that stopped the audit in `stopped_by`, and `muninn run show` prints it under the line that says the audit ended incomplete.
+The output folder must hold work to keep: a record in `findings.json`, or a unit of the ledger that a hunt ended as `covered`, `candidate` or `blocked`. Then muninn sets `run_status` in `run-metadata.json` to `incomplete` with the `incomplete_reason` `model_call_failed`, `usage_limit_reached`, `budget_reached` or `spending_cap_reached`, and runs the output check that every stop of the main agent gets. The node ends as succeeded with that result when the check finds no problem. The result names the error that stopped the audit in `stopped_by`, and `muninn run show` prints it under the line that says the audit ended incomplete.
 
-Otherwise the error is raised as before and the node fails. That is so when `run-metadata.json` is missing or cannot be read, when the check finds a problem, when a validator could not run, and when there is nothing to keep. An audit that already says `incomplete` with a reason keeps both.
+Otherwise the error is raised as before and the node fails. That is so when `run-metadata.json` is missing or cannot be read, when there is nothing to keep, when the check finds a problem, and when a validator could not run. An audit with nothing to keep leaves the folder as it was. An audit that already says `incomplete` with a reason keeps both.
 
-The Anthropic adapter reads a status 400 that says `You have reached your specified API usage limits` as a usage limit, with the time the reply gives for the return of access.
+The API adapter reads a reply that says `You have reached your specified API usage limits` as a usage limit, with the time the reply gives for the return of access.
 
 The design is in `docs/superpowers/specs/2026-11-30-audit-kept-result-design.md`.
 

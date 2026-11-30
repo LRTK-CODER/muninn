@@ -56,9 +56,9 @@
 
 ### 4.2 어떻게 닫나
 
-1. `run-metadata.json`의 `run_status`를 `incomplete`로, `incomplete_reason`을 위 표의 말로 적는다. 결정 0070이 쓰는 `_write_run_state`를 쓴다. 파일이 이미 `incomplete`와 이유를 담고 있으면 건드리지 않는다.
-2. 메인 에이전트가 멈출 때마다 도는 출력 검사를 한 번 돌린다. 분석 제한 시간이 지났으면 끝나지 않은 점검 항목을 미루는 일도 평소처럼 먼저 한다.
-3. 검사에 문제가 없고, 장부에 끝난 점검 항목(`planned`도 `in_progress`도 아닌 것)이 하나라도 있거나 `findings.json`에 기록이 하나라도 있으면 노드는 성공으로 끝난다.
+1. 남길 것이 있는지 먼저 본다. `findings.json`에 기록이 하나라도 있거나, 장부에 분석을 마친 점검 항목(`covered`, `candidate`, `blocked`)이 하나라도 있어야 한다. 분석 없이 미뤄지거나 빠진 항목(`deferred`, `not_applicable`, `out_of_scope`)은 한 일로 치지 않는다. 남길 것이 없으면 폴더를 건드리지 않고 원래 오류를 올린다.
+2. `run-metadata.json`의 `run_status`를 `incomplete`로, `incomplete_reason`을 위 표의 말로 적는다. 결정 0070이 쓰는 `_write_run_state`를 쓴다. 파일이 이미 `incomplete`와 이유를 담고 있으면 건드리지 않는다.
+3. 메인 에이전트가 멈출 때마다 도는 출력 검사를 한 번 돌린다. 분석 제한 시간이 지났으면 끝나지 않은 점검 항목을 미루는 일도 평소처럼 먼저 한다. 검사에 문제가 없으면 노드는 성공으로 끝난다.
 4. 결과(`AuditOutput`)에는 `run_status`, `incomplete_reason`, 기록 수, 검증 스크립트의 출력, 파일 목록, 분석 제한 시간의 결과가 평소처럼 들어가고, 새 값 `stopped_by`가 대화를 멈춘 오류의 첫 줄(500자까지)을 담는다.
 
 위 가운데 하나라도 되지 않으면 원래 오류를 그대로 올린다. 노드와 실행은 지금처럼 끝난다. `run-metadata.json`이 없거나 읽을 수 없는 경우, 검사가 문제를 찾은 경우, 검증 스크립트가 돌지 못한 경우, 남길 것이 없는 경우가 그렇다.
@@ -71,7 +71,7 @@
 
 ### 4.4 Anthropic 계정 한도
 
-Anthropic API는 계정 한도에 닿으면 상태 400과 `You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.`라는 글을 보낸다. 다른 표시는 없다. 어댑터는 이 글을 보고 `UsageLimitError`를 올리고, 글에서 시각을 읽어 `resets_at`에 넣는다. 시각을 읽지 못하면 `resets_at` 없이 올린다.
+Anthropic API는 계정 한도에 닿으면 상태 400과 `You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.`라는 글을 보낸다. 다른 표시는 없다. 어댑터는 상태 코드와 상관없이 이 글을 보고 `UsageLimitError`를 올리고, 글에서 시각을 읽어 `resets_at`에 넣는다. 시각을 읽지 못하면 `resets_at` 없이 올린다.
 
 `UsageLimitError`이므로 일반 노드에서는 실행이 `stopped`로 끝나고 이유에 풀리는 시각이 나온다. `audit`에서는 4.2가 적용된다.
 
