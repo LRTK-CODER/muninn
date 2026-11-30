@@ -4,7 +4,9 @@ from langchain_core.messages import AIMessage, BaseMessage
 from test_running_audit_nodes import (
     UNIT_IDS,
     Env,
+    calls,
     hunting,
+    kind_of,
     ledger_of_run,
     seeded_three,
     stops_open,
@@ -12,7 +14,7 @@ from test_running_audit_nodes import (
 )
 from test_running_audit_nodes import env as env
 
-from muninn.core.models import SubagentStatus
+from muninn.core.models import RunStatus, SubagentStatus
 from muninn.flow.failed_calls import ModelDeclinedError
 
 MESSAGE = "the model declined the request (category cyber): The request was declined."
@@ -66,3 +68,33 @@ def test_the_record_of_a_declined_sub_agent_ends_with_the_declined_reply(env: En
     }
     assert last["usage"]["input_tokens"] == 100
     assert last["usage"]["output_tokens"] == 4
+
+
+def test_a_declined_call_of_the_summarizer_fails_the_audit_and_is_recorded_as_the_summarizers(
+    env: Env,
+) -> None:
+    respond = env.model.respond
+
+    def declines_the_summary(messages: Sequence[BaseMessage]) -> AIMessage:
+        return declined_turn(messages) if kind_of(messages) == "summary" else respond(messages)
+
+    env.model.respond = declines_the_summary
+    env.script.main = [
+        lambda messages: calls(("read_file", {"path": "/target/app.py"})),
+        lambda messages: calls(("read_file", {"path": "/target/db.py"})),
+        lambda messages: calls(("read_file", {"path": "/target/app.py"})),
+    ]
+
+    run = env.start(summary_trigger_tokens=1)
+
+    assert run.status is RunStatus.FAILED
+    assert env.node(run).error == MESSAGE
+    assert env.requests("summary") == [], "the declined call of the summarizer gave no reply"
+    assert env.sleeps == [], "a declined call is not waited for"
+    last = env.store.read_messages(run.id, "audit")[-1]
+    assert last["role"] == "assistant"
+    assert last["declined"] == {
+        "source": "summarization",
+        "category": "cyber",
+        "explanation": "The request was declined.",
+    }
