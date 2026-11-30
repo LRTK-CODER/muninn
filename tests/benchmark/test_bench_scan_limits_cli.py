@@ -1,0 +1,115 @@
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from fakes import ScriptedChatModel, provider_for
+from muninn.adapters.run_store import LocalRunStore
+from muninn.cli import bench_scan
+from muninn.cli.app import app
+from muninn.core.models import RunStatus
+
+runner = CliRunner()
+
+FAR = (
+    "fakeshop: usage limit reached for AUTH. Access comes back later than the scan would wait. "
+    "The scan stops here; scan again after that time."
+)
+
+
+def scan(data_root: Path, flow: Path, model: ScriptedChatModel) -> Result:
+    return runner.invoke(
+        app,
+        ["bench", "scan", "--set", "dev", "--flow", str(flow), "--data-root", str(data_root)],
+        obj={"model_provider": provider_for(model)},
+        env={"COLUMNS": "200"},
+    )
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def test_a_limit_that_resets_in_days_stops_the_scan_without_a_wait(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    sleeps: list[float],
+) -> None:
+    model.limited.add("AUTH")
+    model.resets_at = datetime.now(UTC) + timedelta(days=5)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 1, result.output
+    assert sleeps == [], "the scan waited for a limit that resets in days"
+    assert FAR in result.stderr
+    [run] = store.list_runs()
+    assert run.status is RunStatus.STOPPED
+    assert re.search(rf"fakeshop\s+│ {run.id}\s+│ started\s+│ stopped", result.output)
+
+
+def test_a_limit_that_resets_within_the_waits_is_waited_for_and_resumed(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model.limited.add("AUTH")
+    model.resets_at = datetime.now(UTC) + timedelta(minutes=30)
+    slept: list[float] = []
+
+    def lift_limit(seconds: float) -> None:
+        slept.append(seconds)
+        model.limited.clear()
+
+    monkeypatch.setattr(bench_scan, "sleep", lift_limit)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 0, result.output
+    assert slept == [20 * 60]
+    assert "Access comes back later" not in result.stderr
+    [run] = store.list_runs()
+    assert run.status is RunStatus.SUCCEEDED
+
+
+def test_a_limit_that_resets_later_than_the_waits_left_stops_the_scan(
+    store: LocalRunStore,
+    data_root: Path,
+    flow: Path,
+    model: ScriptedChatModel,
+    fetches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(bench_scan, "utcnow", clock, raising=False)
+    model.limited.add("AUTH")
+    model.resets_at = clock.now + timedelta(minutes=20)
+    slept: list[float] = []
+
+    def wait(seconds: float) -> None:
+        slept.append(seconds)
+        clock.now += timedelta(seconds=seconds)
+        if len(slept) == 6:
+            model.resets_at = clock.now + timedelta(hours=3)
+
+    monkeypatch.setattr(bench_scan, "sleep", wait)
+
+    result = scan(data_root, flow, model)
+
+    assert result.exit_code == 1, result.output
+    assert slept == [20 * 60] * 6, "six waits, then the 3 hours the limit needs do not fit"
+    assert FAR in result.stderr
+    [run] = store.list_runs()
+    assert run.status is RunStatus.STOPPED

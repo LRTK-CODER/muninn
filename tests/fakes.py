@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,7 @@ class ScriptedChatModel(BaseChatModel):
     requests: list[Request] = Field(default_factory=list)
     failing: set[str] = Field(default_factory=set)
     limited: set[str] = Field(default_factory=set)
+    resets_at: datetime | None = None
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
 
     @property
@@ -113,7 +115,7 @@ class ScriptedChatModel(BaseChatModel):
         prompt = messages[0].text
         self.calls.append(prompt)
         if prompt in self.limited:
-            raise UsageLimitError(f"usage limit reached for {prompt}")
+            raise UsageLimitError(f"usage limit reached for {prompt}", self.resets_at)
         if prompt in self.failing:
             raise RuntimeError(f"model unavailable for {prompt}")
 
