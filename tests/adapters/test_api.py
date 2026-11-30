@@ -562,6 +562,17 @@ def test_the_usage_limit_of_an_anthropic_account_with_no_readable_time_has_no_re
     assert getattr(error.__cause__, "status_code", None) == 400
 
 
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_the_usage_limit_of_an_anthropic_account_is_known_by_its_words_at_another_status(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    error = asked_and_refused(way, invalid_request_reply(ACCOUNT_LIMIT, status=403), server)
+
+    assert isinstance(error, UsageLimitError), f"raised {type(error).__name__}: {error}"
+    assert error.resets_at == ACCOUNT_RESETS_AT
+    assert getattr(error.__cause__, "status_code", None) == 403
+
+
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
 @pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
 def test_another_bad_request_is_a_model_call_error_that_names_status_400(
