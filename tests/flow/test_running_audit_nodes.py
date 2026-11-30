@@ -2179,6 +2179,11 @@ def test_the_model_calls_of_the_critic_count_toward_the_budget(env: Env) -> None
     assert run.status is RunStatus.STOPPED
     assert run.stop_reason is not None
     assert run.stop_reason.startswith("budget of $2.00 reached")
+    assert env.node(run).status is NodeStatus.FAILED
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", "budget_reached")
+    assert result.stopped_by is not None
+    assert result.stopped_by.startswith("budget of $2.00 reached")
     assert len(env.requests("main")) == 2
     assert len(critic_requests(env)) == 1
     [hunter, record] = env.store.list_subagents(run.id, "audit")
