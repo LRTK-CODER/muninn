@@ -76,7 +76,13 @@ from muninn.flow.folders import (
     write_tools,
 )
 from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, Hunters, refuse_units
-from muninn.flow.hunting import HuntingTime, hunting_notice, status_after_the_limit
+from muninn.flow.hunting import (
+    HuntingTime,
+    declined_hunter_reason,
+    hunting_notice,
+    status_after_a_decline,
+    status_after_the_limit,
+)
 from muninn.flow.ledger_tools import KEPT_FILES, GivenUnit, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
@@ -523,6 +529,9 @@ def _audit_output(  # noqa: PLR0913
     hunting_result = _hunting_result(hunting, ledger)
     run_status, incomplete_reason = status_after_the_limit(
         check.run_status, check.incomplete_reason, hunting_result
+    )
+    run_status, incomplete_reason = status_after_a_decline(
+        run_status, incomplete_reason, 0 if ledger is None else ledger.deferred_for_a_decline()
     )
     if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
         _write_run_state(folders, run_status, incomplete_reason)
@@ -1171,10 +1180,8 @@ class _Subagents:
             shown_line = first_line[:MAX_ERROR_CHARACTERS]
             declined = error if isinstance(error, ModelDeclinedError) else None
             if declined is not None and start.defer_declined:
-                failure = f"error: the API declined the call of this hunter: {shown_line}"
-                failure += self._deferred(
-                    given, f"the API declined the call of this hunter: {shown_line}"
-                )
+                reason = declined_hunter_reason(shown_line)
+                failure = f"error: {reason}" + self._deferred(given, reason)
             else:
                 failure = f"error: the sub-agent failed: {shown_line}" + self._released(given)
             return _Spawned(failure + self._hunting_note(start), failed=True, declined=declined)
@@ -1698,7 +1705,8 @@ class _StopGate:
 
     After the hunting time, muninn runs no critic: with nothing open the gate ends and does not
     change the status. `run_audit` does, once the gate has ended: an audit with a unit deferred
-    for the limit that says complete ends as incomplete (`status_after_the_limit`). A critic whose
+    for the limit or for a declined hunter that says complete ends as incomplete
+    (`status_after_the_limit`, `status_after_a_decline`). A critic whose
     reply comes after the time is over sends nothing back, and one that gave no readable reply is
     not asked again.
 

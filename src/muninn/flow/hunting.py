@@ -1,3 +1,4 @@
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -7,7 +8,10 @@ from muninn.core.replies import planned_again
 from muninn.core.results import HuntingLimit, plural
 
 HUNTING_TIME_OVER = "hunting_time_over"
+HUNTER_DECLINED = "hunter_declined"
+DECLINED_HUNTER = "the API declined the call of this hunter"
 SECONDS_PER_MINUTE = 60
+_BLANKS = re.compile(r"[\s\ufeff]+")
 
 
 class HuntingTime:
@@ -120,6 +124,33 @@ def status_after_the_limit(
     if status == "complete" and limit is not None and limit.reached and limit.deferred_units > 0:
         return "incomplete", HUNTING_TIME_OVER
     return status, reason
+
+
+def status_after_a_decline(
+    status: str, reason: str | None, declined_units: int
+) -> tuple[str, str | None]:
+    """The status and the reason an audit ends with once the hunting time has had its say. A
+    `complete` audit with a unit deferred for a declined hunter ends as incomplete with
+    `hunter_declined`, and every other state is kept."""
+    if status == "complete" and declined_units > 0:
+        return "incomplete", HUNTER_DECLINED
+    return status, reason
+
+
+def declined_hunter_reason(explanation: str) -> str:
+    """The reason for a unit deferred because its hunter was declined: the fixed words and the
+    explanation, with each run of blanks one space and none at either end, which the ledger
+    validator requires of a reason. An empty explanation leaves the fixed words alone."""
+    words = _BLANKS.sub(" ", explanation).strip(" ")
+    return f"{DECLINED_HUNTER}: {words}" if words else DECLINED_HUNTER
+
+
+def is_deferred_for_a_decline(unit: Unit) -> bool:
+    """Whether the unit is deferred with a first reason that muninn wrote for a declined hunter."""
+    if unit.get("status") != "deferred":
+        return False
+    reasons = unit.get("unresolved") or []
+    return bool(reasons) and isinstance(reasons[0], str) and reasons[0].startswith(DECLINED_HUNTER)
 
 
 def deferred_for(unit: Unit, reason: str) -> Unit:

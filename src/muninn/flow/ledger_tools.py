@@ -56,6 +56,7 @@ from muninn.flow.hunting import (
     HuntingTime,
     deferred_by_the_limit,
     deferred_for,
+    is_deferred_for_a_decline,
     is_deferred_for_the_limit,
 )
 from muninn.flow.ports import SkillScripts
@@ -204,6 +205,11 @@ class LedgerTools:
         """How many units the ledger defers for the hunting limit now, whoever deferred them."""
         units = self._units(self._read(LEDGER_FILE))
         return sum(1 for unit in units if is_deferred_for_the_limit(unit))
+
+    def deferred_for_a_decline(self) -> int:
+        """How many units the ledger defers for a declined hunter now."""
+        units = self._units(self._read(LEDGER_FILE))
+        return sum(1 for unit in units if is_deferred_for_a_decline(unit))
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:
