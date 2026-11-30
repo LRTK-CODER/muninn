@@ -50,6 +50,7 @@ from muninn.core.errors import (
 from muninn.core.models import NodeStatus, Run, RunStatus
 from muninn.core.results import AuditOutput
 from muninn.core.skills import skill_path
+from muninn.flow.ledger_tools import LedgerTools
 
 runner_cli = CliRunner()
 
@@ -260,6 +261,55 @@ def test_a_budget_reached_inside_a_sub_agent_ends_the_audit_and_frees_the_units_
     time.sleep(0.2)
     assert len(env.model.requests) == made
     assert [thread for thread in threading.enumerate() if thread not in before] == []
+
+
+def test_a_spending_cap_inside_a_hunter_is_the_reason_when_the_error_of_a_later_call_comes_first(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = "spending cap reached"
+    other_is_calling = threading.Event()
+    capped = threading.Event()
+    other_failed = threading.Event()
+    release = LedgerTools.release
+
+    def held_for_the_capped_hunter(
+        self: LedgerTools, coverage_ids: Sequence[str], agent_id: str
+    ) -> list[str]:
+        if agent_id == "hunter-3":
+            capped.set()
+            assert other_failed.wait(timeout=5), "the other hunter never failed"
+            time.sleep(0.2)
+        else:
+            other_failed.set()
+        return release(self, coverage_ids, agent_id)
+
+    def hunters(messages: Sequence[BaseMessage]) -> AIMessage:
+        task = messages[1].text
+        if task.startswith("HUNT hunter-1"):
+            return hunter_sub(messages)
+        if task.startswith("HUNT hunter-3"):
+            assert other_is_calling.wait(timeout=5), "the other hunter never called its model"
+            raise SpendCapReachedError(cap)
+        other_is_calling.set()
+        assert capped.wait(timeout=5), "the capped hunter never gave its unit back"
+        return calls(("read_file", {"path": "/target/app.py"}))
+
+    monkeypatch.setattr(LedgerTools, "release", held_for_the_capped_hunter)
+    env.script.sub = hunters
+    env.script.main = hunted_then(
+        lambda messages: calls(
+            spawn("HUNT hunter-2 1", agent_id="hunter-2", units=["u2"]),
+            spawn("HUNT hunter-3 2", agent_id="hunter-3", units=["u3"]),
+        )
+    )
+
+    run = env.start(bookkeeping="muninn")
+
+    result = assert_kept(env, run, "spending_cap_reached", ended=RunStatus.STOPPED)
+    assert result.stopped_by == cap
+    assert [sub.error for sub in env.store.list_subagents(run.id, "audit")[1:]] == [cap, cap], (
+        "both hunters ended on the spending cap, the second on the error of its later call"
+    )
 
 
 def test_a_result_that_cannot_be_saved_leaves_the_error_that_stopped_the_audit(
