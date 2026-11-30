@@ -95,5 +95,31 @@
     "output_cost_per_token": 1e-06,
     "output_cost_per_token_above_200k_tokens": "dear"
   },
+  "cache-write-with-tier": {
+    "cache_creation_input_token_cost": 1.25e-06,
+    "cache_creation_input_token_cost_above_1hr": 9e-06,
+    "cache_creation_input_token_cost_above_200k_tokens": 2.5e-06,
+    "cache_read_input_token_cost": 1e-07,
+    "input_cost_per_token": 1e-06,
+    "input_cost_per_token_above_200k_tokens": 2e-06,
+    "output_cost_per_token": 5e-06
+  },
+  "cache-write-tier-without-write-rate": {
+    "cache_creation_input_token_cost": 1.25e-06,
+    "input_cost_per_token": 1e-06,
+    "input_cost_per_token_above_200k_tokens": 2e-06,
+    "output_cost_per_token": 5e-06
+  },
+  "negative-cache-write-rate": {
+    "cache_creation_input_token_cost": -1,
+    "input_cost_per_token": 1e-06,
+    "output_cost_per_token": 1e-06
+  },
+  "text-long-cache-write-rate": {
+    "cache_creation_input_token_cost_above_200k_tokens": "dear",
+    "input_cost_per_token": 1e-06,
+    "input_cost_per_token_above_200k_tokens": 2e-06,
+    "output_cost_per_token": 1e-06
+  },
   "not-an-object": "gpt-5.6-sol"
 }

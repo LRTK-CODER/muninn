@@ -36,7 +36,12 @@ def store(muninn_home: Path, tmp_path: Path) -> LocalRunStore:
     return store
 
 
-def reply(input_tokens: int, output_tokens: int, cached: int | None = None) -> AIMessage:
+def reply(
+    input_tokens: int,
+    output_tokens: int,
+    cached: int | None = None,
+    details: dict[str, int | None] | None = None,
+) -> AIMessage:
     metadata = UsageMetadata(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -44,6 +49,8 @@ def reply(input_tokens: int, output_tokens: int, cached: int | None = None) -> A
     )
     if cached is not None:
         metadata["input_token_details"] = {"cache_read": cached}
+    if details is not None:
+        metadata["input_token_details"] = details  # type: ignore[typeddict-item]
     return AIMessage(content="ok", usage_metadata=metadata)
 
 
@@ -68,6 +75,59 @@ def test_cached_tokens_are_priced_at_the_cached_rate_and_kept_in_the_usage_line(
         (400 * 4 + 600 * 0.4 + 100 * 20 + 2_000 * 4 + 50 * 20) / 1e6
     )
     assert (transcript.input_tokens, transcript.output_tokens) == (3_000, 150)
+
+
+CACHE_WRITE_REPLIES = {
+    "under cache_creation": {"cache_read": 2_000, "cache_creation": 1_000},
+    "under the two lifetimes": {
+        "cache_read": 2_000,
+        "cache_creation": 0,
+        "ephemeral_5m_input_tokens": 1_000,
+        "ephemeral_1h_input_tokens": 0,
+    },
+    "split over both lifetimes": {
+        "cache_read": 2_000,
+        "cache_creation": 0,
+        "ephemeral_5m_input_tokens": 400,
+        "ephemeral_1h_input_tokens": 600,
+    },
+    "with a lifetime that is None": {
+        "cache_read": 2_000,
+        "ephemeral_5m_input_tokens": 1_000,
+        "ephemeral_1h_input_tokens": None,
+    },
+}
+
+
+@pytest.mark.parametrize("details", CACHE_WRITE_REPLIES.values(), ids=CACHE_WRITE_REPLIES.keys())
+def test_tokens_written_to_the_cache_are_priced_at_the_write_rate_and_kept_in_the_usage_line(
+    details: dict[str, int | None], store: LocalRunStore
+) -> None:
+    transcript = Transcript(store, RUN_ID, "list", price=sample_price("claude-sonnet-5-5"))
+
+    transcript.add("assistant", reply(3_010, 5, details=details))
+
+    (line,) = store.read_messages(RUN_ID, "list")
+    assert line["usage"] == {
+        "input_tokens": 3_010,
+        "output_tokens": 5,
+        "cached_input_tokens": 2_000,
+        "cache_write_tokens": 1_000,
+        "cost_usd": pytest.approx(0.00277),
+    }
+    assert transcript.cost_usd == pytest.approx(0.00277)
+
+
+def test_a_reply_that_wrote_nothing_to_the_cache_has_no_write_count_in_its_usage_line(
+    store: LocalRunStore,
+) -> None:
+    transcript = Transcript(store, RUN_ID, "list", price=sample_price("claude-sonnet-5-5"))
+
+    transcript.add("assistant", reply(3_010, 5, details={"cache_read": 3_000, "cache_creation": 0}))
+
+    (line,) = store.read_messages(RUN_ID, "list")
+    assert "cache_write_tokens" not in line["usage"]
+    assert line["usage"]["cost_usd"] == pytest.approx(10 * 2e-6 + 3_000 * 1e-7 + 5 * 1e-5)
 
 
 def test_a_reply_without_usage_makes_the_cost_unknown(store: LocalRunStore) -> None:

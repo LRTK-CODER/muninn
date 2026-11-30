@@ -8,26 +8,32 @@ LONG_INPUT_KEY = re.compile(r"input_cost_per_token_above_(\d+)k_tokens")
 
 @dataclass(frozen=True, slots=True)
 class TokenUsage:
-    """Tokens of one model call. `input_tokens` includes the cached ones."""
+    """Tokens of one model call. `input_tokens` includes the cached ones and the ones written
+    to the cache."""
 
     input_tokens: int
     cached_input_tokens: int
     output_tokens: int
+    cache_write_tokens: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class Rates:
-    """USD per token."""
+    """USD per token. A token written to the cache costs `cache_write`, or `input` when the
+    model has no such rate."""
 
     input: float
     cached_input: float
     output: float
+    cache_write: float | None = None
 
     def cost(self, usage: TokenUsage) -> float:
-        uncached = usage.input_tokens - usage.cached_input_tokens
+        uncached = usage.input_tokens - usage.cached_input_tokens - usage.cache_write_tokens
+        write_rate = self.input if self.cache_write is None else self.cache_write
         return (
             uncached * self.input
             + usage.cached_input_tokens * self.cached_input
+            + usage.cache_write_tokens * write_rate
             + usage.output_tokens * self.output
         )
 
@@ -82,7 +88,10 @@ def _price_of(entry: Mapping[str, object]) -> Price | None:
     if input_rate is None or output_rate is None:
         return None
     cached_rate = _rate(entry, "cache_read_input_token_cost")
-    rates = Rates(input_rate, input_rate if cached_rate is None else cached_rate, output_rate)
+    write_rate = _rate(entry, "cache_creation_input_token_cost")
+    rates = Rates(
+        input_rate, input_rate if cached_rate is None else cached_rate, output_rate, write_rate
+    )
     tiers = [match for key in entry if (match := LONG_INPUT_KEY.fullmatch(key))]
     if not tiers:
         return Price(rates)
@@ -94,6 +103,7 @@ def _price_of(entry: Mapping[str, object]) -> Price | None:
         return None
     long_cached = _rate(entry, f"cache_read_input_token_cost_above_{above}k_tokens")
     long_output = _rate(entry, f"output_cost_per_token_above_{above}k_tokens")
+    long_write = _rate(entry, f"cache_creation_input_token_cost_above_{above}k_tokens")
     return Price(
         rates,
         LongPromptRates(
@@ -102,6 +112,7 @@ def _price_of(entry: Mapping[str, object]) -> Price | None:
                 long_input,
                 long_input if long_cached is None else long_cached,
                 output_rate if long_output is None else long_output,
+                long_input if long_write is None else long_write,
             ),
         ),
     )

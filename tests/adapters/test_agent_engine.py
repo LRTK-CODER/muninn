@@ -1,3 +1,4 @@
+import json
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -15,12 +16,14 @@ from langchain_core.tools import BaseTool, StructuredTool
 
 from fake_api import (
     FakeApi,
+    anthropic_reply,
     anthropic_text_reply,
     failure_reply,
     fake_api,
     openai_failed_reply,
     openai_text_reply,
 )
+from fake_codex import Reply
 from fakes import ScriptedChatModel, text, tool_call
 from muninn.adapters.agent_engine import (
     SUMMARY_KEPT_MESSAGES,
@@ -981,6 +984,35 @@ def anthropic_model(server: FakeApi, model: str = "claude-fake") -> ChatModel:
         base_url=server.url,
     )
     return provider.chat_model(ModelSpec.parse(f"anthropic:{model}"))
+
+
+def anthropic_tool_round(name: str, args: dict[str, Any]) -> Reply:
+    body = json.loads(anthropic_reply(args).body)
+    body["content"][0]["name"] = name
+    return Reply(200, json.dumps(body).encode(), "application/json")
+
+
+def test_both_requests_ask_for_the_cache_and_the_second_starts_with_the_messages_of_the_first() -> (
+    None
+):
+    with fake_api() as server:
+        server.replies += [
+            anthropic_tool_round("echo", {"word": "w"}),
+            anthropic_text_reply("done"),
+        ]
+        conversation = LangChainAgentEngine(retry_waits=()).open(
+            AgentSpec("main", anthropic_model(server), INSTRUCTIONS, [echo_tool()]), Recorder()
+        )
+
+        reply = conversation.send("Start.")
+
+        first, second = (seen.payload for seen in server.requests)
+    assert reply == "done"
+    assert first["cache_control"] == second["cache_control"] == {"type": "ephemeral"}
+    assert len(second["messages"]) > len(first["messages"])
+    assert second["messages"][: len(first["messages"])] == first["messages"]
+    assert second["system"] == first["system"]
+    assert second["tools"] == first["tools"]
 
 
 def test_a_503_of_the_real_api_adapter_is_tried_again() -> None:

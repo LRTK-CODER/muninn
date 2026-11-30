@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
 from pydantic import BaseModel
 
 from fake_api import (
@@ -676,3 +677,74 @@ def test_the_usage_limit_of_an_anthropic_account_is_not_waited_for_and_costs_not
     assert error.resets_at is not None
     assert wait_at_least(error, 3600.0) is None
     assert not may_have_been_billed(error)
+
+
+def plain(model: Any) -> Any:
+    return model
+
+
+@tool
+def echo(word: str) -> str:
+    """Echo the word."""
+    return word
+
+
+def with_a_tool(model: Any) -> Any:
+    return model.bind_tools([echo])
+
+
+def with_a_structured_answer(model: Any) -> Any:
+    return model.with_structured_output(Answer, include_raw=True, method="json_schema")
+
+
+KINDS_OF_CALL = {
+    "plain": plain,
+    "with a tool bound": with_a_tool,
+    "asking for a structured answer": with_a_structured_answer,
+}
+CACHE_MARKER = {"type": "ephemeral"}
+
+
+def blocks_with_a_marker(value: Any) -> list[Any]:
+    if isinstance(value, dict):
+        return [value] * ("cache_control" in value) + [
+            found for each in value.values() for found in blocks_with_a_marker(each)
+        ]
+    if isinstance(value, list):
+        return [found for each in value for found in blocks_with_a_marker(each)]
+    return []
+
+
+@pytest.mark.parametrize("way", ["sync", "async"])
+@pytest.mark.parametrize("kind", KINDS_OF_CALL.values(), ids=KINDS_OF_CALL.keys())
+def test_every_anthropic_request_asks_for_the_prompt_cache_at_the_top_of_the_body_only(
+    kind: Callable[[Any], Any], way: str, server: FakeApi
+) -> None:
+    server.replies.append(anthropic_text_reply('{"files": ["a.py"]}'))
+    model = kind(
+        provider_for("anthropic", server).chat_model(ModelSpec.parse("anthropic:claude-fake")).model
+    )
+    messages = [SystemMessage("Be brief."), HumanMessage("hi")]
+
+    if way == "sync":
+        model.invoke(messages)
+    else:
+        asyncio.run(model.ainvoke(messages))
+
+    payload = server.requests[0].payload
+    assert payload["cache_control"] == CACHE_MARKER
+    below_the_top = {key: value for key, value in payload.items() if key != "cache_control"}
+    assert blocks_with_a_marker(below_the_top) == [], (
+        "no message, system block or tool has a marker"
+    )
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_a_request_to_openai_carries_no_cache_marker(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(openai_reply({"files": ["a.py"]}))
+
+    way("openai", server)
+
+    assert blocks_with_a_marker(server.requests[0].payload) == []

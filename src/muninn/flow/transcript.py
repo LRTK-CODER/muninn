@@ -1,6 +1,7 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from functools import partial
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
@@ -159,10 +160,19 @@ class Transcript:
         if metadata is None:
             self.forget_cost()
             return {}
+        details: Mapping[str, Any] = metadata.get("input_token_details") or {}
         usage = TokenUsage(
             input_tokens=metadata["input_tokens"],
-            cached_input_tokens=(metadata.get("input_token_details") or {}).get("cache_read", 0),
+            cached_input_tokens=details.get("cache_read") or 0,
             output_tokens=metadata["output_tokens"],
+            cache_write_tokens=sum(
+                details.get(key) or 0
+                for key in (
+                    "cache_creation",
+                    "ephemeral_5m_input_tokens",
+                    "ephemeral_1h_input_tokens",
+                )
+            ),
         )
         cost = self._price.cost(usage)
         for totals in self._totals():
@@ -178,6 +188,8 @@ class Transcript:
         }
         if usage.cached_input_tokens:
             recorded["cached_input_tokens"] = usage.cached_input_tokens
+        if usage.cache_write_tokens:
+            recorded["cache_write_tokens"] = usage.cache_write_tokens
         recorded["cost_usd"] = cost
         return recorded
 
