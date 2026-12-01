@@ -521,6 +521,35 @@ def test_a_complete_audit_whose_critic_is_clean_after_the_limit_stays_complete(
 
 
 @needs_node
+def test_a_complete_audit_whose_critic_gaps_were_passed_on_before_the_limit_stays_complete(
+    env: Env, clock: Clock
+) -> None:
+    reply = critic_reply(missing=1)
+    complete = writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE)
+    env.script.main = [
+        not_hunted,
+        complete,
+        stop,
+        after_the_limit(clock, complete),
+        stop,
+    ]
+    env.script.critic = [reply]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_task, correction] = muninn_messages(env, run)
+    assert reply in correction
+    assert env.script.critic_calls == 1, "no critic is asked after the limit"
+    result = result_of(env, run)
+    assert result.hunting is not None
+    assert result.hunting.reached
+    assert result.coverage_critic == CoverageCritic(corrections=1, missing_units=1, reassign_ids=0)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+@needs_node
 def test_an_audit_that_the_agent_ended_as_incomplete_keeps_its_reason_when_the_critic_names_gaps(
     env: Env, clock: Clock
 ) -> None:
