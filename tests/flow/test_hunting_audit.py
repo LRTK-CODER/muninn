@@ -460,6 +460,135 @@ def test_a_critic_that_returns_after_the_limit_sends_nothing_back(env: Env, cloc
     assert result.coverage_critic == CoverageCritic(corrections=0, missing_units=1, reassign_ids=0)
 
 
+CRITIC_NOT_CLEAN = "coverage_critic_not_clean"
+
+
+def late_critic_run(env: Env, clock: Clock, reply: str, metadata: str, first: Turn) -> Run:
+    env.script.main = [first, writes("architecture.md", "REPORT.md", metadata=metadata)]
+    env.script.critic = LateCritic(clock, reply)
+    return start(env, critic_rounds=2)
+
+
+def assert_ended_by_the_critic(env: Env, run: Run) -> None:
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", CRITIC_NOT_CLEAN)
+    assert metadata_of(env, run) == {
+        "run_status": "incomplete",
+        "incomplete_reason": CRITIC_NOT_CLEAN,
+        "agent_note": "written by the agent",
+    }
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    check = check_audit_output(output, SCRIPTS)
+    assert check.problems == []
+    assert (check.run_status, check.incomplete_reason) == ("incomplete", CRITIC_NOT_CLEAN)
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "reply",
+    [critic_reply(missing=2), critic_reply(reassign=1)],
+    ids=["missing_units", "units_to_reassign"],
+)
+def test_a_complete_audit_whose_critic_names_gaps_after_the_limit_ends_as_incomplete(
+    env: Env, clock: Clock, reply: str
+) -> None:
+    run = late_critic_run(env, clock, reply, AGENT_COMPLETE, not_hunted)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 1, "nothing goes back after the critic's reply"
+    assert env.script.critic_calls == 1
+    result = result_of(env, run)
+    assert result.hunting is not None
+    assert result.hunting.reached
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.corrections == 0
+    assert_ended_by_the_critic(env, run)
+
+
+@needs_node
+def test_a_complete_audit_whose_critic_is_clean_after_the_limit_stays_complete(
+    env: Env, clock: Clock
+) -> None:
+    run = late_critic_run(env, clock, critic_reply(), AGENT_COMPLETE, not_hunted)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(muninn_messages(env, run)) == 1
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert result.coverage_critic == CoverageCritic(corrections=0, missing_units=0, reassign_ids=0)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+@needs_node
+def test_a_complete_audit_whose_critic_gaps_were_passed_on_before_the_limit_stays_complete(
+    env: Env, clock: Clock
+) -> None:
+    reply = critic_reply(missing=1)
+    complete = writes("architecture.md", "REPORT.md", metadata=AGENT_COMPLETE)
+    env.script.main = [
+        not_hunted,
+        complete,
+        stop,
+        after_the_limit(clock, complete),
+        stop,
+    ]
+    env.script.critic = [reply]
+
+    run = start(env, critic_rounds=2)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_task, correction] = muninn_messages(env, run)
+    assert reply in correction
+    assert env.script.critic_calls == 1, "no critic is asked after the limit"
+    result = result_of(env, run)
+    assert result.hunting is not None
+    assert result.hunting.reached
+    assert result.coverage_critic == CoverageCritic(corrections=1, missing_units=1, reassign_ids=0)
+    assert (result.run_status, result.incomplete_reason) == ("complete", None)
+    assert metadata_of(env, run) == json.loads(AGENT_COMPLETE)
+
+
+@needs_node
+def test_an_audit_that_the_agent_ended_as_incomplete_keeps_its_reason_when_the_critic_names_gaps(
+    env: Env, clock: Clock
+) -> None:
+    run = late_critic_run(env, clock, critic_reply(missing=1), OWN_INCOMPLETE, not_hunted)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert (result.run_status, result.incomplete_reason) == (
+        "incomplete",
+        "no_sandbox_to_run_the_target",
+    )
+    output = env.store.node_output(run.id, "audit")
+    assert output is not None
+    assert (output / "run-metadata.json").read_text(encoding="utf-8") == OWN_INCOMPLETE
+
+
+@needs_node
+def test_the_reason_of_the_limit_comes_before_the_critic_s_when_both_apply(
+    env: Env, clock: Clock
+) -> None:
+    deferred = new_unit_arguments(
+        ALL_REFS[0], status="deferred", unresolved=[f"{HUNTING_TIME_OVER}: deferred by the agent"]
+    )
+    others = [
+        new_unit_arguments(refs, status="out_of_scope", unresolved=["Outside the source boundary."])
+        for refs in ALL_REFS[1:]
+    ]
+    first = lambda messages: calls(("add_units", {"units": [deferred, *others]}))  # noqa: E731
+    run = late_critic_run(env, clock, critic_reply(missing=1), AGENT_COMPLETE, first)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    result = result_of(env, run)
+    assert result.hunting is not None
+    assert result.hunting.deferred_units == 1
+    assert result.coverage_critic == CoverageCritic(corrections=0, missing_units=1, reassign_ids=0)
+    assert (result.run_status, result.incomplete_reason) == ("incomplete", HUNTING_TIME_OVER)
+    assert metadata_of(env, run)["incomplete_reason"] == HUNTING_TIME_OVER
+
+
 @needs_node
 def test_a_critic_that_gives_an_unreadable_reply_after_the_limit_is_not_asked_again(
     env: Env, clock: Clock

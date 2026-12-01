@@ -142,6 +142,18 @@ def status_after_a_decline(
     return status, reason
 
 
+def status_after_the_critic(
+    status: str, reason: str | None, reason_when_named: str, *, critic_unsent: bool
+) -> tuple[str, str | None]:
+    """The status and the reason an audit ends with once the hunting time and the declines have
+    had their say. A `complete` audit whose final coverage critic's last reply named missing units
+    or units to reassign, and that muninn did not send back because the hunting time was over,
+    ends as incomplete with `reason_when_named`. Every other state is kept."""
+    if status == "complete" and critic_unsent:
+        return "incomplete", reason_when_named
+    return status, reason
+
+
 def declined_hunter_reason(explanation: str) -> str:
     """The reason for a unit deferred because its hunter was declined: the fixed words and the
     explanation, without what cannot be written as UTF-8 and with each run of blanks one space and
