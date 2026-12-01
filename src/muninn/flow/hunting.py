@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from muninn.core.ledger import Unit
 from muninn.core.replies import planned_again
-from muninn.core.results import CoverageCritic, HuntingLimit, plural
+from muninn.core.results import HuntingLimit, plural
 
 HUNTING_TIME_OVER = "hunting_time_over"
 HUNTER_DECLINED = "hunter_declined"
@@ -143,16 +143,13 @@ def status_after_a_decline(
 
 
 def status_after_the_critic(
-    status: str, reason: str | None, coverage: CoverageCritic | None, reason_when_named: str
+    status: str, reason: str | None, reason_when_named: str, *, critic_unsent: bool
 ) -> tuple[str, str | None]:
     """The status and the reason an audit ends with once the hunting time and the declines have
     had their say. A `complete` audit whose final coverage critic's last reply named missing units
-    or units to reassign ends as incomplete with `reason_when_named`. Every other state is kept."""
-    if (
-        status == "complete"
-        and coverage is not None
-        and coverage.missing_units + coverage.reassign_ids > 0
-    ):
+    or units to reassign, and that muninn did not send back because the hunting time was over,
+    ends as incomplete with `reason_when_named`. Every other state is kept."""
+    if status == "complete" and critic_unsent:
         return "incomplete", reason_when_named
     return status, reason
 

@@ -540,7 +540,7 @@ def _audit_output(  # noqa: PLR0913
         _unjudged_declined_candidates(output, ledger),
     )
     run_status, incomplete_reason = status_after_the_critic(
-        run_status, incomplete_reason, ended.coverage, INCOMPLETE_REASON
+        run_status, incomplete_reason, INCOMPLETE_REASON, critic_unsent=ended.critic_unsent
     )
     if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
         _write_run_state(folders, run_status, incomplete_reason)
@@ -573,12 +573,14 @@ def _unjudged_declined_candidates(output: Path, ledger: LedgerTools | None) -> i
 
 @dataclass(frozen=True, slots=True)
 class _Ended:
-    """How the main conversation ended: the last check, what the critic said last, the work rounds
-    and, for an audit that an error stopped and muninn will keep, that error."""
+    """How the main conversation ended: the last check, what the critic said last, the work rounds,
+    whether the critic's last reply named gaps that muninn did not send back and, for an audit that
+    an error stopped and muninn will keep, that error."""
 
     check: AuditCheck
     coverage: CoverageCritic | None = None
     open_work: OpenWorkRounds | None = None
+    critic_unsent: bool = False
     error: Exception | None = None
 
 
@@ -600,7 +602,7 @@ def _conversed(  # noqa: PLR0913
             return _Ended(check)
         gate = _StopGate(task, subagents, conversation, scripts, watch)
         ended = gate.run(check)
-        return _Ended(ended.check, ended.coverage, ended.open_work)
+        return _Ended(ended.check, ended.coverage, ended.open_work, ended.critic_unsent)
     except STOPS as error:
         kept = _kept_check(error, task.output, folders, scripts, subagents, watch)
         if kept is None:
@@ -1693,11 +1695,14 @@ def _coverage(corrections: int, reply: _CriticReply) -> CoverageCritic:
 
 @dataclass(frozen=True, slots=True)
 class _Gated:
-    """How the stop gate ended: the last check, what the critic said last and the work rounds."""
+    """How the stop gate ended: the last check, what the critic said last, the work rounds and
+    whether the critic's last reply named gaps that muninn did not send back because the hunting
+    time was over."""
 
     check: AuditCheck
     coverage: CoverageCritic | None
     open_work: OpenWorkRounds
+    critic_unsent: bool = False
 
 
 def _work_rounds(left: OpenWork, rounds: int) -> OpenWorkRounds:
@@ -1743,9 +1748,10 @@ class _StopGate:
     change the status. `run_audit` does, once the gate has ended: an audit with a unit deferred
     for the limit or for a declined hunter that says complete ends as incomplete
     (`status_after_the_limit`, `status_after_a_decline`), and so does one whose critic's last reply
-    named missing units or units to reassign (`status_after_the_critic`). A critic whose
-    reply comes after the time is over sends nothing back, and one that gave no readable reply is
-    not asked again.
+    named missing units or units to reassign and came after the time was over, so that muninn sent
+    nothing back (`status_after_the_critic`). A reply that muninn sent back before the time ran out
+    does not count, whatever the agent did with it. A critic that gave no readable reply is not
+    asked again.
 
     Every message goes through the output check again, and a critic that gives no readable reply
     twice fails the node.
@@ -1807,7 +1813,7 @@ class _StopGate:
                 return self._ended(check, corrections, reply)
             reply = asked
             if reply.clean or self._subagents.hunting_over():
-                return self._ended(check, corrections, reply)
+                return self._ended(check, corrections, reply, critic_unsent=not reply.clean)
             if corrections == self._rounds:
                 check = self._end_with_critic_not_clean(check, reply, corrections)
                 return self._ended(check, corrections, reply)
@@ -1834,11 +1840,14 @@ class _StopGate:
         check: AuditCheck,
         corrections: int,
         reply: _CriticReply | None,
+        *,
+        critic_unsent: bool = False,
     ) -> _Gated:
         return _Gated(
             check,
             None if reply is None else _coverage(corrections, reply),
             _work_rounds(self._read_work(), self.work_rounds),
+            critic_unsent,
         )
 
     def _send(self, message: str) -> AuditCheck:
