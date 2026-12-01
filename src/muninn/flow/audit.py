@@ -83,6 +83,7 @@ from muninn.flow.hunting import (
     declined_hunter_reason,
     hunting_notice,
     status_after_a_decline,
+    status_after_the_critic,
     status_after_the_limit,
 )
 from muninn.flow.ledger_tools import KEPT_FILES, GivenUnit, LedgerTools
@@ -537,6 +538,9 @@ def _audit_output(  # noqa: PLR0913
         incomplete_reason,
         0 if ledger is None else ledger.deferred_for_a_decline(),
         _unjudged_declined_candidates(output, ledger),
+    )
+    run_status, incomplete_reason = status_after_the_critic(
+        run_status, incomplete_reason, ended.coverage, INCOMPLETE_REASON
     )
     if (run_status, incomplete_reason) != (check.run_status, check.incomplete_reason):
         _write_run_state(folders, run_status, incomplete_reason)
@@ -1738,7 +1742,8 @@ class _StopGate:
     After the hunting time, muninn runs no critic: with nothing open the gate ends and does not
     change the status. `run_audit` does, once the gate has ended: an audit with a unit deferred
     for the limit or for a declined hunter that says complete ends as incomplete
-    (`status_after_the_limit`, `status_after_a_decline`). A critic whose
+    (`status_after_the_limit`, `status_after_a_decline`), and so does one whose critic's last reply
+    named missing units or units to reassign (`status_after_the_critic`). A critic whose
     reply comes after the time is over sends nothing back, and one that gave no readable reply is
     not asked again.
 
