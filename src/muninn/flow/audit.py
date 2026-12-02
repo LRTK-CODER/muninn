@@ -66,6 +66,7 @@ from muninn.flow.audit_work import (
     without_fingerprints,
     work_message,
 )
+from muninn.flow.critic_gaps import CriticGaps
 from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.folders import (
     Attached,
@@ -509,14 +510,17 @@ def run_audit(  # noqa: PLR0913
     watch = _ReportWatch(task.output) if task.node.critic_rounds > 0 else None
     if watch is not None:
         instructions += STOP_NOTICE
+    gaps = None if watch is None or ledger is None else CriticGaps(ledger)
     tools = main_tools(folders, task.output, scripts, subagents.tool(), ledger)
+    if gaps is not None:
+        tools += gaps.tools()
     if ledger is not None and replies is not None:
         tools += Verifiers(task.output, replies, ledger, subagents, task.node.max_subagents).tools()
         if task.node.hunters == "muninn":
             hunters = Hunters(subagents, hunting)
             tools += hunters.tools()
     conversation = engine.open(AgentSpec(MAIN, task.chat, instructions, tools), meter)
-    ended = _conversed(task, conversation, folders, scripts, subagents, watch)
+    ended = _conversed(task, conversation, folders, scripts, subagents, watch, gaps)
     if ended.error is None:
         return _audit_output(ended, folders, task.output, subagents, hunting, ledger, transcript)
     with contextlib.suppress(Exception):
@@ -598,6 +602,7 @@ def _conversed(  # noqa: PLR0913
     scripts: SkillScripts,
     subagents: "_Subagents",
     watch: _ReportWatch | None,
+    gaps: CriticGaps | None,
 ) -> _Ended:
     gate: _StopGate | None = None
     try:
@@ -607,7 +612,7 @@ def _conversed(  # noqa: PLR0913
         )
         if watch is None or check.problems or check.run_status is None:
             return _Ended(check)
-        gate = _StopGate(task, subagents, conversation, scripts, watch)
+        gate = _StopGate(task, subagents, conversation, scripts, watch, gaps)
         ended = gate.run(check)
         return _Ended(ended.check, ended.coverage, ended.open_work, ended.critic_unsent)
     except STOPS as error:
@@ -1635,12 +1640,17 @@ class _CriticAnswer(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class _CriticReply:
+    """The critic's answer and its JSON text, and the places, from 0, of the missing units that
+    repeat a gap the main agent declined. Those do not count as named."""
+
     answer: _CriticAnswer
     text: str
+    declined: frozenset[int] = frozenset()
 
     @property
     def counts(self) -> tuple[int, int]:
-        return len(self.answer.missing_units), len(self.answer.reassign_ids or [])
+        missing = len(self.answer.missing_units) - len(self.declined)
+        return missing, len(self.answer.reassign_ids or [])
 
     @property
     def clean(self) -> bool:
@@ -1680,7 +1690,12 @@ def _critic_section(source: Path) -> tuple[int, int | None]:
 
 
 def _critic_correction(
-    reply: _CriticReply, round_number: int, rounds: int, *, muninn_starts_hunters: bool = False
+    reply: _CriticReply,
+    round_number: int,
+    rounds: int,
+    *,
+    muninn_starts_hunters: bool = False,
+    declines: bool = False,
 ) -> str:
     hunting = (
         HUNTING_BY_MUNINN
@@ -1691,16 +1706,35 @@ def _critic_correction(
     return (
         "muninn ran the final coverage critic after you stopped, and the critic did not accept "
         f"the coverage. Its reply:\n\n{reply.text}\n\n"
+        f"{_declined_line(reply)}"
         "Do this:\n"
         f"- Add each unit in missing_units to {OUTPUT}/coverage-ledger.json as a planned unit. "
         "Derive its id with the coverage_id tool. A unit that is outside the review scope of this "
         "audit, or outside the source boundary, goes in as out_of_scope with the critic's reason "
         "instead, and gets no hunter.\n"
+        f"{DECLINE_STEP if declines else ''}"
         f"- {hunting}\n"
         "- Validate any candidate as the skill says.\n"
         "- Handle each id in reassign_ids as the skill says.\n"
         "- Finish again. muninn runs the critic again after you stop.\n\n"
         f"This is coverage round {round_number} of {rounds}."
+    )
+
+
+DECLINE_STEP = (
+    "- A unit in missing_units that units of the ledger already cover, covered or candidate, "
+    "does not go in: decline it with decline_gap, giving its number in missing_units from 1, the "
+    "covering units and how they cover it.\n"
+)
+
+
+def _declined_line(reply: _CriticReply) -> str:
+    if not reply.declined:
+        return ""
+    numbers = ", ".join(str(place + 1) for place in sorted(reply.declined))
+    return (
+        f"Missing units {numbers} repeat a gap you declined, and muninn does not send them back. "
+        "Do nothing for them.\n\n"
     )
 
 
@@ -1715,9 +1749,16 @@ def _critic_last_message(reply: _CriticReply, rounds: int) -> str:
     )
 
 
-def _coverage(corrections: int, reply: _CriticReply) -> CoverageCritic:
+def _coverage(
+    corrections: int, reply: _CriticReply, gaps: CriticGaps | None = None
+) -> CoverageCritic:
     missing, reassign = reply.counts
-    return CoverageCritic(corrections=corrections, missing_units=missing, reassign_ids=reassign)
+    return CoverageCritic(
+        corrections=corrections,
+        missing_units=missing,
+        reassign_ids=reassign,
+        declined=[] if gaps is None else gaps.declined(),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1784,15 +1825,17 @@ class _StopGate:
     twice fails the node.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         task: AuditTask,
         subagents: _Subagents,
         conversation: AgentConversation,
         scripts: SkillScripts,
         watch: _ReportWatch,
+        gaps: CriticGaps | None = None,
     ) -> None:
         self._task = task
+        self._gaps = gaps
         self._subagents = subagents
         self._conversation = conversation
         self._scripts = scripts
@@ -1838,21 +1881,35 @@ class _StopGate:
             asked = None if self._subagents.hunting_over() else self._ask()
             if asked is None:
                 return self._ended(check, corrections, reply)
-            reply = asked
+            reply = self._marked(asked)
             if reply.clean or self._subagents.hunting_over():
                 return self._ended(check, corrections, reply, critic_unsent=not reply.clean)
             if corrections == self._rounds:
                 check = self._end_with_critic_not_clean(check, reply, corrections)
                 return self._ended(check, corrections, reply)
             corrections += 1
-            check = self._send(
-                _critic_correction(
-                    reply,
-                    corrections,
-                    self._rounds,
-                    muninn_starts_hunters=self._task.node.hunters == "muninn",
-                )
+            check = self._correct(reply, corrections)
+
+    def _correct(self, reply: _CriticReply, corrections: int) -> AuditCheck:
+        """Send the critic's reply back as coverage round `corrections`, and remember its missing
+        units as the gaps the main agent may decline."""
+        if self._gaps is not None:
+            self._gaps.send(reply.answer.missing_units)
+        return self._send(
+            _critic_correction(
+                reply,
+                corrections,
+                self._rounds,
+                muninn_starts_hunters=self._task.node.hunters == "muninn",
+                declines=self._gaps is not None,
             )
+        )
+
+    def _marked(self, reply: _CriticReply) -> _CriticReply:
+        """The reply with the missing units that repeat a declined gap marked as declined."""
+        if self._gaps is None:
+            return reply
+        return replace(reply, declined=self._gaps.declined_places(reply.answer.missing_units))
 
     def _read_work(self) -> OpenWork:
         if self._subagents.main_stopped():
@@ -1872,7 +1929,7 @@ class _StopGate:
     ) -> _Gated:
         return _Gated(
             check,
-            None if reply is None else _coverage(corrections, reply),
+            None if reply is None else _coverage(corrections, reply, self._gaps),
             _work_rounds(self._read_work(), self.work_rounds),
             critic_unsent,
         )
@@ -1900,7 +1957,9 @@ class _StopGate:
             return check
         check = self._send(_critic_last_message(reply, self._rounds))
         if check.run_status == "complete":
-            raise AuditOutputRefusedError([self._not_incomplete(_coverage(corrections, reply))])
+            raise AuditOutputRefusedError(
+                [self._not_incomplete(_coverage(corrections, reply, self._gaps))]
+            )
         return check
 
     def _not_incomplete(self, coverage: CoverageCritic) -> str:
@@ -1950,7 +2009,8 @@ class _StopGate:
                 attached.append(name)
             else:
                 left.append(candidate.path)
-        return _critic_prompt(attached, left), attachments
+        note = "" if self._gaps is None else self._gaps.critic_note()
+        return _critic_prompt(attached, left, note), attachments
 
     def _fits(self, attachments: Sequence[Attachment]) -> bool:
         try:
@@ -1960,7 +2020,7 @@ class _StopGate:
         return True
 
 
-def _critic_prompt(attached: Sequence[str], left: Sequence[str]) -> str:
+def _critic_prompt(attached: Sequence[str], left: Sequence[str], note: str = "") -> str:
     parts = [CRITIC_PROMPT]
     if attached:
         which = "attachment is" if len(attached) == 1 else "attachments are"
@@ -1968,5 +2028,7 @@ def _critic_prompt(attached: Sequence[str], left: Sequence[str]) -> str:
     parts += [
         f"{path} is too large to attach, so read it yourself with read_file." for path in left
     ]
+    if note:
+        parts.append(note)
     parts.append(CRITIC_PROMPT_END)
     return " ".join(parts)

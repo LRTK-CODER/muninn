@@ -84,11 +84,16 @@ def print_coverage_critics(store: LocalRunStore, run: Run) -> None:
         output = audit_output(node.status, saved)
         if isinstance(output, AuditOutput) and output.coverage_critic is not None:
             critic = output.coverage_critic
+            declined = (
+                f", {plural(len(critic.declined), 'gap')} declined as covered"
+                if critic.declined
+                else ""
+            )
             typer.echo(
                 visible(
                     f"Coverage critic of audit node {node.node_id}: "
                     f"{plural(critic.corrections, 'correction')} sent, "
-                    f"last reply named {critic.named}"
+                    f"last reply named {critic.named}{declined}"
                 )
             )
 

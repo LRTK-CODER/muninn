@@ -6,7 +6,7 @@ nodes:
     model: codex:gpt-6-luna
     skill: security-audit
     task: task.md
-    critic_rounds: 2
+    critic_rounds: 1
     bookkeeping: muninn
     max_subagents: 8
     hunting_minutes: 10
