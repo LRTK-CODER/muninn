@@ -60,6 +60,16 @@ class RoundFact:
 
 
 @dataclass(frozen=True, slots=True)
+class PstackFact:
+    """The pstack record of the session that runs the merge: whether it exists, and the steps that
+    are neither done nor skipped, each as a line that names it."""
+
+    session: str
+    recorded: bool
+    open_steps: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class MergeFacts:
     """`other_code_reviews` holds the numbers of the review records whose head has other code
     outside documents than the head of the pull request."""
@@ -74,6 +84,7 @@ class MergeFacts:
     other_code_reviews: frozenset[int] = frozenset()
     round: RoundFact | None = None
     existing_flows: tuple[str, ...] = ()
+    pstack: PstackFact | None = None
 
 
 @dataclass(frozen=True, slots=True)

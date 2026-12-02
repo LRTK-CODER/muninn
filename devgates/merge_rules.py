@@ -17,6 +17,14 @@ REVIEWED_PATHS = (
 )
 FIX_TITLE = re.compile(r"fix(\([^)]*\))?!?:", re.IGNORECASE)
 RUN_CHECKS = "run `uv run python -m devgates.checks` in a clean worktree at the head commit"
+OPEN_PSTACK = (
+    'run `uv run python -m devgates.pstack open <playbook> --task "<the goal>"` (the skill '
+    "start-pstack says how to pick the playbook), then mark every step"
+)
+MARK_STEPS = (
+    'mark each with `uv run python -m devgates.pstack done <n> --note "<what shows it>"` or '
+    '`uv run python -m devgates.pstack skip <n> --reason "<why>"`'
+)
 RUN_REVIEW = "run `uv run python -m devgates.review` in the worktree of the branch"
 
 
@@ -197,6 +205,26 @@ def flow_needs_round_rule(facts: MergeFacts) -> Refusal | None:
     )
 
 
+def pstack_steps_rule(facts: MergeFacts) -> Refusal | None:
+    found = facts.pstack
+    if found is None:
+        return None
+    if not found.recorded:
+        return Refusal(
+            "pstack_steps",
+            f"session {found.session} has not opened pstack, so no playbook step is marked",
+            OPEN_PSTACK,
+        )
+    if found.open_steps:
+        return Refusal(
+            "pstack_steps",
+            f"the playbook steps of session {found.session} that are neither done nor skipped: "
+            f"{'; '.join(found.open_steps)}",
+            MARK_STEPS,
+        )
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Rule:
     name: str
@@ -205,6 +233,7 @@ class Rule:
 
 
 RULES: tuple[Rule, ...] = (
+    Rule("pstack_steps", pstack_steps_rule),
     Rule("checks", checks_rule),
     Rule("review_present", review_present_rule),
     Rule("review_again", review_again_rule),
