@@ -61,7 +61,10 @@ LEDGER_TOOLS = {
     "apply_reply",
 }  # fmt: skip
 VERIFIER_TOOLS = {"verify_candidates", "verify_records"}
-BOOKKEEPING_TOOLS = (MAIN_TOOLS - {"sort_coverage_ledger"}) | LEDGER_TOOLS | VERIFIER_TOOLS
+CRITIC_TOOLS = {"decline_gap"}
+BOOKKEEPING_TOOLS = (
+    (MAIN_TOOLS - {"sort_coverage_ledger"}) | LEDGER_TOOLS | VERIFIER_TOOLS | CRITIC_TOOLS
+)
 HUNTING_MINUTES = 0.1
 LIMIT_SECONDS = HUNTING_MINUTES * 60
 CANDIDATE_VERIFIER, RECORD_VERIFIER, LATE_HUNTER = (

@@ -224,14 +224,14 @@ def test_25_every_main_request_was_offered_the_bookkeeping_tools(
     mains = split(bookkeeping_audit.started.requests).mains
     assert bool(mains), said(
         "25 every main request was offered the bookkeeping tools: the agent mode's ten minus "
-        "sort_coverage_ledger, plus the seven ledger tools and the two verifier tools",
+        "sort_coverage_ledger, plus the seven ledger tools, the two verifier tools and decline_gap",
         sorted(set(tool_names(mains[0]))) if mains else None,
     )
     assert all(
-        set(tool_names(p)) == BOOKKEEPING_TOOLS and len(tool_names(p)) == 18 for p in mains
+        set(tool_names(p)) == BOOKKEEPING_TOOLS and len(tool_names(p)) == 19 for p in mains
     ), said(
         "25 every main request was offered the bookkeeping tools: the agent mode's ten minus "
-        "sort_coverage_ledger, plus the seven ledger tools and the two verifier tools",
+        "sort_coverage_ledger, plus the seven ledger tools, the two verifier tools and decline_gap",
         sorted(set(tool_names(mains[0]))) if mains else None,
     )
 
