@@ -266,11 +266,11 @@ def test_only_the_bundled_audit_flow_asks_for_muninn_bookkeeping() -> None:
     assert asked == {"audit"}
 
 
-def test_the_bundled_audit_flow_sends_the_final_critic_s_gaps_back_once_at_most() -> None:
+def test_the_bundled_audit_flow_runs_the_final_critic_twice_at_most() -> None:
     [node] = load_flow(resolve_flow("audit")).nodes
 
     assert isinstance(node, AuditNode)
-    assert node.critic_rounds == 1
+    assert node.critic_rounds == 2
 
 
 def saved_output(**extra: object) -> dict[str, object]:

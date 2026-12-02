@@ -26,7 +26,6 @@ from typer.testing import CliRunner
 
 from audit_fixtures import BILLING_REFS, needs_node, new_unit_arguments
 from muninn.cli.app import app
-from muninn.core.flow import AuditNode, load_flow, resolve_flow
 from muninn.core.models import Run, RunStatus
 
 COMPLETE = json.dumps({"run_status": "complete"})
@@ -187,19 +186,13 @@ def test_a_decline_before_any_critic_reply_was_sent_back_is_refused(env: Env) ->
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
 
 
-def bundled_critic_rounds() -> int:
-    [node] = load_flow(resolve_flow("audit")).nodes
-    assert isinstance(node, AuditNode)
-    return node.critic_rounds
-
-
-def test_with_the_bundled_rounds_a_critic_not_clean_twice_ends_the_audit_incomplete(
+def test_with_one_critic_round_a_critic_not_clean_twice_ends_the_audit_incomplete(
     env: Env,
 ) -> None:
     env.script.main = [complete_writes, stop, complete_writes, stop, incomplete_writes, stop]
     env.script.critic = [critic_reply(missing=1), critic_reply(missing=2)]
 
-    run = env.start(critic_rounds=bundled_critic_rounds())
+    run = env.start(critic_rounds=1)
 
     assert run.status is RunStatus.SUCCEEDED, run.stop_reason
     assert len(critic_requests(env)) == 2, "the critic runs twice and no more"
