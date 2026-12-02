@@ -12,7 +12,7 @@ from muninn.core.ledger import EVIDENCE_FIELDS, Unit
 from muninn.core.results import plural
 from muninn.flow.folders import Attached, Attachment, reply_tool
 from muninn.flow.hunting import HuntingTime
-from muninn.flow.ledger_tools import MAX_REPORTED_CHARACTERS, GivenUnit, PlannedUnit
+from muninn.flow.ledger_tools import LEDGER_PATH, MAX_REPORTED_CHARACTERS, GivenUnit, PlannedUnit
 from muninn.flow.verifiers import Started
 
 HUNTER = "hunter"
@@ -39,6 +39,10 @@ NO_UNITS_FOR_SPAWN = (
     "spawn_subagent takes no units here, because muninn starts the hunters. The tool that does "
     f"it is {HUNT_TOOL}."
 )
+LEDGER_LEFT_OUT = (
+    f"{LEDGER_PATH} was left out of the attachments: muninn adds the units a hunter is given to "
+    "its message, so the hunter need not read the whole ledger."
+)
 _LEFT_OUT = "{count} left out to keep this reply within the limit: ledger_overview shows the units"
 _UNIT_FIELDS_LEFT_OUT = ("status", "agent_id", *EVIDENCE_FIELDS)
 
@@ -53,8 +57,9 @@ class Hunted(Started, Protocol):
 
 
 class Subagents(Protocol):
-    def attach(self, attachments: Sequence[Attachment]) -> Attached:
-        """The text of the attachments. Raises ValueError for one muninn cannot attach."""
+    def attach(self, attachments: Sequence[Attachment], *, for_units: bool = False) -> Attached:
+        """The text of the attachments. With `for_units`, the coverage ledger is left out and a
+        note says so. Raises ValueError for one muninn cannot attach."""
         ...
 
     def reply_path(self, agent_id: str) -> str | None:
@@ -157,15 +162,20 @@ def assignment(unit: Unit) -> dict[str, Any]:
     return kept
 
 
+def unit_block(unit: PlannedUnit) -> str:
+    """The assignment of a unit as a hunter reads it, with its handle."""
+    unit_text = json.dumps(assignment(unit.unit), indent=2, ensure_ascii=False)
+    return f"muninn adds your unit {unit.handle} of the coverage ledger:\n{unit_text}"
+
+
 def hunter_message(shared: str, unit: PlannedUnit, agent_id: str) -> str:
     """What one hunter is sent: the prompt and the attachments that all hunters share, then the
     agent ID, the assignment of its unit and what its reply must be."""
-    unit_text = json.dumps(assignment(unit.unit), indent=2, ensure_ascii=False)
     return (
         f"{shared}\n\n"
         f"muninn adds your agent_id: {agent_id}. Give it as the agent_id of each check you "
         "report.\n\n"
-        f"muninn adds your unit {unit.handle} of the coverage ledger:\n{unit_text}\n\n"
+        f"{unit_block(unit)}\n\n"
         "Your reply is the skill's structured hunter result: exactly one JSON object and nothing "
         f"else. Its units holds the coverage_id {unit.coverage_id} once and no other unit."
     )
@@ -193,7 +203,7 @@ class Hunters:
             late = self._subagents.refused_for_time()
             if late is not None:
                 return late.text
-            attached = self._subagents.attach(attachments or [])
+            attached = self._subagents.attach(attachments or [], for_units=True)
             given = self._subagents.give_units()
             if not given:
                 return NO_UNIT
