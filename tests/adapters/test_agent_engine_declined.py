@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ def open_conversation(
     recorder: Recorder,
     sleeps: list[float],
     tools: list[BaseTool],
+    summary_trigger_tokens: int | None = None,
     **options: int,
 ) -> AgentConversation:
     api = ApiProvider(
@@ -40,6 +42,8 @@ def open_conversation(
         base_url=server.url,
     )
     chat = api.chat_model(ModelSpec.parse("anthropic:model-fake"))
+    if summary_trigger_tokens is not None:
+        chat = replace(chat, summary_trigger_tokens=summary_trigger_tokens)
     engine = LangChainAgentEngine(retry_waits=(5.0, 10.0), sleep=sleeps.append, **options)
     return engine.open(AgentSpec("main", chat, "You are the agent.", tools), recorder)
 

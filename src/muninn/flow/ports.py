@@ -34,13 +34,15 @@ class ChatModel:
     """A model plus what the provider reports about the account it bills.
 
     `usage` returns the latest subscription usage seen in a response, or None when
-    none was measured.
+    none was measured. `summary_trigger_tokens` is the history size at which the model's
+    conversations are summarized, or None to leave that to the engine.
     """
 
     model: BaseChatModel
     billing: Billing
     usage: Callable[[], Usage | None] = not_measured
     structured_output: StructuredOutput = StructuredOutput.STRICT_TOOL
+    summary_trigger_tokens: int | None = None
 
 
 class ModelProvider(Protocol):

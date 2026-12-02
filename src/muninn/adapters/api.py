@@ -265,10 +265,38 @@ class ApiKind:
     key_variable: str
     build: Callable[[str, str, str | None], BaseChatModel]
     structured_output: StructuredOutput
+    million_token_models: frozenset[str] = frozenset()
 
+
+MILLION_TOKEN_SUMMARY_TRIGGER = 400_000
+# Anthropic's models with a 1,000,000-token context window. A model that is not listed, such as
+# claude-haiku-4-5 with 200,000 tokens, keeps the engine's trigger.
+ANTHROPIC_MILLION_TOKEN_MODELS = frozenset(
+    {
+        "claude-fable-5-2",
+        "claude-fable-5-1",
+        "claude-fable-5",
+        "claude-mythos-5-2",
+        "claude-mythos-5-1",
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "claude-sonnet-4-6",
+        "claude-haiku-5-5",
+    }
+)
 
 API_KINDS = {
-    "anthropic": ApiKind(ApiChatAnthropic.key_variable, _anthropic, StructuredOutput.JSON_SCHEMA),
+    "anthropic": ApiKind(
+        ApiChatAnthropic.key_variable,
+        _anthropic,
+        StructuredOutput.JSON_SCHEMA,
+        ANTHROPIC_MILLION_TOKEN_MODELS,
+    ),
     "openai": ApiKind(ApiChatOpenAI.key_variable, _openai, StructuredOutput.STRICT_TOOL),
 }
 
@@ -304,4 +332,7 @@ class ApiProvider:
             model=kind.build(spec.name, found.value, self.base_url),
             billing=Billing.API,
             structured_output=kind.structured_output,
+            summary_trigger_tokens=(
+                MILLION_TOKEN_SUMMARY_TRIGGER if spec.name in kind.million_token_models else None
+            ),
         )
