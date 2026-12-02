@@ -49,9 +49,10 @@ class LangChainAgentEngine:
     """Runs each conversation as its own LangChain `create_agent` graph.
 
     Every conversation keeps the messages its graph last returned and sends them, followed by the
-    next user message, with the next `send`. The summarizer shortens them once they pass
-    `summary_trigger_tokens`, keeping the last `summary_kept_messages` messages. Only the latest
-    messages are kept, so a `send` that raises leaves the conversation as it was before it.
+    next user message, with the next `send`. The summarizer shortens them once they pass the
+    trigger their model names, or else `summary_trigger_tokens`, keeping the last
+    `summary_kept_messages` messages. Only the latest messages are kept, so a `send` that raises
+    leaves the conversation as it was before it.
 
     A model call that fails in a way that may pass, the summarizer's included, is tried again after
     each of `retry_waits` seconds: see `wait_at_least`. `sleep` does the waiting.
@@ -71,11 +72,13 @@ class LangChainAgentEngine:
 
     def open(self, spec: AgentSpec, calls: ModelCalls) -> AgentConversation:
         model = spec.model.model
+        named = spec.model.summary_trigger_tokens
+        trigger = self._trigger_tokens if named is None else named
         retry = ModelRetry(calls, spec.name, self._retry_waits, self._sleep)
         summarizer = _KeepsHumanMessages(
             model,
             retry,
-            trigger=("tokens", self._trigger_tokens),
+            trigger=("tokens", trigger),
             keep=("messages", self._kept_messages),
             trim_tokens_to_summarize=None,
         )

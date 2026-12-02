@@ -265,10 +265,18 @@ class ApiKind:
     key_variable: str
     build: Callable[[str, str, str | None], BaseChatModel]
     structured_output: StructuredOutput
+    summary_trigger_tokens: int | None = None
 
+
+ANTHROPIC_SUMMARY_TRIGGER_TOKENS = 400_000
 
 API_KINDS = {
-    "anthropic": ApiKind(ApiChatAnthropic.key_variable, _anthropic, StructuredOutput.JSON_SCHEMA),
+    "anthropic": ApiKind(
+        ApiChatAnthropic.key_variable,
+        _anthropic,
+        StructuredOutput.JSON_SCHEMA,
+        ANTHROPIC_SUMMARY_TRIGGER_TOKENS,
+    ),
     "openai": ApiKind(ApiChatOpenAI.key_variable, _openai, StructuredOutput.STRICT_TOOL),
 }
 
@@ -304,4 +312,5 @@ class ApiProvider:
             model=kind.build(spec.name, found.value, self.base_url),
             billing=Billing.API,
             structured_output=kind.structured_output,
+            summary_trigger_tokens=kind.summary_trigger_tokens,
         )
