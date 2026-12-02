@@ -118,7 +118,9 @@ def loads_strict(text: str) -> object:
     return json.loads(text, parse_constant=_constant)
 
 
-_FENCE = re.compile(r"\s*```[ \t]*(?:json)?[ \t]*\n(?P<inside>.*)\n[ \t]*```\s*", re.I | re.S)
+_FENCE = re.compile(
+    r"\s*```[ \t]*(?:json)?[ \t]*\r?\n(?P<inside>.*?)\r?\n[ \t]*```\s*", re.I | re.S
+)
 
 
 def unfenced(reply: str) -> str:
