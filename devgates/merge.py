@@ -30,7 +30,7 @@ from devgates.pstack import (
     SESSION_VARIABLE,
     first_line,
     load_record,
-    unfinished_before_delivery,
+    unmarked,
 )
 
 UV_VARIABLE = "DEVGATES_UV"
@@ -184,7 +184,7 @@ def pstack_fact() -> PstackFact | None:
     record = load_record(session)
     if record is None:
         return PstackFact(session, recorded=False)
-    still = set(unfinished_before_delivery(record))
+    still = set(unmarked(record))
     return PstackFact(
         session,
         recorded=True,

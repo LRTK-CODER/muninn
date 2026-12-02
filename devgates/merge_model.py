@@ -62,7 +62,7 @@ class RoundFact:
 @dataclass(frozen=True, slots=True)
 class PstackFact:
     """The pstack record of the session that runs the merge: whether it exists, and the steps that
-    are neither done nor skipped, each as a line that names it."""
+    have no mark, each as a line that names it."""
 
     session: str
     recorded: bool

@@ -1,8 +1,10 @@
 """The record of the pstack playbook that a session works through (decision 0079).
 
-`open` keeps the numbered steps of a playbook in `gates_home()/pstack/<session>.json`. The hook
-`.claude/hooks/gate_raw_commands.py` refuses commits, pushes and edits of a session that has no
-such file, and `devgates.merge` refuses while a step is neither done nor skipped.
+`open` keeps the numbered steps of a playbook in
+`<main checkout>/.audit/gates/pstack/<session>.json`, the folder the hook
+`.claude/hooks/gate_raw_commands.py` reads. The hook refuses commits, pushes and edits of a session
+that has no such file, and `devgates.merge` refuses while a step has no mark. A step is marked
+`done`, `skipped`, or `later` when it happens at or after the merge.
 """
 
 import argparse
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from devgates.merge_records import RecordError
-from devgates.paths import LayoutError, gates_home, main_checkout
+from devgates.paths import LayoutError, main_checkout
 
 SESSION_VARIABLE = "CLAUDE_CODE_SESSION_ID"
 PLUGINS_VARIABLE = "DEVGATES_PSTACK_PLUGINS"
@@ -31,7 +33,7 @@ SHORT = 70
 SESSION_NAME = re.compile(r"[\w-]+")
 STEP_LINE = re.compile(r"(\d+)\. ")
 
-Mark = Literal["done", "skipped"]
+Mark = Literal["done", "skipped", "later"]
 
 
 class PstackError(Exception):
@@ -57,13 +59,13 @@ class Record:
 
 
 def unfinished(record: Record) -> list[int]:
+    """The steps that are not done: those with no mark, and those marked `later`."""
+    return [step.n for step in record.steps if step.mark in (None, "later")]
+
+
+def unmarked(record: Record) -> list[int]:
+    """The steps that a merge waits for. A step marked `later` happens at or after the merge."""
     return [step.n for step in record.steps if step.mark is None]
-
-
-def unfinished_before_delivery(record: Record) -> list[int]:
-    """The open steps that a merge waits for: the last step of a playbook is the delivery or the
-    stop, which is the merge itself, so it cannot be marked before it."""
-    return [step.n for step in record.steps[:-1] if step.mark is None]
 
 
 def first_line(step: Step) -> str:
@@ -71,8 +73,13 @@ def first_line(step: Step) -> str:
     return line if len(line) <= SHORT else line[: SHORT - 3] + "..."
 
 
+def records_folder() -> Path:
+    """The one folder of the records. The hook reads it too, so `DEVGATES_HOME` does not move it."""
+    return main_checkout() / ".audit" / "gates" / "pstack"
+
+
 def record_path(session: str) -> Path:
-    return gates_home() / "pstack" / f"{session}.json"
+    return records_folder() / f"{session}.json"
 
 
 def load_record(session: str) -> Record | None:
@@ -235,7 +242,7 @@ def mark_step(number: int, mark: Mark, text: str) -> Record:
     kept = text.strip()
     if not kept:
         word = "note" if mark == "done" else "reason"
-        raise PstackError(f"the {word} is empty. Say what shows the step {mark}.")
+        raise PstackError(f"the {word} is empty. Say what shows the step is {mark}.")
     with locked(session):
         record = require_record(session)
         known = [step.n for step in record.steps]
@@ -274,8 +281,9 @@ def describe_open(record: Record) -> str:
         f"Opened pstack for session {record.session}: playbook {record.playbook}, task: "
         f"{record.task}",
         "Mark each step as the work goes, with "
-        '`uv run python -m devgates.pstack done <n> --note "<what shows it>"` or '
-        '`skip <n> --reason "<why>"`. `devgates.merge` refuses while one is open.',
+        '`uv run python -m devgates.pstack done <n> --note "<what shows it>"`, '
+        '`skip <n> --reason "<why>"`, or `later <n> --reason "<why it happens at or after the '
+        'merge>"`. `devgates.merge` refuses while a step has no mark.',
         "",
         *(step.text for step in record.steps),
     ]
@@ -294,6 +302,11 @@ def build_parser() -> argparse.ArgumentParser:
     skip_parser = commands.add_parser("skip", help="Skip a step, and say why.")
     skip_parser.add_argument("step", type=int)
     skip_parser.add_argument("--reason", required=True)
+    later_parser = commands.add_parser(
+        "later", help="Mark a step that happens at or after the merge, and say why."
+    )
+    later_parser.add_argument("step", type=int)
+    later_parser.add_argument("--reason", required=True)
     commands.add_parser("status", help="Print the steps and their marks.")
     return parser
 
@@ -305,6 +318,8 @@ def run_command(arguments: argparse.Namespace) -> int:
         say(describe(mark_step(arguments.step, "done", arguments.note)))
     elif arguments.command == "skip":
         say(describe(mark_step(arguments.step, "skipped", arguments.reason)))
+    elif arguments.command == "later":
+        say(describe(mark_step(arguments.step, "later", arguments.reason)))
     else:
         say(describe(require_record(current_session())))
     return 0

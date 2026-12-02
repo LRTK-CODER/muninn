@@ -44,7 +44,7 @@ interrogate reviewers: opus high, sonnet high
 
 기능 하나는 아래 순서로 만든다.
 
-0. **시작.** Claude가 `start-pstack` 스킬(`.claude/skills/start-pstack/`)로 poteto-mode를 직접 연다(사용자, 2026-11-26). 세션마다 한 번이면 되고, 그 세션에서 다음 일로 넘어갈 때는 다시 열지 않는다. 사용자가 `/pstack:poteto-mode`를 입력한 세션에서는 부르지 않는다. 이어서 `uv run python -m devgates.pstack open <playbook> --task "<사용자의 목표>"`로 playbook의 단계를 이 세션에 연다. 이 기록이 없으면 hook이 커밋, push, 저장소 파일의 수정, 문의 명령을 막고, 마지막 단계를 뺀 열린 단계가 있으면 `devgates.merge`가 막는다(결정 0079). 설계와 Issue도 이 뒤에 한다.
+0. **시작.** Claude가 `start-pstack` 스킬(`.claude/skills/start-pstack/`)로 poteto-mode를 직접 연다(사용자, 2026-11-26). 세션마다 한 번이면 되고, 그 세션에서 다음 일로 넘어갈 때는 다시 열지 않는다. 사용자가 `/pstack:poteto-mode`를 입력한 세션에서는 부르지 않는다. 이어서 `uv run python -m devgates.pstack open <playbook> --task "<사용자의 목표>"`로 playbook의 단계를 이 세션에 연다. 이 기록이 없으면 hook이 커밋, push, 저장소 파일의 수정, 문의 명령을 막고, 표시 없는 단계가 있으면 `devgates.merge`가 막는다. 머지 때나 머지 뒤에 하는 단계는 `later`로 표시한다(결정 0079). 설계와 Issue도 이 뒤에 한다.
    - pstack 스킬 대부분은 Claude가 `Skill` 도구로 부르지 못하게 표시돼 있다(`disable-model-invocation`). Claude Code 문서에는 플러그인 스킬의 이 표시를 바꾸는 설정이 없다(2026-11-26에 확인). 그래서 pstack의 Claude Code 안내(`docs/harness/claude-code.md`)가 정한 대로 `SKILL.md`를 읽어서 따른다. poteto-mode가 가리키는 다른 pstack 스킬도 같은 방법으로 연다.
    - 프로세스 설계는 이 단계를 사용자가 입력한다고 적었다. 사용자가 2026-11-26에 Claude에게 위임하겠다며 pstack을 Claude가 쓸 수 있게 하자고 했다. 여는 방법과 이 문장은 Claude가 정했고, 사용자가 읽고 승인한 것은 아니다.
 1. **설계.** `brainstorming` 스킬(`.claude/skills/brainstorming/`)로 최소 버전의 설계 문서를 쓴다. 자동 진행에서는 Claude가 정하고, 사용자가 묻고 하라고 한 일에서는 사용자가 승인한다. 정해진 결정은 구현 전에 결정 파일로 남긴다(`decisions.md`).
@@ -60,7 +60,7 @@ interrogate reviewers: opus high, sonnet high
 기능이 아닌 일도 같은 기준을 따른다.
 
 - 간단하지 않은 버그 수정, 조사, 리팩터링은 `start-pstack`으로 poteto-mode를 열고 시작한다.
-- 오타, 한두 줄 수정, 단순 설정 변경은 pstack 없이 바로 처리한다.
+- 오타, 한두 줄 수정, 단순 설정 변경도 먼저 `start-pstack`으로 pstack을 열고, 일에 맞는 가장 작은 playbook으로 시작한다. 열린 기록이 없으면 hook이 저장소 편집을 막고, 예외 경로는 없다(결정 0079).
 
 ## 문
 

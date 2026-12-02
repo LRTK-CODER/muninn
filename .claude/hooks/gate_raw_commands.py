@@ -30,7 +30,7 @@ class Refusal(NamedTuple):
     text: str
 
 
-Applies = Callable[[Sequence[str], str], bool]
+Applies = Callable[[Sequence[str], str, Sequence[str]], bool]
 
 
 class RawCommand(NamedTuple):
@@ -655,18 +655,19 @@ def is_shell_text(text: str) -> bool:
     return not first.startswith("#!") or bool(_SHELL_SHEBANG.match(first))
 
 
-def judge_words(
+def judge_words(  # noqa: PLR0913
     words: list[str],
     cwd: str,
     *,
     follow_files: bool,
     depth: int,
     scope: Scope,
+    prefix: Sequence[str] = (),
 ) -> Refusal | None:
     if not words:
         return None
     found = table_refusal(words, scope.table)
-    if found and (scope.applies is None or scope.applies(words, cwd)):
+    if found and (scope.applies is None or scope.applies(words, cwd, prefix)):
         return found
     string, path = shell_string_or_file(words)
     if string:
@@ -709,7 +710,14 @@ def judge_text(
         commands = [(argv, cwd) for argv in boundary_commands(text)]
     for argv, where in commands:
         words, directory = strip_prefix(argv, where)
-        found = judge_words(words, directory, follow_files=follow_files, depth=depth, scope=scope)
+        found = judge_words(
+            words,
+            directory,
+            follow_files=follow_files,
+            depth=depth,
+            scope=scope,
+            prefix=argv[: max(0, len(argv) - len(words))],
+        )
         if found:
             return found
     return None
@@ -764,30 +772,69 @@ def has_record(session: str, main: Path) -> bool:
     return (main / ".audit" / "gates" / "pstack" / f"{session}.json").is_file()
 
 
-def git_folder(words: Sequence[str], cwd: str) -> str | None:
-    """The folder a `git` command works in after its `-C` options, or None for another program."""
+def assigned(prefix: Sequence[str], name: str) -> str | None:
+    """The value of the last `NAME=value` among the words that stood in front of a command."""
+    value = None
+    for word in prefix:
+        key, equals, rest = word.partition("=")
+        if equals and key == name:
+            value = rest
+    return value
+
+
+def git_folder(words: Sequence[str], cwd: str, prefix: Sequence[str] = ()) -> str | None:
+    """The folder that a `git` command works on, placed as git does: the work tree first, else the
+    git dir (its parent when it is a `.git`), else the folder after its `-C` options. A work tree or
+    a git dir comes from an option or from `GIT_WORK_TREE` and `GIT_DIR` in front of the command,
+    and a relative one is read against the folder after the `-C` options. None for another
+    program."""
     if basename(words[0]) != "git":
         return None
     folder = cwd
+    work_tree = git_dir = None
     index = 1
     while index < len(words) and words[index].startswith("-"):
-        if words[index] == "-C" and index + 1 < len(words):
+        word = words[index]
+        name, equals, value = word.partition("=")
+        if word == "-C" and index + 1 < len(words):
             folder = os.path.normpath(Path(folder) / Path(words[index + 1]).expanduser())
-        index += 2 if words[index] in _GIT_VALUES else 1
+        elif word in ("--work-tree", "--git-dir") and index + 1 < len(words):
+            work_tree, git_dir = (
+                (words[index + 1], git_dir)
+                if word == "--work-tree"
+                else (work_tree, words[index + 1])
+            )
+        elif equals and name == "--work-tree":
+            work_tree = value
+        elif equals and name == "--git-dir":
+            git_dir = value
+        index += 2 if word in _GIT_VALUES else 1
+    work_tree = work_tree or assigned(prefix, "GIT_WORK_TREE")
+    git_dir = git_dir or assigned(prefix, "GIT_DIR")
+
+    def placed(path: str) -> str:
+        return os.path.normpath(Path(folder) / Path(path).expanduser())
+
+    if work_tree:
+        return placed(work_tree)
+    if git_dir:
+        found = placed(git_dir)
+        return str(Path(found).parent) if Path(found).name == ".git" else found
     return folder
 
 
 def unopened(session: str, project: str) -> Applies:
     """Whether a command of the session is for the project and the session has no record there. The
-    folder of a `git` command is placed in its own repository, and a command whose folder is not in
-    a repository, or that is not `git`, is for the project. A repository other than the project's
-    is not the project's process. A project that cannot be placed lets everything through."""
+    folder of a `git` command is placed as `git_folder` says, in its own repository, and a command
+    whose folder is not in a repository, or that is not `git`, is for the project. A repository
+    other than the project's is not the project's process. A project that cannot be placed lets
+    everything through."""
 
-    def applies(words: Sequence[str], cwd: str) -> bool:
+    def applies(words: Sequence[str], cwd: str, prefix: Sequence[str]) -> bool:
         here = main_checkout_of(Path(project))
         if here is None or has_record(session, here[0]):
             return False
-        folder = git_folder(words, cwd)
+        folder = git_folder(words, cwd, prefix)
         there = main_checkout_of(Path(folder)) if folder and Path(folder).is_dir() else None
         return there is None or there[0] == here[0]
 

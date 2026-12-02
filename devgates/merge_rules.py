@@ -23,7 +23,8 @@ OPEN_PSTACK = (
 )
 MARK_STEPS = (
     'mark each with `uv run python -m devgates.pstack done <n> --note "<what shows it>"` or '
-    '`uv run python -m devgates.pstack skip <n> --reason "<why>"`'
+    '`uv run python -m devgates.pstack skip <n> --reason "<why>"`, or, for a step that happens '
+    'at or after the merge, `uv run python -m devgates.pstack later <n> --reason "<why>"`'
 )
 RUN_REVIEW = "run `uv run python -m devgates.review` in the worktree of the branch"
 
@@ -218,7 +219,7 @@ def pstack_steps_rule(facts: MergeFacts) -> Refusal | None:
     if found.open_steps:
         return Refusal(
             "pstack_steps",
-            f"the playbook steps of session {found.session} that are neither done nor skipped: "
+            f"the playbook steps of session {found.session} that have no mark: "
             f"{'; '.join(found.open_steps)}",
             MARK_STEPS,
         )
