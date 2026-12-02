@@ -760,6 +760,55 @@ def test_every_anthropic_request_asks_for_the_prompt_cache_at_the_top_of_the_bod
     )
 
 
+@pytest.mark.parametrize("way", ["sync", "async"])
+@pytest.mark.parametrize("kind", KINDS_OF_CALL.values(), ids=KINDS_OF_CALL.keys())
+def test_every_anthropic_request_asks_for_the_medium_effort(
+    kind: Callable[[Any], Any], way: str, server: FakeApi
+) -> None:
+    server.replies.append(anthropic_text_reply('{"files": ["a.py"]}'))
+    model = kind(
+        provider_for("anthropic", server).chat_model(ModelSpec.parse("anthropic:claude-fake")).model
+    )
+    messages = [SystemMessage("Be brief."), HumanMessage("hi")]
+
+    if way == "sync":
+        model.invoke(messages)
+    else:
+        asyncio.run(model.ainvoke(messages))
+
+    assert server.requests[0].payload["output_config"]["effort"] == "medium"
+
+
+@pytest.mark.parametrize("way", ["sync", "async"])
+def test_the_effort_of_an_anthropic_request_does_not_replace_the_format_of_a_structured_answer(
+    way: str, server: FakeApi
+) -> None:
+    server.replies.append(anthropic_text_reply('{"files": ["a.py"]}'))
+    model = with_a_structured_answer(
+        provider_for("anthropic", server).chat_model(ModelSpec.parse("anthropic:claude-fake")).model
+    )
+
+    if way == "sync":
+        model.invoke([HumanMessage("hi")])
+    else:
+        asyncio.run(model.ainvoke([HumanMessage("hi")]))
+
+    output_config = server.requests[0].payload["output_config"]
+    assert output_config["format"]["type"] == "json_schema"
+    assert output_config["effort"] == "medium"
+
+
+@pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
+def test_a_request_to_openai_carries_no_effort_field(
+    way: Callable[[str, FakeApi], Any], server: FakeApi
+) -> None:
+    server.replies.append(openai_reply({"files": ["a.py"]}))
+
+    way("openai", server)
+
+    assert "output_config" not in server.requests[0].payload
+
+
 @pytest.mark.parametrize("way", WAYS_OF_ASKING, ids=["sync", "async"])
 def test_a_request_to_openai_carries_no_cache_marker(
     way: Callable[[str, FakeApi], Any], server: FakeApi
