@@ -182,3 +182,12 @@ def test_a_result_that_is_not_unicode_text_past_the_cut_still_goes_back(env: Env
     hunters, _ = run_hunters(env, reply_with(lone_surrogate))
 
     assert hunters.count[CLAIMED] == 2
+
+
+def test_a_long_result_with_nothing_visible_still_goes_back(env: Env) -> None:
+    def blank(entry: dict[str, Any]) -> None:
+        entry["checks"][0]["result"] = " " * 300
+
+    hunters, _ = run_hunters(env, reply_with(blank))
+
+    assert hunters.count[CLAIMED] == 2
