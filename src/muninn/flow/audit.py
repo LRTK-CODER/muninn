@@ -1743,6 +1743,7 @@ def _critic_last_message(reply: _CriticReply, rounds: int) -> str:
         "muninn ran the final coverage critic after you stopped, and after coverage round "
         f"{rounds} of {rounds} the critic still did not accept the coverage. Its reply:\n\n"
         f"{reply.text}\n\n"
+        f"{_declined_line(reply)}"
         f"Set run_status in {OUTPUT}/run-metadata.json to incomplete with the "
         f"incomplete_reason {INCOMPLETE_REASON}, name the units that are still open at the top of "
         "the report, then finish. muninn checks the output folder again after you stop."
@@ -1881,7 +1882,7 @@ class _StopGate:
             asked = None if self._subagents.hunting_over() else self._ask()
             if asked is None:
                 return self._ended(check, corrections, reply)
-            reply = self._marked(asked)
+            reply = asked
             if reply.clean or self._subagents.hunting_over():
                 return self._ended(check, corrections, reply, critic_unsent=not reply.clean)
             if corrections == self._rounds:
@@ -1905,11 +1906,16 @@ class _StopGate:
             )
         )
 
-    def _marked(self, reply: _CriticReply) -> _CriticReply:
-        """The reply with the missing units that repeat a declined gap marked as declined."""
-        if self._gaps is None:
+    def _readable(self, reply: _CriticReply | None) -> _CriticReply | None:
+        """The reply with the missing units that repeat a declined gap marked as declined, or None
+        when it is not usable: a reply that names nothing once those are set aside must give
+        reassign_ids as well, as a clean verdict does."""
+        if reply is None or self._gaps is None:
             return reply
-        return replace(reply, declined=self._gaps.declined_places(reply.answer.missing_units))
+        marked = replace(reply, declined=self._gaps.declined_places(reply.answer.missing_units))
+        if marked.clean and marked.answer.reassign_ids is None:
+            return None
+        return marked
 
     def _read_work(self) -> OpenWork:
         if self._subagents.main_stopped():
@@ -1977,7 +1983,7 @@ class _StopGate:
         for _ in range(2):
             prompt, attachments = self._request()
             spawned = self._subagents.run("research", prompt, attachments)
-            read = None if spawned.failed else _critic_reply(spawned.text)
+            read = None if spawned.failed else self._readable(_critic_reply(spawned.text))
             if read is not None:
                 return read
             if self._subagents.hunting_over():

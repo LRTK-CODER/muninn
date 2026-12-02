@@ -29,8 +29,9 @@ class CriticGaps:
     main agent declined as covered by units of the ledger, for the rest of the node.
 
     A decline names covering units that `ledger` holds as covered or candidate. A missing unit of
-    a later critic with the same four words as a declined one counts as declined. The main agent's
-    tool calls of one reply run in threads, so one lock guards the state."""
+    a later critic with the same four words as a declined one counts as declined, for as long as
+    the ledger still holds those units as covered or candidate. The main agent's tool calls of one
+    reply run in threads, so one lock guards the state."""
 
     def __init__(self, ledger: LedgerTools) -> None:
         self._ledger = ledger
@@ -45,14 +46,23 @@ class CriticGaps:
 
     def declined_places(self, missing_units: Sequence[Mapping[str, Any]]) -> frozenset[int]:
         """The places, from 0, of the missing units that repeat a declined gap."""
-        with self._lock:
-            return frozenset(
-                place for place, gap in enumerate(missing_units) if gap_key(gap) in self._declined
-            )
+        standing = {gap_key(gap.model_dump()) for gap in self.declined()}
+        return frozenset(
+            place for place, gap in enumerate(missing_units) if gap_key(gap) in standing
+        )
 
     def declined(self) -> list[DeclinedGap]:
+        """The declines whose covering units the ledger still holds as covered or candidate."""
         with self._lock:
-            return list(self._declined.values())
+            made = list(self._declined.values())
+        return [gap for gap in made if self._covers(gap)]
+
+    def _covers(self, gap: DeclinedGap) -> bool:
+        try:
+            self._ledger.covering(gap.covered_by)
+        except ValueError:
+            return False
+        return True
 
     def decline_gap(self, gap: int, covered_by: list[str], reason: str) -> str:
         if not reason.strip():
