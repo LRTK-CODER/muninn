@@ -5,7 +5,7 @@ import re
 import tempfile
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -576,6 +576,7 @@ class LedgerTools:
         reading, why = _read_units_reply(reply)
         if reading is None:
             return [why]
+        reading = _by_coverage_id(reading, self._table(), assigned)
         problems = assignment_problems(reading, assigned)
         old = self._units(self._read(LEDGER_FILE))
         by_id = {unit["coverage_id"]: unit for unit in old}
@@ -594,13 +595,14 @@ class LedgerTools:
         """Apply the reply of a hunter that was given the `assigned` units. A unit that the reply
         does not settle goes back to planned, with the reason. A unit that is no longer in progress
         for the hunter is left as it is, and the summary names it. Returns the summary."""
-        reading, why = _read_units_reply(reply)
+        read, why = _read_units_reply(reply)
         found: dict[str, Candidate] = {}
         text = ""
 
         def make(old: list[Unit], table: HandleTable) -> _Change:
             nonlocal text
             by_id = {unit["coverage_id"]: unit for unit in old}
+            reading = None if read is None else _by_coverage_id(read, table, assigned)
             skipped = {
                 coverage_id: _no_longer_owned(by_id.get(coverage_id), agent_id)
                 for coverage_id in assigned
@@ -1088,6 +1090,23 @@ def _read_units_reply(reply: str) -> tuple[HunterReply | None, str]:
         return read_hunter(value), ""
     except ValueError as error:
         return None, str(error)
+
+
+def _by_coverage_id(
+    reading: HunterReply, table: HandleTable, assigned: Sequence[str]
+) -> HunterReply:
+    """The reply with the handle of an assigned unit, in an entry's coverage_id, read as that
+    unit's coverage ID. The handle of any other unit is left as it is."""
+    names = {
+        handle: coverage_id for coverage_id in assigned if (handle := table.handle(coverage_id))
+    }
+    if not any(entry["coverage_id"] in names for entry in reading.entries):
+        return reading
+    entries = tuple(
+        {**entry, "coverage_id": names.get(entry["coverage_id"], entry["coverage_id"])}
+        for entry in reading.entries
+    )
+    return replace(reading, entries=entries)
 
 
 def _single(reading: HunterReply, assigned: Sequence[str]) -> list[Mapping[str, Any]]:

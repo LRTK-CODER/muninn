@@ -117,6 +117,20 @@ def loads_strict(text: str) -> object:
     return json.loads(text, parse_constant=_constant)
 
 
+def unfenced(reply: str) -> str:
+    """The text inside the fence when the reply is exactly one code fence, untagged or tagged
+    json in any case, with only whitespace around it. Any other reply is returned as it is."""
+    lines = reply.strip().splitlines()
+    if len(lines) < 2 or lines[-1].strip() != "```":
+        return reply
+    if lines[0].strip().lower() not in ("```", "```json"):
+        return reply
+    inside = lines[1:-1]
+    if any(line.lstrip().startswith("```") for line in inside):
+        return reply
+    return "\n".join(inside)
+
+
 def _write(target: Path, text: str) -> None:
     temporary = target.with_name(f".muninn-write-{uuid4().hex}.tmp")
     try:

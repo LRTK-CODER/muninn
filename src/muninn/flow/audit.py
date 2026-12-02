@@ -96,7 +96,7 @@ from muninn.flow.ports import (
     RetryNotice,
     SkillScripts,
 )
-from muninn.flow.replies import Replies
+from muninn.flow.replies import Replies, unfenced
 from muninn.flow.together import Line
 from muninn.flow.tools import SandboxError
 from muninn.flow.transcript import Transcript
@@ -1308,9 +1308,13 @@ class _Subagents:
         For a sub-agent that was given units, the reply must be one JSON value from the start,
         and it must also fit the units: the same send-backs and the same count ask for a
         correction of what does not. A sub-agent with a `check` must give one JSON value from
-        the start too, and a reply that the check finds wrong goes back in the same send-backs."""
+        the start too, and a reply that the check finds wrong goes back in the same send-backs.
+        A reply that is one code fence is read as the text inside it, and that text is the reply
+        from then on."""
         conversation = self._engine.open(spec, self._meter)
         reply = conversation.send(message)
+        if check is not None or given is not None:
+            reply = unfenced(reply)
         problem = self._problem(reply, given, first=True, check=check)
         for _ in range(MAX_SEND_BACKS):
             if problem is None:
@@ -1322,7 +1326,7 @@ class _Subagents:
                 raise
             except ModelCallError as error:
                 return reply, problem.reason, str(error)
-            reply = reply_again
+            reply = unfenced(reply_again)
             problem = self._problem(reply, given, first=False, check=check)
         return reply, None if problem is None else problem.reason, None
 
