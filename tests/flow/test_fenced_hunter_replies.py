@@ -12,7 +12,16 @@ from test_hunt_units import (
     unit_of,
 )
 from test_hunt_units import start as start_hunting
-from test_running_audit_nodes import Env, ledger_of_run, stops_open, tool_reply
+from test_running_audit_nodes import (
+    GOOD_JSON,
+    Env,
+    ledger_of_run,
+    main_reply_to_the_spawn,
+    replies_by_send_back,
+    spawn_once_then_finish,
+    stops_open,
+    tool_reply,
+)
 from test_running_audit_nodes import env as running_env  # noqa: F401
 from test_verifier_tools import (
     FIRST,
@@ -222,3 +231,34 @@ def test_a_candidate_verifier_reply_with_prose_before_the_fence_still_goes_back(
         if (sub.agent_id or "").startswith("candidate-verifier")
     ]
     assert (mine.send_backs, mine.model_calls) == (1, 2)
+
+
+WITH_LINE_SEPARATOR = '{"verdict": "needs_validation", "note": "a\u2028b"}'
+
+
+def spawned_once(env: Env, reply: str) -> tuple[str, int]:
+    """What the main agent got from a sub-agent it started with spawn_subagent and no units,
+    which replied `reply`, and how often muninn sent that reply back."""
+    env.script.sub = replies_by_send_back(reply)
+    env.script.main = spawn_once_then_finish()
+    run = env.start()
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [record] = env.store.list_subagents(run.id, "audit")
+    return main_reply_to_the_spawn(env), record.send_backs
+
+
+@pytest.mark.parametrize("opening", ["```json", "``` json", "```\tJSON"])
+def test_a_fenced_json_reply_of_a_sub_agent_without_units_reaches_the_main_agent_unfenced(
+    env: Env, opening: str
+) -> None:
+    assert spawned_once(env, fenced(GOOD_JSON, opening)) == (GOOD_JSON, 0)
+
+
+def test_a_fenced_json_reply_keeps_a_line_separator_inside_a_string(env: Env) -> None:
+    assert spawned_once(env, fenced(WITH_LINE_SEPARATOR)) == (WITH_LINE_SEPARATOR, 0)
+
+
+def test_a_fence_of_text_that_is_not_json_reaches_the_main_agent_as_it_is(env: Env) -> None:
+    notes = fenced("the router checks the token on every path", "```")
+
+    assert spawned_once(env, notes) == (notes, 0)
