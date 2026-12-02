@@ -16,6 +16,9 @@ from muninn.core.ledger import (
 )
 
 CHECK_TEXT_CHARACTERS = 4096
+LEDGER_RESULT_CHARACTERS = 200
+CUT_MARK = "…"
+_EDGE_SPACE = "\ufeff"
 CANDIDATE_DECISIONS = ("confirmed", "needs_validation", "rejected")
 RECORD_DECISIONS = ("verified", "replace")
 _NOT_A_HUNTER = "the reply does not read as a hunter's reply"
@@ -128,9 +131,12 @@ def assignment_problems(reply: HunterReply, assigned: Sequence[str]) -> list[str
 
 
 def with_result(unit: Unit, entry: Mapping[str, Any], agent_id: str) -> Unit:
-    """The unit with the hunter's result copied into it: the disposition as its status, the paths,
-    the checks as its local_checks, the candidate fingerprints and the unresolved facts. A field
-    the entry leaves out is left empty, and nothing is made up."""
+    """The unit with the hunter's result copied into it: the disposition as its status, the checks
+    as its local_checks, the candidate fingerprints and the unresolved facts. A field the entry
+    leaves out is left empty, and nothing is made up. What follows from the checks is derived from
+    them: the unit's paths are the union of its checks' paths, a source check has `artifact: null`,
+    and a check's result is cut to LEDGER_RESULT_CHARACTERS, since the hunter's whole reply is
+    kept apart."""
     disposition = entry.get("disposition")
     if disposition not in REASSIGNABLE:
         raise ValueError(
@@ -147,7 +153,51 @@ def with_result(unit: Unit, entry: Mapping[str, Any], agent_id: str) -> Unit:
     changed["agent_id"] = agent_id
     for source, target in _RESULT_FIELDS:
         changed[target] = copy.deepcopy(entry.get(source, []))
+    checks = changed["local_checks"]
+    if isinstance(checks, list):
+        for check in checks:
+            if isinstance(check, dict):
+                _condense_check(check)
+        changed["reviewed_paths"] = _union_of_paths(checks)
     return changed
+
+
+def _condense_check(check: dict[str, Any]) -> None:
+    if check.get("method") == "source" and "artifact" not in check:
+        check["artifact"] = None
+    result = check.get("result")
+    if isinstance(result, str) and _is_unicode_text(result):
+        check["result"] = _excerpt(result)
+
+
+def _is_unicode_text(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _excerpt(text: str) -> str:
+    """The text when it fits in LEDGER_RESULT_CHARACTERS, else its start and a mark that says it
+    was cut. The validator counts U+FEFF as whitespace at an edge, so the start drops it too. A
+    start with nothing left is not marked: the text stays whole, for the validator to judge."""
+    if _units(text) <= LEDGER_RESULT_CHARACTERS:
+        return text.strip()
+    start = _cut(text, LEDGER_RESULT_CHARACTERS - len(CUT_MARK)).strip(_EDGE_SPACE).strip()
+    return start + CUT_MARK if start else text
+
+
+def _union_of_paths(checks: Sequence[Any]) -> list[str]:
+    return list(
+        dict.fromkeys(
+            path
+            for check in checks
+            if isinstance(check, dict) and isinstance(check.get("reviewed_paths"), list)
+            for path in check["reviewed_paths"]
+            if isinstance(path, str)
+        )
+    )
 
 
 def planned_again(unit: Unit) -> Unit:
@@ -274,14 +324,18 @@ def _files_of(record: Record) -> list[str]:
     )
 
 
-def _cut(text: str) -> str:
-    """The text cut to CHECK_TEXT_CHARACTERS UTF-16 code units, the unit the validator counts in,
-    without splitting a character."""
+def _units(text: str) -> int:
+    return sum(2 if ord(character) > 0xFFFF else 1 for character in text)
+
+
+def _cut(text: str, limit: int = CHECK_TEXT_CHARACTERS) -> str:
+    """The text cut to `limit` UTF-16 code units, the unit the validator counts in, without
+    splitting a character."""
     kept: list[str] = []
     used = 0
     for character in text:
         used += 2 if ord(character) > 0xFFFF else 1
-        if used > CHECK_TEXT_CHARACTERS:
+        if used > limit:
             break
         kept.append(character)
     return "".join(kept).strip()
