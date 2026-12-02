@@ -83,12 +83,25 @@ def test_the_model_reports_api_billing_and_no_subscription_usage(name: str) -> N
     assert chat.usage() is None
 
 
-def test_an_anthropic_model_names_a_summary_trigger_of_400000_and_an_openai_model_none() -> None:
-    anthropic = provider_for("anthropic").chat_model(ModelSpec.parse("anthropic:some-model"))
-    openai = provider_for("openai").chat_model(ModelSpec.parse("openai:some-model"))
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"])
+def test_an_anthropic_model_with_a_million_token_window_names_a_summary_trigger_of_400000(
+    model: str,
+) -> None:
+    chat = provider_for("anthropic").chat_model(ModelSpec.parse(f"anthropic:{model}"))
 
-    assert anthropic.summary_trigger_tokens == 400_000
-    assert openai.summary_trigger_tokens is None
+    assert chat.summary_trigger_tokens == 400_000
+
+
+@pytest.mark.parametrize(
+    "spec", ["anthropic:claude-haiku-4-5", "anthropic:some-model", "openai:claude-sonnet-5-5"]
+)
+def test_a_model_not_known_to_have_a_million_token_window_names_no_summary_trigger(
+    spec: str,
+) -> None:
+    parsed = ModelSpec.parse(spec)
+    chat = provider_for(parsed.provider).chat_model(parsed)
+
+    assert chat.summary_trigger_tokens is None
 
 
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
