@@ -289,3 +289,25 @@ def test_the_last_message_names_the_missing_units_that_repeat_a_declined_gap(env
     [_task, _correction, last] = muninn_messages(env, run)
     assert "Missing units 1 repeat a gap you declined" in last
     assert "coverage_critic_not_clean" in last
+
+
+def test_a_reason_with_a_lone_surrogate_reaches_the_next_critic_escaped(env: Env) -> None:
+    env.script.main = covered_audit(env, decline(1, "u2", reason="covered \ud800 here"), stop)
+    env.script.critic = [critic_reply(missing=1), critic_reply()]
+
+    start(env)
+
+    second = critic_requests(env)[1].messages[1].text
+    assert "\\ud800" in second
+    assert "\ud800" not in second
+
+
+def test_a_decline_after_the_last_critic_message_is_refused(env: Env) -> None:
+    late = decline(1, "u2")
+    env.script.main = covered_audit(env, decline(1, "u2"), stop, late, finish_incomplete, stop)
+    env.script.critic = [critic_reply(missing=1), critic_reply(missing=2)]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert tool_reply(env, env.script.main.index(late) + 1).startswith("error:")
