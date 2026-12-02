@@ -18,6 +18,11 @@ def world(tmp_path: Path) -> PstackWorld:
     return PstackWorld(tmp_path)
 
 
+@pytest.fixture
+def gates_home(world: PstackWorld) -> Path:
+    return world.home
+
+
 def make_install(root: Path, name: str, feature: str) -> Path:
     playbooks = root / name / "skills" / "poteto-mode" / "playbooks"
     playbooks.mkdir(parents=True)

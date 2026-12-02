@@ -41,9 +41,9 @@ def test_a_session_with_no_record_is_refused_and_told_to_open_pstack(
 
 
 def test_a_record_of_another_session_does_not_cover_this_one(
-    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, gates_home: Path
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, pstack_records: Path
 ) -> None:
-    write_record(gates_home, "session-b", ["done"])
+    write_record(pstack_records, "session-b", ["done"])
     monkeypatch.setenv(SESSION_VARIABLE, "session-a")
 
     assert scenario.merge() != 0
@@ -53,10 +53,10 @@ def test_a_record_of_another_session_does_not_cover_this_one(
 def test_an_open_step_is_refused_and_named_with_the_commands_that_close_it(
     scenario: Scenario,
     monkeypatch: pytest.MonkeyPatch,
-    gates_home: Path,
+    pstack_records: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_record(gates_home, "session-a", ["done", None, "skipped", None])
+    write_record(pstack_records, "session-a", ["done", None, "skipped", None])
     monkeypatch.setenv(SESSION_VARIABLE, "session-a")
 
     code = scenario.merge()
@@ -73,45 +73,62 @@ def test_an_open_step_is_refused_and_named_with_the_commands_that_close_it(
 
 
 def test_a_record_with_every_step_done_or_skipped_lets_the_merge_through(
-    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, gates_home: Path
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, pstack_records: Path
 ) -> None:
-    write_record(gates_home, "session-a", ["done", "skipped", "done"])
+    write_record(pstack_records, "session-a", ["done", "skipped", "done"])
     monkeypatch.setenv(SESSION_VARIABLE, "session-a")
 
     assert scenario.merge() == 0
     assert len(scenario.merge_calls) == 1
 
 
-def test_the_last_step_is_the_merge_itself_and_may_still_be_open(
-    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, gates_home: Path
-) -> None:
-    write_record(gates_home, "session-a", ["done", "skipped", "done", None])
-    monkeypatch.setenv(SESSION_VARIABLE, "session-a")
-
-    assert scenario.merge() == 0
-    assert len(scenario.merge_calls) == 1
-
-
-def test_a_step_before_the_last_is_refused_even_when_the_last_is_marked(
+def test_a_step_before_the_merge_is_not_exempt_by_its_position(
     scenario: Scenario,
     monkeypatch: pytest.MonkeyPatch,
-    gates_home: Path,
+    pstack_records: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_record(gates_home, "session-a", ["done", None, "done"])
+    write_record(pstack_records, "session-a", ["done", "skipped", "done", None])
     monkeypatch.setenv(SESSION_VARIABLE, "session-a")
 
     code = scenario.merge()
 
     assert code != 0
-    assert "step 2" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "refused [pstack_steps]" in error
+    assert "step 4" in error
     assert scenario.merge_calls == []
 
 
-def test_a_record_with_one_step_needs_no_mark_for_the_merge(
-    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, gates_home: Path
+def test_a_record_with_one_unmarked_step_is_refused(
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, pstack_records: Path
 ) -> None:
-    write_record(gates_home, "session-a", [None])
+    write_record(pstack_records, "session-a", [None])
+    monkeypatch.setenv(SESSION_VARIABLE, "session-a")
+
+    assert scenario.merge() != 0
+    assert scenario.merge_calls == []
+
+
+def test_steps_marked_later_let_the_merge_through_whatever_their_position(
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch, pstack_records: Path
+) -> None:
+    write_record(pstack_records, "session-a", ["done", "later", "skipped", "later"])
     monkeypatch.setenv(SESSION_VARIABLE, "session-a")
 
     assert scenario.merge() == 0
+    assert len(scenario.merge_calls) == 1
+
+
+def test_a_refusal_names_the_later_mark_among_the_ways_to_close_a_step(
+    scenario: Scenario,
+    monkeypatch: pytest.MonkeyPatch,
+    pstack_records: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_record(pstack_records, "session-a", ["done", None])
+    monkeypatch.setenv(SESSION_VARIABLE, "session-a")
+
+    scenario.merge()
+
+    assert "devgates.pstack later" in capsys.readouterr().err

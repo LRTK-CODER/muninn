@@ -10,6 +10,11 @@ def world(tmp_path: Path) -> PstackWorld:
     return PstackWorld(tmp_path)
 
 
+@pytest.fixture
+def gates_home(world: PstackWorld) -> Path:
+    return world.home
+
+
 def test_open_writes_the_record_of_the_session_and_prints_each_step_with_its_number(
     world: PstackWorld, gates_home: Path
 ) -> None:
@@ -188,7 +193,9 @@ def test_a_step_can_be_marked_again(world: PstackWorld, gates_home: Path) -> Non
 
 
 @pytest.mark.parametrize("text", ["", "   "])
-@pytest.mark.parametrize(("verb", "option"), [("done", "--note"), ("skip", "--reason")])
+@pytest.mark.parametrize(
+    ("verb", "option"), [("done", "--note"), ("skip", "--reason"), ("later", "--reason")]
+)
 def test_an_empty_note_or_reason_is_refused_and_the_step_stays_open(
     world: PstackWorld, gates_home: Path, verb: str, option: str, text: str
 ) -> None:
@@ -202,7 +209,7 @@ def test_an_empty_note_or_reason_is_refused_and_the_step_stays_open(
     assert steps[0]["mark"] is None
 
 
-@pytest.mark.parametrize("verb", ["done", "skip"])
+@pytest.mark.parametrize("verb", ["done", "skip", "later"])
 def test_an_unknown_step_is_refused_and_the_known_ones_are_named(
     world: PstackWorld, gates_home: Path, verb: str
 ) -> None:
@@ -217,7 +224,13 @@ def test_an_unknown_step_is_refused_and_the_known_ones_are_named(
 
 
 @pytest.mark.parametrize(
-    "arguments", [["done", "1", "--note", "x"], ["skip", "1", "--reason", "x"], ["status"]]
+    "arguments",
+    [
+        ["done", "1", "--note", "x"],
+        ["skip", "1", "--reason", "x"],
+        ["later", "1", "--reason", "x"],
+        ["status"],
+    ],
 )
 def test_a_session_with_no_record_is_refused_and_told_to_open(
     world: PstackWorld, gates_home: Path, arguments: list[str]
@@ -246,3 +259,58 @@ def test_status_prints_the_steps_with_their_marks(world: PstackWorld) -> None:
     assert "done" not in second
     assert "skipped" not in second
     assert "the task" in result.stdout
+
+
+def test_later_marks_a_step_that_happens_at_or_after_the_merge_and_keeps_the_reason(
+    world: PstackWorld, gates_home: Path
+) -> None:
+    world.run("open", "feature", "--task", "t")
+
+    result = world.run("later", "5", "--reason", "the PR is opened by devgates.post after this")
+
+    assert result.returncode == 0, result.stderr
+    steps = read_record(gates_home, "session-a")["steps"]
+    assert isinstance(steps, list)
+    assert steps[4]["mark"] == "later"
+    assert steps[4]["note"] == "the PR is opened by devgates.post after this"
+    assert "[later]" in result.stdout
+
+
+def test_status_lists_a_later_step_as_open_beside_the_unmarked_ones(world: PstackWorld) -> None:
+    world.run("open", "feature", "--task", "t")
+    world.run("done", "1", "--note", "x")
+    world.run("later", "5", "--reason", "after the merge")
+
+    result = world.run("status")
+
+    assert result.returncode == 0, result.stderr
+    fifth = next(line for line in result.stdout.splitlines() if "5." in line)
+    assert "later" in fifth
+    assert "Open: 2, 3, 4, 5." in result.stdout
+
+
+def test_a_later_step_can_be_marked_done_afterwards(world: PstackWorld, gates_home: Path) -> None:
+    world.run("open", "feature", "--task", "t")
+    world.run("later", "5", "--reason", "after the merge")
+
+    result = world.run("done", "5", "--note", "the PR is merged")
+
+    assert result.returncode == 0, result.stderr
+    steps = read_record(gates_home, "session-a")["steps"]
+    assert isinstance(steps, list)
+    assert steps[4]["mark"] == "done"
+    assert steps[4]["note"] == "the PR is merged"
+
+
+def test_the_record_lands_in_the_main_checkout_whatever_devgates_home_says(
+    world: PstackWorld, tmp_path: Path
+) -> None:
+    worktree = tmp_path / "a-worktree"
+    world.repo.git("worktree", "add", "--quiet", "-b", "other", str(worktree))
+
+    result = world.run("open", "feature", "--task", "t", cwd=worktree)
+
+    assert result.returncode == 0, result.stderr
+    assert (world.repo.path / ".audit" / "gates" / "pstack" / "session-a.json").is_file()
+    assert not world.decoy.exists()
+    assert not (worktree / ".audit").exists()

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from gates.pstack_support import PstackWorld
 from gates.test_merge_repo import Repo
 from test_gate_raw_commands_hook import FORMS, HOOK, hook_environment, in_form
 
@@ -558,3 +559,132 @@ def test_git_in_another_repository_is_not_judged_by_the_record_of_the_project(
     result = bash(command, place.repo.path, project=place.repo.path)
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("target", ["repo", "inside", "beside"])
+@pytest.mark.parametrize("verb", ["commit -m x", "push origin feat/x"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        "--git-dir {folder}/.git --work-tree {folder}",
+        "--work-tree {folder} --git-dir {folder}/.git",
+        "--work-tree={folder}",
+        "--git-dir={folder}/.git",
+        "-C {elsewhere} --work-tree {folder}",
+        "--git-dir {elsewhere}/x.git --work-tree {folder}",
+        "-C {folder}",
+    ],
+)
+def test_git_aimed_by_a_git_dir_or_a_work_tree_is_judged_against_that_repository(
+    place: Place, target: str, verb: str, options: str
+) -> None:
+    folder = {"repo": place.repo.path, "inside": place.inside, "beside": place.beside}[target]
+    command = f"git {options.format(folder=folder, elsewhere=place.elsewhere)} {verb}"
+
+    refused = bash(command, place.elsewhere, project=place.repo.path)
+    place.open_pstack()
+    allowed = bash(command, place.elsewhere, project=place.repo.path)
+
+    assert refused.returncode == BLOCKED, (command, refused.stderr)
+    assert "devgates.pstack open" in refused.stderr
+    assert allowed.returncode == 0, (command, allowed.stderr)
+
+
+@pytest.mark.parametrize("variable", ["GIT_WORK_TREE", "GIT_DIR"])
+def test_git_aimed_by_an_environment_assignment_is_judged_against_that_repository(
+    place: Place, variable: str
+) -> None:
+    value = place.repo.path if variable == "GIT_WORK_TREE" else place.repo.path / ".git"
+    commands = [
+        f"{variable}={value} git commit -m x",
+        f"env {variable}={value} git commit -m x",
+        f"cd {place.elsewhere} && {variable}={value} git push",
+    ]
+
+    refused = [bash(command, place.elsewhere, project=place.repo.path) for command in commands]
+    place.open_pstack()
+    allowed = [bash(command, place.elsewhere, project=place.repo.path) for command in commands]
+
+    for command, result in zip(commands, refused, strict=True):
+        assert result.returncode == BLOCKED, (command, result.stderr)
+    for command, result in zip(commands, allowed, strict=True):
+        assert result.returncode == 0, (command, result.stderr)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "--git-dir {other}/.git --work-tree {other}",
+        "--work-tree {other}",
+        "--git-dir={other}/.git",
+        "-C {elsewhere} --work-tree {other}",
+        "--work-tree {other} -C {project}",
+    ],
+)
+def test_git_aimed_at_another_repository_by_an_option_is_not_judged_by_the_cwd_repository(
+    place: Place, options: str
+) -> None:
+    command = "git " + options.format(
+        other=place.other.path, elsewhere=place.elsewhere, project=place.repo.path
+    )
+
+    result = bash(command + " commit -m x", place.repo.path, project=place.repo.path)
+
+    assert result.returncode == 0, (command, result.stderr)
+
+
+def test_a_work_tree_in_an_assignment_is_not_judged_by_the_cwd_repository(place: Place) -> None:
+    command = f"GIT_WORK_TREE={place.other.path} git commit -m x"
+
+    result = bash(command, place.repo.path, project=place.repo.path)
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_work_tree_decides_before_the_git_dir_and_the_git_dir_before_the_folder_option(
+    place: Place,
+) -> None:
+    other, project = place.other.path, place.repo.path
+    toward_other = f"git --git-dir {project}/.git --work-tree {other} commit -m x"
+    toward_project = f"git -C {other} --git-dir {project}/.git commit -m x"
+
+    assert bash(toward_other, project, project=project).returncode == 0
+    assert bash(toward_project, other, project=project).returncode == BLOCKED
+
+
+def test_what_devgates_pstack_open_writes_is_what_the_hook_reads(tmp_path: Path) -> None:
+    world = PstackWorld(tmp_path)
+    repository = world.repo.path
+    session = "session-a"
+
+    refused = bash("git commit -m x", repository, session=session, project=repository)
+    opened = world.run("open", "feature", "--task", "round trip", session=session)
+    allowed = bash("git commit -m x", repository, session=session, project=repository)
+
+    assert refused.returncode == BLOCKED, refused.stderr
+    assert opened.returncode == 0, opened.stderr
+    assert allowed.returncode == 0, allowed.stderr
+    assert not world.decoy.exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --work-tree {project} commit -m x",
+        "git --git-dir {project}/.git --work-tree {project} push",
+        "git --git-dir={project}/.git commit -m x",
+        "GIT_WORK_TREE={project} git commit -m x",
+        "env GIT_DIR={project}/.git git push",
+    ],
+)
+def test_git_aimed_at_the_project_from_another_repository_is_judged_against_the_project(
+    place: Place, command: str
+) -> None:
+    text = command.format(project=place.repo.path)
+
+    refused = bash(text, place.other.path, project=place.repo.path)
+    place.open_pstack()
+    allowed = bash(text, place.other.path, project=place.repo.path)
+
+    assert refused.returncode == BLOCKED, (text, refused.stderr)
+    assert allowed.returncode == 0, (text, allowed.stderr)

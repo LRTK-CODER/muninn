@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from devgates.paths import HOME_VARIABLE
 from gates.test_merge_repo import Repo
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -41,7 +42,9 @@ Invoked at the end of every other playbook.
 
 
 class PstackWorld:
-    """A repository, a fake pstack install with three playbooks, and the plugin list naming it."""
+    """A repository, a fake pstack install with three playbooks, and the plugin list naming it.
+    `home` is where the record of a session must land, in the repository. `DEVGATES_HOME` points at
+    `decoy`, which no record may reach."""
 
     def __init__(self, tmp_path: Path) -> None:
         self.repo = Repo(tmp_path / "repository")
@@ -52,6 +55,8 @@ class PstackWorld:
         (playbooks / "investigation.md").write_text(INVESTIGATION)
         (playbooks / "opening-a-pr.md").write_text(NO_STEPS)
         self.plugins = tmp_path / "installed_plugins.json"
+        self.home = self.repo.path / ".audit" / "gates"
+        self.decoy = tmp_path / "decoy-home"
         self.write_plugins(self.repo.path.resolve())
 
     def write_plugins(self, project: Path | None) -> None:
@@ -77,6 +82,7 @@ class PstackWorld:
             **os.environ,
             "PYTHONPATH": str(REPOSITORY),
             PLUGINS_VARIABLE: str(self.plugins),
+            HOME_VARIABLE: str(self.decoy),
         }
         environment.pop(SESSION_VARIABLE, None)
         if session is not None:

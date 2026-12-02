@@ -577,7 +577,7 @@ def test_the_hook_is_registered_for_the_tools_it_judges_and_the_earlier_entry_st
             "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/block_benchmark_data.py"',
         }
     ]
-    assert set(gate["matcher"].split("|")) == {"Bash", "Write", "Edit"}
+    assert set(gate["matcher"].split("|")) == {"Bash", "Write", "Edit", "NotebookEdit"}
     assert gate["hooks"] == [
         {
             "type": "command",
