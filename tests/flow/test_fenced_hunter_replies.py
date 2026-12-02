@@ -262,3 +262,9 @@ def test_a_fence_of_text_that_is_not_json_reaches_the_main_agent_as_it_is(env: E
     notes = fenced("the router checks the token on every path", "```")
 
     assert spawned_once(env, notes) == (notes, 0)
+
+
+def test_a_fenced_json_reply_with_windows_line_endings_reaches_the_main_agent_unfenced(
+    env: Env,
+) -> None:
+    assert spawned_once(env, f"```json\r\n{GOOD_JSON}\r\n```") == (GOOD_JSON, 0)
