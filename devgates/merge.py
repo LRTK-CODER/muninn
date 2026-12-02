@@ -21,11 +21,17 @@ from devgates.merge_git import (
     same_code,
     toplevel,
 )
-from devgates.merge_model import MergeFacts, OnlyTestsCommit, Refusal
+from devgates.merge_model import MergeFacts, OnlyTestsCommit, PstackFact, Refusal
 from devgates.merge_records import RecordError, made_since, read_checks, read_reviews
 from devgates.merge_round import existing_flows_touched, main_tip, newest_round_fact
 from devgates.merge_rules import decide, is_fix, notices
 from devgates.paths import gates_home
+from devgates.pstack import (
+    SESSION_VARIABLE,
+    first_line,
+    load_record,
+    unmarked,
+)
 
 UV_VARIABLE = "DEVGATES_UV"
 PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName,baseRefOid"
@@ -169,6 +175,25 @@ def only_tests_facts(
     return tuple(facts)
 
 
+def pstack_fact() -> PstackFact | None:
+    """None when the merge is not run from a Claude Code session: a person at a terminal has no
+    record to show."""
+    session = os.environ.get(SESSION_VARIABLE)
+    if not session:
+        return None
+    record = load_record(session)
+    if record is None:
+        return PstackFact(session, recorded=False)
+    still = set(unmarked(record))
+    return PstackFact(
+        session,
+        recorded=True,
+        open_steps=tuple(
+            f"step {step.n} ({first_line(step)})" for step in record.steps if step.n in still
+        ),
+    )
+
+
 def build_facts(repo: Path, pull_request: PullRequest, base_commit: str) -> MergeFacts:
     files = changed_files(repo, base_commit, pull_request.head)
     reviews = made_since(
@@ -193,6 +218,7 @@ def build_facts(repo: Path, pull_request: PullRequest, base_commit: str) -> Merg
             repo, pull_request.base_oid, pull_request.head, pull_request.branch
         ),
         existing_flows=existing_flows_touched(repo, main_tip(repo), files),
+        pstack=pstack_fact(),
     )
 
 
