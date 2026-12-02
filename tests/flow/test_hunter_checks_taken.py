@@ -111,7 +111,7 @@ def test_a_long_check_result_is_cut_to_200_characters_in_the_ledger_and_whole_in
     assert hunters.count[CLAIMED] == 1
     assert outcome == "covered:0"
     [check] = claimed_unit(env)["local_checks"]
-    assert check["result"] == long[:200].strip()
+    assert check["result"] == long[:199].strip() + "…"
     assert len(long) > 1000
     assert kept_reply(env)["units"][0]["checks"][0]["result"] == long
 
@@ -137,7 +137,7 @@ def test_the_cut_counts_utf_16_units_and_does_not_split_a_character(env: Env) ->
     run_hunters(env, reply_with(emoji_result))
 
     [check] = claimed_unit(env)["local_checks"]
-    assert check["result"] == emoji * 100
+    assert check["result"] == emoji * 99 + "…"
 
 
 def test_the_other_fields_of_a_check_are_kept_as_the_hunter_wrote_them(env: Env) -> None:
@@ -161,3 +161,24 @@ def test_a_check_with_method_local_still_goes_back(env: Env) -> None:
 
     assert hunters.count[CLAIMED] == 2
     assert outcome == "covered:1"
+
+
+def test_a_byte_order_mark_at_the_cut_is_dropped_and_nothing_is_sent_back(env: Env) -> None:
+    def mark_at_the_cut(entry: dict[str, Any]) -> None:
+        entry["checks"][0]["result"] = "a" * 198 + "\ufeff" + "b" * 100
+
+    hunters, outcome = run_hunters(env, reply_with(mark_at_the_cut))
+
+    assert hunters.count[CLAIMED] == 1
+    assert outcome == "covered:0"
+    [check] = claimed_unit(env)["local_checks"]
+    assert check["result"] == "a" * 198 + "…"
+
+
+def test_a_result_that_is_not_unicode_text_past_the_cut_still_goes_back(env: Env) -> None:
+    def lone_surrogate(entry: dict[str, Any]) -> None:
+        entry["checks"][0]["result"] = "a" * 300 + "\ud800"
+
+    hunters, _ = run_hunters(env, reply_with(lone_surrogate))
+
+    assert hunters.count[CLAIMED] == 2
