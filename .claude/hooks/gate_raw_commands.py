@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -72,6 +73,9 @@ _UV_VALUES = frozenset(
     )
 )
 _GH_VALUES = frozenset(("-R", "--repo"))
+_GIT_VALUES = frozenset(
+    ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path")
+)
 _API_VALUES = frozenset(("--header", "--jq", "--template", "--hostname", "--cache", "--preview"))
 _API_FIELDS = frozenset(("--field", "--raw-field", "--input"))
 _API_SHORT_VALUES = "XfFHqtp"
@@ -131,7 +135,8 @@ def uv_command(words: Sequence[str], cwd: str) -> tuple[list[str], str] | None:
 
 
 def python_module(words: Sequence[str]) -> list[str]:
-    """`python -m muninn.cli.app run start` is the program `muninn`."""
+    """`python -m muninn.cli.app run start` is the program `muninn`, and `python -m devgates.post`
+    is the program `devgates.post`."""
     if not words or not _PYTHON.fullmatch(basename(words[0])):
         return list(words)
     for index, word in enumerate(words[1:], start=1):
@@ -139,6 +144,8 @@ def python_module(words: Sequence[str]) -> list[str]:
             module = words[index + 1]
             if module.split(".")[0] == "muninn":
                 return ["muninn", *words[index + 2 :]]
+            if module.split(".")[0] == "devgates":
+                return [module, *words[index + 2 :]]
             return list(words)
         if word in ("-c", "-") or not word.startswith("-"):
             break
@@ -281,7 +288,7 @@ def writes_through_api(args: list[str]) -> bool:
 
 
 def _refusal(program: str, shown: str, why: str, instead: str) -> Refusal:
-    return Refusal(f"Blocked: `{program} {shown}` {why}. {instead}")
+    return Refusal(f"Blocked: `{f'{program} {shown}'.strip()}` {why}. {instead}")
 
 
 _ROUND = (
@@ -375,17 +382,38 @@ TABLE: tuple[RawCommand, ...] = (
 )
 
 
+_OPEN = (
+    'Run `uv run python -m devgates.pstack open <playbook> --task "<the goal>"` first. '
+    "`<playbook>` is the file name of a playbook of pstack's poteto-mode (feature, bug-fix, "
+    "investigation, refactoring, ...), and the skill `start-pstack` says how to pick it. The "
+    "command keeps the playbook's steps for this session. Reading, answering, notes under "
+    ".audit/ and handoffs under docs/handoff/ need no record (decision 0079)."
+)
+
+SESSION_TABLE: tuple[RawCommand, ...] = (
+    *_entries("git", [("commit",), ("push",)], "runs before this session opened pstack", _OPEN),
+    *_entries("devgates.post", [()], "posts to GitHub before this session opened pstack", _OPEN),
+    *_entries("devgates.merge", [()], "merges before this session opened pstack", _OPEN),
+    *_entries(
+        "devgates.round",
+        [("freeze",), ("start",), ("post",)],
+        "changes a round before this session opened pstack",
+        _OPEN,
+    ),
+)
+
+
 def refusal(argv: Sequence[str]) -> Refusal | None:
     """The refusal for one simple command, or None when it may run."""
     return table_refusal(strip_prefix(argv, ".")[0])
 
 
-def table_refusal(words: Sequence[str]) -> Refusal | None:
+def table_refusal(words: Sequence[str], table: tuple[RawCommand, ...] = TABLE) -> Refusal | None:
     if not words:
         return None
     program = basename(words[0])
-    values = _GH_VALUES if program == "gh" else frozenset()
-    for raw in TABLE:
+    values = {"gh": _GH_VALUES, "git": _GIT_VALUES}.get(program, frozenset())
+    for raw in table:
         if raw.program != program:
             continue
         rest = positionals_after(words[1:], raw.words, values)
@@ -590,8 +618,8 @@ def split_heredocs(text: str) -> tuple[str, list[str]]:
     return _HEREDOC.sub(drop, text), bodies
 
 
-def judge_script(text: str, cwd: str, depth: int) -> Refusal | None:
-    return judge_text(text, cwd, follow_files=False, depth=depth)
+def judge_script(text: str, cwd: str, depth: int, table: tuple[RawCommand, ...]) -> Refusal | None:
+    return judge_text(text, cwd, follow_files=False, depth=depth, table=table)
 
 
 def is_shell_text(text: str) -> bool:
@@ -599,15 +627,17 @@ def is_shell_text(text: str) -> bool:
     return not first.startswith("#!") or bool(_SHELL_SHEBANG.match(first))
 
 
-def judge_words(words: list[str], cwd: str, *, follow_files: bool, depth: int) -> Refusal | None:
+def judge_words(
+    words: list[str], cwd: str, *, follow_files: bool, depth: int, table: tuple[RawCommand, ...]
+) -> Refusal | None:
     if not words:
         return None
-    found = table_refusal(words)
+    found = table_refusal(words, table)
     if found:
         return found
     string, path = shell_string_or_file(words)
     if string:
-        return judge_text(string, cwd, follow_files=follow_files, depth=depth + 1)
+        return judge_text(string, cwd, follow_files=follow_files, depth=depth + 1, table=table)
     if not follow_files:
         return None
     named_as_a_program = path is None
@@ -616,21 +646,28 @@ def judge_words(words: list[str], cwd: str, *, follow_files: bool, depth: int) -
     text = read_script(path, cwd) if path else None
     if text is None or (named_as_a_program and not is_shell_text(text)):
         return None
-    return judge_script(text, cwd, depth + 1)
+    return judge_script(text, cwd, depth + 1, table)
 
 
-def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0) -> Refusal | None:
+def judge_text(
+    text: str,
+    cwd: str,
+    *,
+    follow_files: bool = True,
+    depth: int = 0,
+    table: tuple[RawCommand, ...] = TABLE,
+) -> Refusal | None:
     if depth > _MAX_DEPTH:
         return None
     text, bodies = split_heredocs(text)
     for body in bodies:
-        found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1)
+        found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1, table=table)
         if found:
             return found
     substitutions: list[str] = []
     text, _ = scan_shell(text, 0, "", substitutions)
     for inner in substitutions:
-        found = judge_text(inner, cwd, follow_files=follow_files, depth=depth + 1)
+        found = judge_text(inner, cwd, follow_files=follow_files, depth=depth + 1, table=table)
         if found:
             return found
     try:
@@ -639,7 +676,7 @@ def judge_text(text: str, cwd: str, *, follow_files: bool = True, depth: int = 0
         commands = [(argv, cwd) for argv in boundary_commands(text)]
     for argv, where in commands:
         words, directory = strip_prefix(argv, where)
-        found = judge_words(words, directory, follow_files=follow_files, depth=depth)
+        found = judge_words(words, directory, follow_files=follow_files, depth=depth, table=table)
         if found:
             return found
     return None
@@ -663,12 +700,81 @@ def is_a_record(file_path: str, cwd: str) -> bool:
     return False
 
 
-def decide(tool: str, arguments: dict[str, object], cwd: str) -> Refusal | None:
+_EDIT = Refusal(
+    "Blocked: this session has not opened pstack, so it may not edit the repository. " + _OPEN
+)
+_EDIT_TOOLS = ("Write", "Edit", "NotebookEdit")
+_UNGATED_FOLDERS = ((".audit",), ("docs", "handoff"))
+
+
+def main_checkout_of(folder: Path) -> tuple[Path, Path] | None:
+    """The main checkout of the repository that holds `folder` and the working folder of `folder`,
+    found as `devgates/paths.py` finds it, without importing it: the system python3 may be older."""
+    arguments = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", "-C", str(folder), *arguments],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = done.stdout.splitlines()
+    if done.returncode != 0 or len(lines) != 2 or Path(lines[0]).name != ".git":
+        return None
+    return Path(lines[0]).parent, Path(lines[1])
+
+
+def has_record(session: str, main: Path) -> bool:
+    return (main / ".audit" / "gates" / "pstack" / f"{session}.json").is_file()
+
+
+def opened(session: str, cwd: str) -> bool:
+    """Whether the session has a record in the repository of `cwd`. A session that cannot be placed
+    in a repository is let through."""
+    found = main_checkout_of(Path(cwd))
+    return found is None or has_record(session, found[0])
+
+
+def is_gated_edit(file_path: str, cwd: str, session: str) -> bool:
+    """Whether the file is inside the repository of `cwd`, in the main checkout or in one of its
+    worktrees, outside `.audit/` and `docs/handoff/`, and the session has no record."""
+    here = main_checkout_of(Path(cwd))
+    if here is None or has_record(session, here[0]):
+        return False
+    real = Path(os.path.realpath(Path(cwd) / Path(file_path).expanduser()))
+    folder = real.parent
+    while not folder.is_dir() and folder != folder.parent:
+        folder = folder.parent
+    there = main_checkout_of(folder)
+    if there is None or there[0] != here[0]:
+        return False
+    try:
+        parts = real.relative_to(there[1]).parts
+    except ValueError:
+        return False
+    return not any(parts[: len(kept)] == kept for kept in _UNGATED_FOLDERS)
+
+
+def decide(
+    tool: str, arguments: dict[str, object], cwd: str, session: str | None = None
+) -> Refusal | None:
     if tool == "Bash":
-        return judge_text(str(arguments.get("command", "")), cwd)
-    file_path = arguments.get("file_path")
-    if tool in ("Write", "Edit") and file_path and is_a_record(str(file_path), cwd):
+        command = str(arguments.get("command", ""))
+        found = judge_text(command, cwd)
+        if found or session is None:
+            return found
+        gated = judge_text(command, cwd, table=SESSION_TABLE)
+        return gated if gated and not opened(session, cwd) else None
+    file_path = arguments.get("notebook_path" if tool == "NotebookEdit" else "file_path")
+    if not file_path:
+        return None
+    if tool in ("Write", "Edit") and is_a_record(str(file_path), cwd):
         return _RECORDS
+    if session and tool in _EDIT_TOOLS and is_gated_edit(str(file_path), cwd, session):
+        return _EDIT
     return None
 
 
@@ -678,11 +784,14 @@ def main() -> int:
         tool = str(call["tool_name"])
         arguments = call.get("tool_input") or {}
         cwd = str(call.get("cwd") or Path.cwd())
+        session = call.get("session_id")
     except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
         sys.stderr.write(f"gate_raw_commands: unreadable hook input: {error}\n")
         return 1
     try:
-        found = decide(tool, arguments, cwd)
+        found = decide(
+            tool, arguments, cwd, session if isinstance(session, str) and session else None
+        )
     except Exception as error:  # noqa: BLE001
         sys.stderr.write(f"gate_raw_commands: failed, so the call goes through: {error!r}\n")
         return 1
