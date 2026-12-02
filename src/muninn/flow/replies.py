@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -115,6 +116,26 @@ def loads_strict(text: str) -> object:
     """The JSON value of the text. Raises ValueError for text that is not one, NaN and Infinity
     included: the rule muninn's send-back check holds a sub-agent's reply to."""
     return json.loads(text, parse_constant=_constant)
+
+
+_FENCE = re.compile(
+    r"\s*```[ \t]*(?:json)?[ \t]*\r?\n(?P<inside>.*?)\r?\n[ \t]*```\s*", re.I | re.S
+)
+
+
+def unfenced(reply: str) -> str:
+    """The text inside the fence when the reply is exactly one code fence, untagged or tagged
+    json in any case, with only whitespace around it, and that text is one JSON value. Any other
+    reply is returned as it is. The text inside is cut from the reply, not rebuilt from lines."""
+    match = _FENCE.fullmatch(reply)
+    if match is None:
+        return reply
+    inside = match["inside"]
+    try:
+        loads_strict(inside)
+    except (ValueError, RecursionError):
+        return reply
+    return inside
 
 
 def _write(target: Path, text: str) -> None:
