@@ -7,7 +7,7 @@
 
 ## Decision
 
-When muninn copies a hunter's unit result into the ledger, it derives what follows from the checks: the unit's `reviewed_paths` is the union of its checks' paths, and a `source` check with no `artifact` gets `null`. Each check's `result` is cut to 200 characters in the ledger; the hunter's whole reply stays in its kept reply. None of these is sent back to the hunter.
+When muninn copies a hunter's unit result into the ledger, it derives what follows from the checks: the unit's `reviewed_paths` is the union of its checks' paths, and a `source` check with no `artifact` gets `null`. Each check's `result` longer than 200 characters is cut to fit in 200 and ends with `…` in the ledger; the hunter's whole reply stays in its kept reply. A result that is not Unicode text is left whole, so the validator refuses it as before. None of these is sent back to the hunter.
 
 ## Why
 

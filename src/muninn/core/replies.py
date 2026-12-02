@@ -17,6 +17,8 @@ from muninn.core.ledger import (
 
 CHECK_TEXT_CHARACTERS = 4096
 LEDGER_RESULT_CHARACTERS = 200
+CUT_MARK = "…"
+_EDGE_SPACE = "\ufeff"
 CANDIDATE_DECISIONS = ("confirmed", "needs_validation", "rejected")
 RECORD_DECISIONS = ("verified", "replace")
 _NOT_A_HUNTER = "the reply does not read as a hunter's reply"
@@ -164,8 +166,25 @@ def _condense_check(check: dict[str, Any]) -> None:
     if check.get("method") == "source" and "artifact" not in check:
         check["artifact"] = None
     result = check.get("result")
-    if isinstance(result, str):
-        check["result"] = _cut(result, LEDGER_RESULT_CHARACTERS)
+    if isinstance(result, str) and _is_unicode_text(result):
+        check["result"] = _excerpt(result)
+
+
+def _is_unicode_text(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _excerpt(text: str) -> str:
+    """The text when it fits in LEDGER_RESULT_CHARACTERS, else its start and a mark that says it
+    was cut. The validator counts U+FEFF as whitespace at an edge, so the start drops it too."""
+    if _units(text) <= LEDGER_RESULT_CHARACTERS:
+        return text.strip()
+    start = _cut(text, LEDGER_RESULT_CHARACTERS - len(CUT_MARK))
+    return start.strip(_EDGE_SPACE).strip() + CUT_MARK
 
 
 def _union_of_paths(checks: Sequence[Any]) -> list[str]:
@@ -302,6 +321,10 @@ def _files_of(record: Record) -> list[str]:
             if isinstance(point, dict) and isinstance(point.get("file"), str)
         )
     )
+
+
+def _units(text: str) -> int:
+    return sum(2 if ord(character) > 0xFFFF else 1 for character in text)
 
 
 def _cut(text: str, limit: int = CHECK_TEXT_CHARACTERS) -> str:
