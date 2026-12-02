@@ -208,3 +208,84 @@ def test_with_the_bundled_rounds_a_critic_not_clean_twice_ends_the_audit_incompl
         "incomplete",
         "coverage_critic_not_clean",
     )
+
+
+def reassign_covering_unit(messages: Sequence[BaseMessage]) -> AIMessage:
+    return calls(("reassign_unit", {"unit": "u2", "reason": "the route needs a second look"}))
+
+
+def defer_covering_unit_and_report(messages: Sequence[BaseMessage]) -> AIMessage:
+    fields = {"status": "deferred", "unresolved": ["Not in this run."]}
+    return calls(
+        ("update_unit", {"unit": "u2", "fields": fields}),
+        ("write_file", {"path": "/output/REPORT.md", "content": "# Report, again\n"}),
+    )
+
+
+def finish_incomplete(messages: Sequence[BaseMessage]) -> AIMessage:
+    metadata = json.dumps(
+        {"run_status": "incomplete", "incomplete_reason": "coverage_critic_not_clean"}
+    )
+    return calls(("write_file", {"path": "/output/run-metadata.json", "content": metadata}))
+
+
+@needs_node
+def test_a_decline_does_not_count_once_its_covering_unit_is_reassigned(env: Env) -> None:
+    env.script.main = covered_audit(
+        env,
+        decline(1, "u2"),
+        reassign_covering_unit,
+        defer_covering_unit_and_report,
+        stop,
+        finish_incomplete,
+        stop,
+    )
+    env.script.critic = [critic_reply(missing=1), critic_reply(missing=1)]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    assert len(critic_requests(env)) == 2
+    result = audit_result(env, run)
+    assert (result.run_status, result.incomplete_reason) == (
+        "incomplete",
+        "coverage_critic_not_clean",
+    )
+    assert result.coverage_critic is not None
+    assert result.coverage_critic.missing_units == 1
+    assert declined_of(env, run) == []
+    second = critic_requests(env)[1].messages[1].text
+    assert REASON not in second, (
+        "a decline whose covering unit left the ledger's coverage is dropped"
+    )
+
+
+@needs_node
+def test_a_critic_reply_that_only_repeats_a_declined_gap_and_gives_no_reassign_list_is_not_clean(
+    env: Env,
+) -> None:
+    units = json.loads(critic_reply(missing=1))["missing_units"]
+    without_reassign = json.dumps({"missing_units": units})
+    env.script.main = covered_audit(env, decline(1, "u2"), stop)
+    env.script.critic = [critic_reply(missing=1), without_reassign, without_reassign]
+
+    run = start(env)
+
+    assert run.status is RunStatus.FAILED
+    assert env.script.critic_calls == 3, "the critic is asked again once, as for any unusable reply"
+    node = env.node(run)
+    assert node.error is not None
+    assert "no readable reply twice" in node.error
+
+
+@needs_node
+def test_the_last_message_names_the_missing_units_that_repeat_a_declined_gap(env: Env) -> None:
+    env.script.main = covered_audit(env, decline(1, "u2"), stop, finish_incomplete, stop)
+    env.script.critic = [critic_reply(missing=1), critic_reply(missing=2)]
+
+    run = start(env)
+
+    assert run.status is RunStatus.SUCCEEDED, run.stop_reason
+    [_task, _correction, last] = muninn_messages(env, run)
+    assert "Missing units 1 repeat a gap you declined" in last
+    assert "coverage_critic_not_clean" in last
