@@ -7,7 +7,7 @@
 
 ## Decision
 
-A sub-agent's JSON reply that is exactly one code fence is read as the JSON inside it. In a hunter's reply, a `coverage_id` that is the handle of a unit given to that hunter is read as that unit's coverage ID. Neither is sent back any more.
+A sub-agent's reply that is exactly one code fence, untagged or tagged json, around one JSON value is read as that JSON, cut from the reply as it was written. This holds for every sub-agent. In a hunter's reply, a `coverage_id` that is the handle of a unit given to that hunter is read as that unit's coverage ID. Neither is sent back any more.
 
 ## Why
 

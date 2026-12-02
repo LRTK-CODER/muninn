@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -117,18 +118,22 @@ def loads_strict(text: str) -> object:
     return json.loads(text, parse_constant=_constant)
 
 
+_FENCE = re.compile(r"\s*```[ \t]*(?:json)?[ \t]*\n(?P<inside>.*)\n[ \t]*```\s*", re.I | re.S)
+
+
 def unfenced(reply: str) -> str:
     """The text inside the fence when the reply is exactly one code fence, untagged or tagged
-    json in any case, with only whitespace around it. Any other reply is returned as it is."""
-    lines = reply.strip().splitlines()
-    if len(lines) < 2 or lines[-1].strip() != "```":
+    json in any case, with only whitespace around it, and that text is one JSON value. Any other
+    reply is returned as it is. The text inside is cut from the reply, not rebuilt from lines."""
+    match = _FENCE.fullmatch(reply)
+    if match is None:
         return reply
-    if lines[0].strip().lower() not in ("```", "```json"):
+    inside = match["inside"]
+    try:
+        loads_strict(inside)
+    except (ValueError, RecursionError):
         return reply
-    inside = lines[1:-1]
-    if any(line.lstrip().startswith("```") for line in inside):
-        return reply
-    return "\n".join(inside)
+    return inside
 
 
 def _write(target: Path, text: str) -> None:

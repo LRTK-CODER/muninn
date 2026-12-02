@@ -4111,8 +4111,10 @@ def test_a_reply_that_begins_with_a_json_value_and_does_not_parse_is_sent_back(
     assert sub_agent_lines(env, run)[3]["content"] == send_back_text(broken)
 
 
-@pytest.mark.parametrize("fenced", [f"```json\n{GOOD_JSON}\n```", f"  ```\n{GOOD_JSON}\n```\n"])
-def test_a_reply_in_a_code_fence_is_sent_back(env: Env, fenced: str) -> None:
+@pytest.mark.parametrize("fenced", [f"```json\n{BROKEN_JSON}\n```", f"  ```\n{BROKEN_JSON}\n```\n"])
+def test_a_reply_in_a_code_fence_whose_text_does_not_parse_is_sent_back(
+    env: Env, fenced: str
+) -> None:
     env.script.sub = replies_by_send_back(fenced, GOOD_JSON)
     env.script.main = spawn_once_then_finish()
 
