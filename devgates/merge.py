@@ -26,7 +26,12 @@ from devgates.merge_records import RecordError, made_since, read_checks, read_re
 from devgates.merge_round import existing_flows_touched, main_tip, newest_round_fact
 from devgates.merge_rules import decide, is_fix, notices
 from devgates.paths import gates_home
-from devgates.pstack import SESSION_VARIABLE, first_line, load_record, unfinished
+from devgates.pstack import (
+    SESSION_VARIABLE,
+    first_line,
+    load_record,
+    unfinished_before_delivery,
+)
 
 UV_VARIABLE = "DEVGATES_UV"
 PULL_REQUEST_FIELDS = "number,title,headRefName,headRefOid,baseRefName,baseRefOid"
@@ -179,7 +184,7 @@ def pstack_fact() -> PstackFact | None:
     record = load_record(session)
     if record is None:
         return PstackFact(session, recorded=False)
-    still = set(unfinished(record))
+    still = set(unfinished_before_delivery(record))
     return PstackFact(
         session,
         recorded=True,

@@ -6,12 +6,14 @@ such file, and `devgates.merge` refuses while a step is neither done nor skipped
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +60,12 @@ def unfinished(record: Record) -> list[int]:
     return [step.n for step in record.steps if step.mark is None]
 
 
+def unfinished_before_delivery(record: Record) -> list[int]:
+    """The open steps that a merge waits for: the last step of a playbook is the delivery or the
+    stop, which is the merge itself, so it cannot be marked before it."""
+    return [step.n for step in record.steps[:-1] if step.mark is None]
+
+
 def first_line(step: Step) -> str:
     line = step.text.splitlines()[0]
     return line if len(line) <= SHORT else line[: SHORT - 3] + "..."
@@ -84,6 +92,17 @@ def load_record(session: str) -> Record | None:
         )
     except (ValueError, KeyError, TypeError) as error:
         raise RecordError(f"{path} is not a record of a pstack session: {error!r}") from error
+
+
+@contextmanager
+def locked(session: str) -> Iterator[None]:
+    """Hold the lock of the session's record, so that two calls cannot each read the record and
+    write it back without the mark of the other."""
+    path = record_path(session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(path.name + ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def save_record(record: Record) -> None:
@@ -124,15 +143,24 @@ def project_root() -> Path:
 
 
 def find_install(project: Path) -> Path:
+    """The install of the entry whose project is `project`, or else of a user-scoped entry."""
     plugins = Path(os.environ.get(PLUGINS_VARIABLE) or DEFAULT_PLUGINS).expanduser()
     try:
         entries = json.loads(plugins.read_text(encoding="utf-8"))["plugins"][PLUGIN_KEY]
-        for entry in entries:
-            if Path(entry.get("projectPath", "")).resolve() == project:
-                return Path(entry["installPath"])
+        mine = [
+            entry
+            for entry in entries
+            if entry.get("projectPath") and Path(entry["projectPath"]).resolve() == project
+        ]
+        users = [entry for entry in entries if entry.get("scope") == "user"]
+        if mine or users:
+            return Path([*mine, *users][0]["installPath"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise PstackError(f"could not read {PLUGIN_KEY} from {plugins}: {error!r}") from error
-    raise PstackError(f"{plugins} has no {PLUGIN_KEY} entry whose projectPath is {project}")
+    raise PstackError(
+        f"{plugins} has no {PLUGIN_KEY} entry whose projectPath is {project}, and none of "
+        "user scope"
+    )
 
 
 def parse_steps(text: str) -> list[Step]:
@@ -184,20 +212,21 @@ def open_record(playbook: str, task: str) -> Record:
     if not task.strip():
         raise PstackError("the task is empty. Say the goal of the work in `--task`.")
     name, steps = read_steps(playbook)
-    earlier = load_record(session)
-    history: tuple[dict[str, Any], ...] = ()
-    if earlier is not None:
-        kept = {key: value for key, value in asdict(earlier).items() if key != "history"}
-        history = (*earlier.history, kept)
-    record = Record(
-        session=session,
-        playbook=name,
-        task=task.strip(),
-        opened_at=datetime.now(UTC).isoformat(timespec="seconds"),
-        steps=tuple(steps),
-        history=history,
-    )
-    save_record(record)
+    with locked(session):
+        earlier = load_record(session)
+        history: tuple[dict[str, Any], ...] = ()
+        if earlier is not None:
+            kept = {key: value for key, value in asdict(earlier).items() if key != "history"}
+            history = (*earlier.history, kept)
+        record = Record(
+            session=session,
+            playbook=name,
+            task=task.strip(),
+            opened_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            steps=tuple(steps),
+            history=history,
+        )
+        save_record(record)
     return record
 
 
@@ -207,17 +236,19 @@ def mark_step(number: int, mark: Mark, text: str) -> Record:
     if not kept:
         word = "note" if mark == "done" else "reason"
         raise PstackError(f"the {word} is empty. Say what shows the step {mark}.")
-    record = require_record(session)
-    known = [step.n for step in record.steps]
-    if number not in known:
-        raise PstackError(
-            f"there is no step {number}. The steps are {', '.join(str(n) for n in known)}."
+    with locked(session):
+        record = require_record(session)
+        known = [step.n for step in record.steps]
+        if number not in known:
+            raise PstackError(
+                f"there is no step {number}. The steps are {', '.join(str(n) for n in known)}."
+            )
+        steps = tuple(
+            replace(step, mark=mark, note=kept) if step.n == number else step
+            for step in record.steps
         )
-    steps = tuple(
-        replace(step, mark=mark, note=kept) if step.n == number else step for step in record.steps
-    )
-    record = replace(record, steps=steps)
-    save_record(record)
+        record = replace(record, steps=steps)
+        save_record(record)
     return record
 
 

@@ -30,6 +30,9 @@ class Refusal(NamedTuple):
     text: str
 
 
+Applies = Callable[[Sequence[str], str], bool]
+
+
 class RawCommand(NamedTuple):
     program: str
     words: tuple[str, ...]
@@ -74,8 +77,12 @@ _UV_VALUES = frozenset(
 )
 _GH_VALUES = frozenset(("-R", "--repo"))
 _GIT_VALUES = frozenset(
-    ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path")
+    (
+        *("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path"),
+        "--config-env",
+    )
 )
+_PYTHON_VALUES = "cmWX"
 _API_VALUES = frozenset(("--header", "--jq", "--template", "--hostname", "--cache", "--preview"))
 _API_FIELDS = frozenset(("--field", "--raw-field", "--input"))
 _API_SHORT_VALUES = "XfFHqtp"
@@ -136,19 +143,30 @@ def uv_command(words: Sequence[str], cwd: str) -> tuple[list[str], str] | None:
 
 def python_module(words: Sequence[str]) -> list[str]:
     """`python -m muninn.cli.app run start` is the program `muninn`, and `python -m devgates.post`
-    is the program `devgates.post`."""
+    is the program `devgates.post`. The module may be attached (`-mdevgates.post`) or follow other
+    short flags (`-Im devgates.post`), and an option with a value (`-W error`) may come first."""
     if not words or not _PYTHON.fullmatch(basename(words[0])):
         return list(words)
-    for index, word in enumerate(words[1:], start=1):
-        if word == "-m" and index + 1 < len(words):
-            module = words[index + 1]
-            if module.split(".")[0] == "muninn":
-                return ["muninn", *words[index + 2 :]]
-            if module.split(".")[0] == "devgates":
-                return [module, *words[index + 2 :]]
-            return list(words)
-        if word in ("-c", "-") or not word.startswith("-"):
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "-" or not word.startswith("-") or word.startswith("--"):
             break
+        letters, attached = short_letters(word, _PYTHON_VALUES)
+        if letters[-1] not in _PYTHON_VALUES:
+            index += 1
+        elif letters[-1] == "c":
+            break
+        elif letters[-1] == "m":
+            module = attached or (words[index + 1] if index + 1 < len(words) else "")
+            skipped = 1 if attached else 2
+            if module.split(".")[0] == "muninn":
+                return ["muninn", *words[index + skipped :]]
+            if module.split(".")[0] == "devgates":
+                return [module, *words[index + skipped :]]
+            return list(words)
+        else:
+            index += 1 if attached else 2
     return list(words)
 
 
@@ -403,6 +421,16 @@ SESSION_TABLE: tuple[RawCommand, ...] = (
 )
 
 
+class Scope(NamedTuple):
+    """The commands to refuse, and a test of whether one of them applies where it is run."""
+
+    table: tuple[RawCommand, ...]
+    applies: Applies | None = None
+
+
+TABLE_SCOPE = Scope(TABLE)
+
+
 def refusal(argv: Sequence[str]) -> Refusal | None:
     """The refusal for one simple command, or None when it may run."""
     return table_refusal(strip_prefix(argv, ".")[0])
@@ -618,8 +646,8 @@ def split_heredocs(text: str) -> tuple[str, list[str]]:
     return _HEREDOC.sub(drop, text), bodies
 
 
-def judge_script(text: str, cwd: str, depth: int, table: tuple[RawCommand, ...]) -> Refusal | None:
-    return judge_text(text, cwd, follow_files=False, depth=depth, table=table)
+def judge_script(text: str, cwd: str, depth: int, scope: Scope) -> Refusal | None:
+    return judge_text(text, cwd, follow_files=False, depth=depth, scope=scope)
 
 
 def is_shell_text(text: str) -> bool:
@@ -628,16 +656,21 @@ def is_shell_text(text: str) -> bool:
 
 
 def judge_words(
-    words: list[str], cwd: str, *, follow_files: bool, depth: int, table: tuple[RawCommand, ...]
+    words: list[str],
+    cwd: str,
+    *,
+    follow_files: bool,
+    depth: int,
+    scope: Scope,
 ) -> Refusal | None:
     if not words:
         return None
-    found = table_refusal(words, table)
-    if found:
+    found = table_refusal(words, scope.table)
+    if found and (scope.applies is None or scope.applies(words, cwd)):
         return found
     string, path = shell_string_or_file(words)
     if string:
-        return judge_text(string, cwd, follow_files=follow_files, depth=depth + 1, table=table)
+        return judge_text(string, cwd, follow_files=follow_files, depth=depth + 1, scope=scope)
     if not follow_files:
         return None
     named_as_a_program = path is None
@@ -646,7 +679,7 @@ def judge_words(
     text = read_script(path, cwd) if path else None
     if text is None or (named_as_a_program and not is_shell_text(text)):
         return None
-    return judge_script(text, cwd, depth + 1, table)
+    return judge_script(text, cwd, depth + 1, scope)
 
 
 def judge_text(
@@ -655,19 +688,19 @@ def judge_text(
     *,
     follow_files: bool = True,
     depth: int = 0,
-    table: tuple[RawCommand, ...] = TABLE,
+    scope: Scope = TABLE_SCOPE,
 ) -> Refusal | None:
     if depth > _MAX_DEPTH:
         return None
     text, bodies = split_heredocs(text)
     for body in bodies:
-        found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1, table=table)
+        found = judge_text(body, cwd, follow_files=follow_files, depth=depth + 1, scope=scope)
         if found:
             return found
     substitutions: list[str] = []
     text, _ = scan_shell(text, 0, "", substitutions)
     for inner in substitutions:
-        found = judge_text(inner, cwd, follow_files=follow_files, depth=depth + 1, table=table)
+        found = judge_text(inner, cwd, follow_files=follow_files, depth=depth + 1, scope=scope)
         if found:
             return found
     try:
@@ -676,7 +709,7 @@ def judge_text(
         commands = [(argv, cwd) for argv in boundary_commands(text)]
     for argv, where in commands:
         words, directory = strip_prefix(argv, where)
-        found = judge_words(words, directory, follow_files=follow_files, depth=depth, table=table)
+        found = judge_words(words, directory, follow_files=follow_files, depth=depth, scope=scope)
         if found:
             return found
     return None
@@ -731,17 +764,41 @@ def has_record(session: str, main: Path) -> bool:
     return (main / ".audit" / "gates" / "pstack" / f"{session}.json").is_file()
 
 
-def opened(session: str, cwd: str) -> bool:
-    """Whether the session has a record in the repository of `cwd`. A session that cannot be placed
-    in a repository is let through."""
-    found = main_checkout_of(Path(cwd))
-    return found is None or has_record(session, found[0])
+def git_folder(words: Sequence[str], cwd: str) -> str | None:
+    """The folder a `git` command works in after its `-C` options, or None for another program."""
+    if basename(words[0]) != "git":
+        return None
+    folder = cwd
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        if words[index] == "-C" and index + 1 < len(words):
+            folder = os.path.normpath(Path(folder) / Path(words[index + 1]).expanduser())
+        index += 2 if words[index] in _GIT_VALUES else 1
+    return folder
 
 
-def is_gated_edit(file_path: str, cwd: str, session: str) -> bool:
-    """Whether the file is inside the repository of `cwd`, in the main checkout or in one of its
-    worktrees, outside `.audit/` and `docs/handoff/`, and the session has no record."""
-    here = main_checkout_of(Path(cwd))
+def unopened(session: str, project: str) -> Applies:
+    """Whether a command of the session is for the project and the session has no record there. The
+    folder of a `git` command is placed in its own repository, and a command whose folder is not in
+    a repository, or that is not `git`, is for the project. A repository other than the project's
+    is not the project's process. A project that cannot be placed lets everything through."""
+
+    def applies(words: Sequence[str], cwd: str) -> bool:
+        here = main_checkout_of(Path(project))
+        if here is None or has_record(session, here[0]):
+            return False
+        folder = git_folder(words, cwd)
+        there = main_checkout_of(Path(folder)) if folder and Path(folder).is_dir() else None
+        return there is None or there[0] == here[0]
+
+    return applies
+
+
+def is_gated_edit(file_path: str, cwd: str, session: str, project: str) -> bool:
+    """Whether the file is inside the repository of the project folder, in its main checkout or in
+    one of its worktrees, outside `.audit/` and `docs/handoff/`, and the session has no record. A
+    relative path is read against `cwd`, which need not be in the repository."""
+    here = main_checkout_of(Path(project))
     if here is None or has_record(session, here[0]):
         return False
     real = Path(os.path.realpath(Path(cwd) / Path(file_path).expanduser()))
@@ -759,21 +816,32 @@ def is_gated_edit(file_path: str, cwd: str, session: str) -> bool:
 
 
 def decide(
-    tool: str, arguments: dict[str, object], cwd: str, session: str | None = None
+    tool: str,
+    arguments: dict[str, object],
+    cwd: str,
+    session: str | None = None,
+    project: str | None = None,
 ) -> Refusal | None:
+    """`project` is the folder that the session works for (`CLAUDE_PROJECT_DIR`), `cwd` when it is
+    not given."""
     if tool == "Bash":
         command = str(arguments.get("command", ""))
         found = judge_text(command, cwd)
         if found or session is None:
             return found
-        gated = judge_text(command, cwd, table=SESSION_TABLE)
-        return gated if gated and not opened(session, cwd) else None
+        return judge_text(
+            command, cwd, scope=Scope(SESSION_TABLE, unopened(session, project or cwd))
+        )
     file_path = arguments.get("notebook_path" if tool == "NotebookEdit" else "file_path")
     if not file_path:
         return None
     if tool in ("Write", "Edit") and is_a_record(str(file_path), cwd):
         return _RECORDS
-    if session and tool in _EDIT_TOOLS and is_gated_edit(str(file_path), cwd, session):
+    if (
+        session
+        and tool in _EDIT_TOOLS
+        and is_gated_edit(str(file_path), cwd, session, project or cwd)
+    ):
         return _EDIT
     return None
 
@@ -790,7 +858,11 @@ def main() -> int:
         return 1
     try:
         found = decide(
-            tool, arguments, cwd, session if isinstance(session, str) and session else None
+            tool,
+            arguments,
+            cwd,
+            session if isinstance(session, str) and session else None,
+            os.environ.get("CLAUDE_PROJECT_DIR") or None,
         )
     except Exception as error:  # noqa: BLE001
         sys.stderr.write(f"gate_raw_commands: failed, so the call goes through: {error!r}\n")

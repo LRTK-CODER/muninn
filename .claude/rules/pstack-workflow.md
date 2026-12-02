@@ -44,12 +44,12 @@ interrogate reviewers: opus high, sonnet high
 
 기능 하나는 아래 순서로 만든다.
 
-0. **설계.** `brainstorming` 스킬(`.claude/skills/brainstorming/`)로 최소 버전의 설계 문서를 쓴다. 자동 진행에서는 Claude가 정하고, 사용자가 묻고 하라고 한 일에서는 사용자가 승인한다. 정해진 결정은 구현 전에 결정 파일로 남긴다(`decisions.md`).
-   - 이 스킬은 Superpowers 7.0.2의 brainstorming을 복사해 끝부분만 pstack으로 넘기게 고친 것이다. Superpowers 플러그인은 이 프로젝트에서 꺼 두었다(`.claude/settings.json`).
-1. **쪼개기.** Claude가 Issue로 나누고 그 기능의 GitHub 마일스톤에 넣는다(`git-workflow.md`). Issue마다 `Done when`에 돌려서 확인할 수 있는 조건을 적는다.
-2. **시작.** Claude가 `start-pstack` 스킬(`.claude/skills/start-pstack/`)로 poteto-mode를 직접 연다(사용자, 2026-11-26). 세션마다 한 번이면 되고, 그 세션에서 다음 일로 넘어갈 때는 다시 열지 않는다. 사용자가 `/pstack:poteto-mode`를 입력한 세션에서는 부르지 않는다.
+0. **시작.** Claude가 `start-pstack` 스킬(`.claude/skills/start-pstack/`)로 poteto-mode를 직접 연다(사용자, 2026-11-26). 세션마다 한 번이면 되고, 그 세션에서 다음 일로 넘어갈 때는 다시 열지 않는다. 사용자가 `/pstack:poteto-mode`를 입력한 세션에서는 부르지 않는다. 이어서 `uv run python -m devgates.pstack open <playbook> --task "<사용자의 목표>"`로 playbook의 단계를 이 세션에 연다. 이 기록이 없으면 hook이 커밋, push, 저장소 파일의 수정, 문의 명령을 막고, 마지막 단계를 뺀 열린 단계가 있으면 `devgates.merge`가 막는다(결정 0079). 설계와 Issue도 이 뒤에 한다.
    - pstack 스킬 대부분은 Claude가 `Skill` 도구로 부르지 못하게 표시돼 있다(`disable-model-invocation`). Claude Code 문서에는 플러그인 스킬의 이 표시를 바꾸는 설정이 없다(2026-11-26에 확인). 그래서 pstack의 Claude Code 안내(`docs/harness/claude-code.md`)가 정한 대로 `SKILL.md`를 읽어서 따른다. poteto-mode가 가리키는 다른 pstack 스킬도 같은 방법으로 연다.
    - 프로세스 설계는 이 단계를 사용자가 입력한다고 적었다. 사용자가 2026-11-26에 Claude에게 위임하겠다며 pstack을 Claude가 쓸 수 있게 하자고 했다. 여는 방법과 이 문장은 Claude가 정했고, 사용자가 읽고 승인한 것은 아니다.
+1. **설계.** `brainstorming` 스킬(`.claude/skills/brainstorming/`)로 최소 버전의 설계 문서를 쓴다. 자동 진행에서는 Claude가 정하고, 사용자가 묻고 하라고 한 일에서는 사용자가 승인한다. 정해진 결정은 구현 전에 결정 파일로 남긴다(`decisions.md`).
+   - 이 스킬은 Superpowers 7.0.2의 brainstorming을 복사해 끝부분만 pstack으로 넘기게 고친 것이다. Superpowers 플러그인은 이 프로젝트에서 꺼 두었다(`.claude/settings.json`).
+2. **쪼개기.** Claude가 Issue로 나누고 그 기능의 GitHub 마일스톤에 넣는다(`git-workflow.md`). Issue마다 `Done when`에 돌려서 확인할 수 있는 조건을 적는다.
 3. **만들기.** 메인 세션(Opus)이 계획과 설계를 하고, Sonnet subagent가 구현한다. Issue 하나에 브랜치와 worktree 하나, PR 하나다.
    - 버그 수정과 리뷰 지적 수정은 실패하는 테스트를 먼저 따로 커밋하고, 그다음 커밋에서 고친다. 메인 세션은 첫 커밋을 꺼내 그 테스트가 실패하는지 직접 돌려 본다. 서브에이전트가 "먼저 실패했다"고 보고한 것은 증거로 치지 않는다(2026-11-27 회고). 제목이 `fix`인 PR은 머지 문이 이것을 직접 돌려 본다. 다른 PR의 리뷰 지적 수정은 메인 세션이 본다.
 4. **검증.** Claude가 직접 검증한다(테스트 실행, 앱 실행). 아래 "Codex 교차 리뷰" 기준에 해당하면 Codex 리뷰를 1회 돌린다.
