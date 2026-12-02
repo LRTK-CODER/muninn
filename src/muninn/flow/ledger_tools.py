@@ -412,11 +412,11 @@ class LedgerTools:
             return str(error)
         return None
 
-    def claim(self, names: Sequence[str], agent_id: str) -> list[str]:
+    def claim(self, names: Sequence[str], agent_id: str) -> list[PlannedUnit]:
         """Give planned units to a hunter: they become in_progress, owned by `agent_id`. Returns
-        their coverage IDs, in the order given. Nothing changes unless every name is a different
-        unit that is planned."""
-        claimed: list[str] = []
+        each unit as the change left it, in the order given. Nothing changes unless every name is a
+        different unit that is planned."""
+        claimed: list[PlannedUnit] = []
 
         def make(old: list[Unit], table: HandleTable) -> _Change:
             ids = [self._named(name, old, table)[0] for name in names]
@@ -440,7 +440,10 @@ class LedgerTools:
                 }
                 for coverage_id in ids
             }
-            claimed.extend(ids)
+            claimed.extend(
+                PlannedUnit(coverage_id, table.handle(coverage_id) or "?", given[coverage_id])
+                for coverage_id in ids
+            )
             return _Change(_replaced(old, given), table, "")
 
         self._change_ledger(make)

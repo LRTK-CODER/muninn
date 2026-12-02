@@ -94,6 +94,16 @@ class Folders:
         _, sandbox, inside = self._split(path)
         return sandbox.is_directory(inside)
 
+    def names_same_file(self, path: str, other: str) -> bool:
+        """Whether the two paths name the same file, under any spelling of either. A path that
+        names none of the roots names no file."""
+        try:
+            roots = [self._split(name) for name in (path, other)]
+        except SandboxError:
+            return False
+        first, second = ((root.host.resolve() / inside).resolve() for root, _, inside in roots)
+        return first.parent == second.parent and first.name.casefold() == second.name.casefold()
+
     def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
         _, sandbox, inside = self._split(path)
         return sandbox.read_file(inside, start_line, end_line)

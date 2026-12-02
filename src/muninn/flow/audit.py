@@ -76,7 +76,14 @@ from muninn.flow.folders import (
     read_tools,
     write_tools,
 )
-from muninn.flow.hunters import HUNTER, NO_UNITS_FOR_SPAWN, Hunters, refuse_units
+from muninn.flow.hunters import (
+    HUNTER,
+    LEDGER_LEFT_OUT,
+    NO_UNITS_FOR_SPAWN,
+    Hunters,
+    refuse_units,
+    unit_block,
+)
 from muninn.flow.hunting import (
     DECLINED_HUNTER,
     HuntingTime,
@@ -86,7 +93,7 @@ from muninn.flow.hunting import (
     status_after_the_critic,
     status_after_the_limit,
 )
-from muninn.flow.ledger_tools import KEPT_FILES, GivenUnit, LedgerTools
+from muninn.flow.ledger_tools import KEPT_FILES, LEDGER_PATH, GivenUnit, LedgerTools
 from muninn.flow.ports import (
     AgentConversation,
     AgentEngine,
@@ -1113,7 +1120,7 @@ class _Subagents:
                 failed=True,
             )
         try:
-            attached = attached_text(self._attachable, attachments)
+            attached = self._attached(attachments, for_units=bool(units))
         except (SandboxError, ValueError) as error:
             return _Spawned(f"error: no sub-agent started: {error}", failed=True)
         except OSError as error:
@@ -1125,11 +1132,14 @@ class _Subagents:
             if agent_id is not None and (taken := self._taken(agent_id, picked=picked)) is not None:
                 return taken
             given = None
+            message = prompt + attached.text
             if units and self._ledger is not None and agent_id is not None:
                 try:
-                    given = _Given(agent_id, tuple(self._ledger.claim(units, agent_id)))
+                    claimed = self._ledger.claim(units, agent_id)
                 except ValueError as error:
                     return _Spawned(f"error: no sub-agent started: {error}", failed=True)
+                given = _Given(agent_id, tuple(unit.coverage_id for unit in claimed))
+                message += "".join(f"\n\n{unit_block(unit)}" for unit in claimed)
             self.started += 1
             number = self.started
             if agent_id is not None:
@@ -1138,7 +1148,7 @@ class _Subagents:
         return self._work(
             _Start(
                 role,
-                prompt + attached.text,
+                message,
                 attached.notes,
                 number,
                 agent_id,
@@ -1462,17 +1472,32 @@ class _Subagents:
             defer_declined=True,
         )
 
-    def attach(self, attachments: Sequence[Attachment]) -> Attached:
+    def attach(self, attachments: Sequence[Attachment], *, for_units: bool = False) -> Attached:
         """The text of the attachments, for a call that starts several sub-agents with one prompt.
-        Raises ValueError, which the tool reports, for an attachment muninn cannot attach."""
+        With `for_units`, the coverage ledger is left out and a note says so. Raises ValueError,
+        which the tool reports, for an attachment muninn cannot attach."""
         try:
-            return attached_text(self._attachable, attachments)
+            return self._attached(attachments, for_units=for_units)
         except (SandboxError, ValueError) as error:
             raise ValueError(f"no sub-agent started: {error}") from error
         except OSError as error:
             raise ValueError(
                 f"no sub-agent started: an attachment cannot be read: {error.strerror}"
             ) from error
+
+    def _attached(self, attachments: Sequence[Attachment], *, for_units: bool) -> Attached:
+        """The text of the attachments. A sub-agent that is given units is not sent the coverage
+        ledger, because muninn adds its units to its message: the ledger is left out, with a note
+        in the text for the main agent."""
+        kept = [
+            attachment
+            for attachment in attachments
+            if not for_units or not self._attachable.names_same_file(attachment.path, LEDGER_PATH)
+        ]
+        attached = attached_text(self._attachable, kept)
+        if len(kept) == len(attachments):
+            return attached
+        return Attached(attached.text, (LEDGER_LEFT_OUT, *attached.notes))
 
     def start_verifier(
         self, role: SubagentRole, message: str, agent_id: str, check: ReplyCheck
