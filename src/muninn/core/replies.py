@@ -180,11 +180,12 @@ def _is_unicode_text(text: str) -> bool:
 
 def _excerpt(text: str) -> str:
     """The text when it fits in LEDGER_RESULT_CHARACTERS, else its start and a mark that says it
-    was cut. The validator counts U+FEFF as whitespace at an edge, so the start drops it too."""
+    was cut. The validator counts U+FEFF as whitespace at an edge, so the start drops it too. A
+    start with nothing left is not marked: the text stays whole, for the validator to judge."""
     if _units(text) <= LEDGER_RESULT_CHARACTERS:
         return text.strip()
-    start = _cut(text, LEDGER_RESULT_CHARACTERS - len(CUT_MARK))
-    return start.strip(_EDGE_SPACE).strip() + CUT_MARK
+    start = _cut(text, LEDGER_RESULT_CHARACTERS - len(CUT_MARK)).strip(_EDGE_SPACE).strip()
+    return start + CUT_MARK if start else text
 
 
 def _union_of_paths(checks: Sequence[Any]) -> list[str]:
