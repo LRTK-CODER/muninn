@@ -1,7 +1,10 @@
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from devgates import pstack
 from devgates.merge_records import RecordError
 from devgates.pstack import Record, Step, load_record, unfinished
 from gates.pstack_support import record_file, write_record
@@ -43,3 +46,37 @@ def test_a_file_that_is_not_a_record_is_an_error_not_an_empty_record(gates_home:
 
     with pytest.raises(RecordError):
         load_record("session-a")
+
+
+def test_two_marks_made_at_the_same_time_are_both_kept(
+    gates_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_record(gates_home, "session-a", [None, None, None])
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-a")
+    save = pstack.save_record
+
+    def slow_save(found: Record) -> None:
+        time.sleep(0.3)
+        save(found)
+
+    monkeypatch.setattr(pstack, "save_record", slow_save)
+    errors: list[BaseException] = []
+
+    def mark(number: int) -> None:
+        try:
+            pstack.mark_step(number, "done", f"note {number}")
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=mark, args=(1,))
+    second = threading.Thread(target=mark, args=(2,))
+    first.start()
+    time.sleep(0.1)
+    second.start()
+    first.join()
+    second.join()
+
+    assert errors == []
+    kept = load_record("session-a")
+    assert kept is not None
+    assert [step.mark for step in kept.steps] == ["done", "done", None]

@@ -25,6 +25,12 @@ REFUSED_WITHOUT_A_RECORD = [
     "/usr/bin/git push",
     "python -m devgates.post --source f.txt -- issue comment 5 --body-file m.md",
     "python3 -m devgates.merge 5",
+    "python -mdevgates.merge 5",
+    "python3 -mdevgates.post --source f.txt -- issue comment 5 --body-file m.md",
+    "python -Im devgates.round start name --checkout /x",
+    "python -W error -m devgates.merge 5",
+    "git --config-env user.name=NAME commit -m x",
+    "git --config-env=user.name=NAME push",
     "python -u -m devgates.merge 5 -- --delete-branch",
     "python -m devgates.round freeze rule.md",
     "python -m devgates.round start name --checkout /x",
@@ -98,14 +104,19 @@ def call(
     cwd: Path,
     session: str | None = SESSION,
     python: str = sys.executable,
+    project: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     payload: dict[str, Any] = {"tool_name": tool, "tool_input": arguments, "cwd": str(cwd)}
     if session is not None:
         payload["session_id"] = session
+    environment = hook_environment()
+    environment.pop("CLAUDE_PROJECT_DIR", None)
+    if project is not None:
+        environment["CLAUDE_PROJECT_DIR"] = str(project)
     return subprocess.run(  # noqa: S603
         [python, str(HOOK)],
         input=json.dumps(payload),
-        env=hook_environment(),
+        env=environment,
         capture_output=True,
         text=True,
         check=False,
@@ -113,9 +124,9 @@ def call(
 
 
 def bash(
-    command: str, cwd: Path, session: str | None = SESSION
+    command: str, cwd: Path, session: str | None = SESSION, project: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    return call("Bash", {"command": command}, cwd, session)
+    return call("Bash", {"command": command}, cwd, session, project=project)
 
 
 @pytest.mark.parametrize("command", REFUSED_WITHOUT_A_RECORD)
@@ -208,7 +219,9 @@ def test_a_call_with_no_session_id_is_let_through(place: Place) -> None:
     assert result.returncode == 0
 
 
-def test_a_call_from_a_folder_with_no_repository_is_let_through(place: Place) -> None:
+def test_a_call_from_a_folder_with_no_repository_and_no_project_folder_is_let_through(
+    place: Place,
+) -> None:
     assert bash("git commit -m x", place.elsewhere).returncode == 0
     result = call("Edit", {"file_path": str(place.repo.path / "src" / "x.py")}, place.elsewhere)
     assert result.returncode == 0
@@ -384,6 +397,7 @@ def test_no_environment_variable_turns_the_session_gate_off(place: Place) -> Non
         "DEVGATES_HOOK": "off",
         "DEVGATES_HOME": str(place.elsewhere),
         "CLAUDE_CODE_SESSION_ID": "another",
+        "CLAUDE_PROJECT_DIR": str(place.repo.path),
     }
 
     result = subprocess.run(  # noqa: S603
@@ -396,3 +410,151 @@ def test_no_environment_variable_turns_the_session_gate_off(place: Place) -> Non
     )
 
     assert result.returncode == BLOCKED
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
+@pytest.mark.parametrize("where", ["repo", "inside", "beside"])
+def test_an_edit_from_a_folder_outside_git_is_refused_when_the_file_is_in_the_project(
+    place: Place, tool: str, where: str
+) -> None:
+    root = {"repo": place.repo.path, "inside": place.inside, "beside": place.beside}[where]
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+
+    result = call(tool, {key: str(root / "src" / "a.py")}, place.elsewhere, project=place.repo.path)
+
+    assert result.returncode == BLOCKED, (tool, where, result.stderr)
+    assert "devgates.pstack open" in result.stderr
+
+
+def test_a_relative_path_is_read_against_the_folder_of_the_call(place: Place) -> None:
+    relative = Path("..") / place.repo.path.name / "src" / "a.py"
+
+    refused = call("Edit", {"file_path": str(relative)}, place.elsewhere, project=place.repo.path)
+    other = Path("..") / place.other.path.name / "src" / "a.py"
+    let_through = call("Edit", {"file_path": str(other)}, place.elsewhere, project=place.repo.path)
+
+    assert refused.returncode == BLOCKED, refused.stderr
+    assert let_through.returncode == 0, let_through.stderr
+
+
+def test_an_edit_from_outside_git_is_let_through_with_a_record_a_note_or_another_repository(
+    place: Place,
+) -> None:
+    project = place.repo.path
+    place.open_pstack()
+    with_a_record = call(
+        "Edit", {"file_path": str(project / "src" / "a.py")}, place.elsewhere, project=project
+    )
+    shutil.rmtree(project / ".audit")
+    note = call(
+        "Write", {"file_path": str(project / ".audit" / "n.md")}, place.elsewhere, project=project
+    )
+    handoff = call(
+        "Write",
+        {"file_path": str(project / "docs" / "handoff" / "n.md")},
+        place.elsewhere,
+        project=project,
+    )
+    another = call(
+        "Write",
+        {"file_path": str(place.other.path / "src" / "a.py")},
+        place.elsewhere,
+        project=project,
+    )
+    outside = call(
+        "Write", {"file_path": str(place.elsewhere / "a.py")}, place.elsewhere, project=project
+    )
+
+    for result in (with_a_record, note, handoff, another, outside):
+        assert result.returncode == 0, result.stderr
+
+
+def test_the_project_folder_names_the_repository_when_the_call_runs_in_another_one(
+    place: Place,
+) -> None:
+    result = call(
+        "Edit",
+        {"file_path": str(place.repo.path / "src" / "a.py")},
+        place.other.path,
+        project=place.repo.path,
+    )
+
+    assert result.returncode == BLOCKED, result.stderr
+
+
+def test_a_project_folder_that_is_a_worktree_names_the_main_checkout_for_the_record(
+    place: Place,
+) -> None:
+    place.open_pstack()
+
+    result = call(
+        "Edit",
+        {"file_path": str(place.beside / "src" / "a.py")},
+        place.elsewhere,
+        project=place.inside,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("target", ["repo", "inside", "beside"])
+@pytest.mark.parametrize("verb", ["commit -m x", "push origin feat/x"])
+def test_git_with_a_folder_option_is_judged_against_the_repository_of_that_folder(
+    place: Place, target: str, verb: str
+) -> None:
+    folder = {"repo": place.repo.path, "inside": place.inside, "beside": place.beside}[target]
+    command = f"git -C {folder} {verb}"
+
+    refused = bash(command, place.elsewhere, project=place.repo.path)
+    place.open_pstack()
+    allowed = bash(command, place.elsewhere, project=place.repo.path)
+
+    assert refused.returncode == BLOCKED, refused.stderr
+    assert "devgates.pstack open" in refused.stderr
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_git_with_a_relative_folder_option_is_read_against_the_folder_of_the_call(
+    place: Place,
+) -> None:
+    command = f"git -C ../{place.repo.path.name} commit -m x"
+
+    result = bash(command, place.elsewhere, project=place.repo.path)
+
+    assert result.returncode == BLOCKED, result.stderr
+
+
+def test_git_aimed_at_a_folder_that_cannot_be_placed_is_judged_against_the_project(
+    place: Place,
+) -> None:
+    command = f"git -C {place.elsewhere / 'missing'} commit -m x"
+
+    refused = bash(command, place.elsewhere, project=place.repo.path)
+    place.open_pstack()
+    allowed = bash(command, place.elsewhere, project=place.repo.path)
+
+    assert refused.returncode == BLOCKED, refused.stderr
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_a_shipping_command_from_a_folder_outside_git_is_judged_against_the_project(
+    place: Place,
+) -> None:
+    command = "python3 -m devgates.merge 5"
+
+    refused = bash(command, place.elsewhere, project=place.repo.path)
+    place.open_pstack()
+    allowed = bash(command, place.elsewhere, project=place.repo.path)
+
+    assert refused.returncode == BLOCKED, refused.stderr
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_git_in_another_repository_is_not_judged_by_the_record_of_the_project(
+    place: Place,
+) -> None:
+    command = f"git -C {place.other.path} commit -m x"
+
+    result = bash(command, place.repo.path, project=place.repo.path)
+
+    assert result.returncode == 0, result.stderr

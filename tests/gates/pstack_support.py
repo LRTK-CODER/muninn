@@ -71,7 +71,7 @@ class PstackWorld:
         )
 
     def run(
-        self, *arguments: str, session: str | None = "session-a"
+        self, *arguments: str, session: str | None = "session-a", cwd: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
         environment = {
             **os.environ,
@@ -83,7 +83,7 @@ class PstackWorld:
             environment[SESSION_VARIABLE] = session
         return subprocess.run(
             [sys.executable, "-m", "devgates.pstack", *arguments],
-            cwd=self.repo.path,
+            cwd=cwd or self.repo.path,
             env=environment,
             capture_output=True,
             text=True,
