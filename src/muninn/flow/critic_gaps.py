@@ -10,7 +10,6 @@ from muninn.flow.folders import reply_tool
 from muninn.flow.ledger_tools import LedgerTools
 
 GAP_WORDS = ("surface", "boundary", "subsystem", "attack_class")
-DECLINE_TOOL = "decline_gap"
 
 type GapKey = tuple[str, str, str, str]
 
