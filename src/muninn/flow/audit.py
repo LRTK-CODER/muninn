@@ -1961,6 +1961,8 @@ class _StopGate:
     ) -> AuditCheck:
         if check.run_status != "complete":
             return check
+        if self._gaps is not None:
+            self._gaps.send([])
         check = self._send(_critic_last_message(reply, self._rounds))
         if check.run_status == "complete":
             raise AuditOutputRefusedError(

@@ -107,7 +107,7 @@ class CriticGaps:
         declined = self.declined()
         if not declined:
             return ""
-        listed = json.dumps([gap.model_dump() for gap in declined], indent=2, ensure_ascii=False)
+        listed = json.dumps([gap.model_dump() for gap in declined], indent=2)
         return (
             "The main agent declined these missing units of an earlier critic as covered by the "
             f"units of the ledger in covered_by:\n{listed}\nmuninn counts a missing unit with the "
