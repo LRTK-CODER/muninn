@@ -299,6 +299,45 @@ def test_summarizer_calls_are_reported_as_summarization_of_the_same_conversation
     assert any("SUMMARY of the echoes" in message.text for message in later)
 
 
+def summaries_made_with(
+    model_trigger: int | None, engine_trigger: int
+) -> tuple[str, int, ScriptedChatModel]:
+    model = summarizing_model()
+    chat_model = ChatModel(model=model, billing=Billing.API, summary_trigger_tokens=model_trigger)
+    engine = LangChainAgentEngine(summary_trigger_tokens=engine_trigger, summary_kept_messages=2)
+    recorder = Recorder()
+
+    reply = engine.open(AgentSpec("main", chat_model, INSTRUCTIONS, [echo_tool()]), recorder).send(
+        "Echo four words."
+    )
+
+    return reply, recorder.count("starting", CallSource.SUMMARIZATION), model
+
+
+def test_a_model_that_names_a_later_trigger_than_the_engine_is_not_summarized_below_it() -> None:
+    reply, summaries, model = summaries_made_with(model_trigger=10_000_000, engine_trigger=1)
+
+    assert reply == "finished"
+    assert summaries == 0, "the engine's own trigger was used although the model names one"
+    assert not any(is_summary_request(request.messages) for request in model.requests)
+
+
+def test_a_model_that_names_a_trigger_is_summarized_above_it_when_the_engine_waits_longer() -> None:
+    reply, summaries, model = summaries_made_with(model_trigger=1, engine_trigger=10_000_000)
+
+    assert reply == "finished"
+    assert summaries > 0, "the model's trigger was not used"
+    assert any(is_summary_request(request.messages) for request in model.requests)
+
+
+def test_a_model_that_names_no_trigger_is_summarized_at_the_engines_own() -> None:
+    _, summaries, _ = summaries_made_with(model_trigger=None, engine_trigger=1)
+    _, none_made, _ = summaries_made_with(model_trigger=None, engine_trigger=10_000_000)
+
+    assert summaries > 0
+    assert none_made == 0
+
+
 def test_a_refused_summarizer_call_stops_the_conversation_without_a_second_try() -> None:
     model = summarizing_model()
     recorder = Recorder(refuse=lambda conversation, source: source is CallSource.SUMMARIZATION)

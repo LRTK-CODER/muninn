@@ -83,6 +83,14 @@ def test_the_model_reports_api_billing_and_no_subscription_usage(name: str) -> N
     assert chat.usage() is None
 
 
+def test_an_anthropic_model_names_a_summary_trigger_of_400000_and_an_openai_model_none() -> None:
+    anthropic = provider_for("anthropic").chat_model(ModelSpec.parse("anthropic:some-model"))
+    openai = provider_for("openai").chat_model(ModelSpec.parse("openai:some-model"))
+
+    assert anthropic.summary_trigger_tokens == 400_000
+    assert openai.summary_trigger_tokens is None
+
+
 @pytest.mark.parametrize("name", ["anthropic", "openai"])
 def test_a_missing_key_names_both_ways_to_give_one_before_any_request(
     name: str, tmp_path: Path
