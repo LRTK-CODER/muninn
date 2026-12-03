@@ -69,6 +69,7 @@ ADDED_LABEL_CHARACTERS = 60
 MAX_REASON_CHARACTERS = 300
 MAX_REPORTED_CHARACTERS = 20_000
 MAX_SHOWN_FINGERPRINTS = 5
+COVERING = ("covered", "candidate")
 _VALIDATOR_ERROR = re.compile(r"^ERROR: (?:\$\[\d+\]\.)?(.*)$", re.MULTILINE)
 
 _KEPT = (
@@ -230,6 +231,33 @@ class LedgerTools:
         """The fingerprints whose verifier this verifier tool started and the API declined."""
         with self._declined_lock:
             return frozenset(self._declined_verifiers.get(tool, ()))
+
+    def covering(self, names: Sequence[str]) -> list[str]:
+        """The coverage IDs of the units these handles or coverage IDs name, each covered or a
+        candidate. Raises ValueError with a line for each name that is neither."""
+        if not names:
+            raise ValueError("name at least one unit that covers the gap")
+        units = self._units(self._read(LEDGER_FILE))
+        table = self._table().with_units(units)
+        found: list[str] = []
+        problems: list[str] = []
+        for name in names:
+            try:
+                coverage_id, handle = self._named(name, units, table)
+            except ValueError as error:
+                problems.append(str(error))
+                continue
+            status = _one(units, coverage_id).get("status")
+            if status in COVERING:
+                found.append(coverage_id)
+            else:
+                problems.append(f"{handle} is {status}")
+        if problems:
+            raise ValueError(
+                "; ".join(problems) + "; a gap is declined only with units that are covered or "
+                "candidate"
+            )
+        return found
 
     def add_units(self, units: list[NewUnit]) -> str:
         if not units:

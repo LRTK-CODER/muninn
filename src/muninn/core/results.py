@@ -724,15 +724,31 @@ def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
+class DeclinedGap(BaseModel):
+    """A missing unit of muninn's final coverage critic that the main agent declined as already
+    covered: the four words that name it, the coverage IDs of the units that cover it, and why."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    surface: str
+    boundary: str
+    subsystem: str
+    attack_class: str
+    covered_by: list[str]
+    reason: str
+
+
 class CoverageCritic(BaseModel):
     """What muninn's final coverage critic did: how many times muninn sent its list back to the
-    main agent, and what its last reply named."""
+    main agent, what its last reply named apart from the gaps the main agent had declined, and
+    those declined gaps."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     corrections: int = Field(ge=0)
     missing_units: int = Field(ge=0)
     reassign_ids: int = Field(ge=0)
+    declined: list[DeclinedGap] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @property
     def named(self) -> str:

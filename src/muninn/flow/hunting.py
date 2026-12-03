@@ -148,7 +148,8 @@ def status_after_the_critic(
     """The status and the reason an audit ends with once the hunting time and the declines have
     had their say. A `complete` audit whose final coverage critic's last reply named missing units
     or units to reassign, and that muninn did not send back because the hunting time was over,
-    ends as incomplete with `reason_when_named`. Every other state is kept."""
+    ends as incomplete with `reason_when_named`. A missing unit that repeats a gap the main agent
+    declined is not named. Every other state is kept."""
     if status == "complete" and critic_unsent:
         return "incomplete", reason_when_named
     return status, reason
