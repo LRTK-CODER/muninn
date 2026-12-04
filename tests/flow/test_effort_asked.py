@@ -10,7 +10,7 @@ from test_running_audit_nodes import env as audit_env
 from demo import SCHEMAS
 from fakes import FakeProvider, provider_for
 from muninn.core.errors import ModelUnavailableError
-from muninn.core.flow import Flow, ModelSpec, load_flow
+from muninn.core.flow import AuditNode, Flow, ModelSpec, load_flow
 from muninn.core.models import RunStatus
 from muninn.flow.ports import ChatModel
 
@@ -112,6 +112,7 @@ def test_only_the_node_effort_counts_when_its_model_spec_carries_one(audit_env: 
     provider = Recording(provider_for(audit_env.model))
     flow = audit_env.flow(subagent_model="codex:scripted-sub")
     [node] = flow.nodes
+    assert isinstance(node, AuditNode)
     carried = node.model_copy(
         update={
             "model": node.model.model_copy(update={"effort": "high"}),
