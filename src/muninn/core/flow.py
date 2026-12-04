@@ -30,6 +30,8 @@ MAX_CRITIC_ROUNDS = 5
 NODE_KINDS = ("agent", "tool", "audit")
 TEXT_FILES = {"agent": "prompt", "audit": "task"}
 
+type Effort = Literal["low", "medium", "high", "xhigh"]
+
 BUNDLED_FLOWS = Path(__file__).resolve().parents[1] / "flows"
 
 _NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -51,6 +53,7 @@ class ModelSpec(BaseModel):
 
     provider: str
     name: str
+    effort: Effort | None = None
 
     @classmethod
     def parse(cls, value: str) -> Self:
@@ -75,6 +78,7 @@ class AgentNode(BaseModel):
     tools: list[Literal["list_files", "read_file", "grep"]] = Field(default_factory=list)
     output: str
     model: Annotated[str, AfterValidator(_model_spec)] | None = None
+    effort: Effort | None = Field(default=None, exclude_if=lambda value: value is None)
     repeat: int = Field(
         default=1, strict=True, ge=1, le=MAX_REPEAT, exclude_if=lambda value: value == 1
     )
@@ -132,6 +136,8 @@ class AuditNode(BaseModel):
     """A main agent that follows a bundled skill and starts read-only sub-agents.
 
     `task` holds the text of the task file the flow file names, and `skill` the skill it names.
+    `effort` is the reasoning effort muninn asks the model for, on the main agent and on its
+    sub-agents. Without it each provider keeps its own default.
     `critic_rounds` is how many times muninn sends an audit back to the main agent after its own
     final coverage critic did not accept the coverage. With 0, muninn runs no critic.
     `bookkeeping` says who keeps coverage-ledger.json and findings.json: the main agent, which
@@ -149,6 +155,7 @@ class AuditNode(BaseModel):
     id: Annotated[str, AfterValidator(_node_id)]
     kind: Literal["audit"]
     model: ModelSpecText
+    effort: Effort | None = Field(default=None, exclude_if=lambda value: value is None)
     skill: SkillRef
     task: str
     max_subagents: int = Field(default=4, strict=True, ge=1, le=MAX_SUBAGENTS)

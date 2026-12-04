@@ -811,6 +811,7 @@ class Engine:
         self.skill_scripts(folder).prepare()
 
     def _resolve(self, node: AgentNode | AuditNode, model: ModelSpec) -> Resolved:
+        model = model.model_copy(update={"effort": node.effort})
         price = self.prices.get(model.name)
         if price is None:
             raise ModelUnavailableError(

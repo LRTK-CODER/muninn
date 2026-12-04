@@ -248,6 +248,7 @@ class CodexProvider:
                 openai_proxy=None,
                 max_retries=0,
                 include=["reasoning.encrypted_content"],
+                reasoning_effort=spec.effort,
             )
         return ChatModel(
             model=model, billing=Billing.SUBSCRIPTION, usage=lambda: self.recorder.latest
