@@ -106,3 +106,21 @@ def test_a_node_with_an_effort_on_a_model_the_provider_cannot_serve_still_fails_
         )
 
     assert provider.seen() == [("codex:scripted", "high")]
+
+
+def test_only_the_node_effort_counts_when_its_model_spec_carries_one(audit_env: AuditEnv) -> None:
+    provider = Recording(provider_for(audit_env.model))
+    flow = audit_env.flow(subagent_model="codex:scripted-sub")
+    [node] = flow.nodes
+    carried = node.model_copy(
+        update={
+            "model": node.model.model_copy(update={"effort": "high"}),
+            "subagent_model": ModelSpec(provider="codex", name="scripted-sub", effort="high"),
+        }
+    )
+
+    audit_env.engine(provider=provider).start(
+        audit_env.project, flow.model_copy(update={"nodes": [carried]})
+    )
+
+    assert provider.seen() == [("codex:scripted", None), ("codex:scripted-sub", None)]
