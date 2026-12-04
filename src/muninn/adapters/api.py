@@ -21,7 +21,7 @@ from pydantic import SecretStr
 from muninn.adapters.api_keys import find_api_key
 from muninn.adapters.model_retry import ResponseFailedError
 from muninn.core.errors import LoginError, ModelCallError, ModelUnavailableError, UsageLimitError
-from muninn.core.flow import ModelSpec
+from muninn.core.flow import Effort, ModelSpec
 from muninn.core.models import Billing
 from muninn.flow.failed_calls import ModelDeclinedError
 from muninn.flow.ports import ChatModel, StructuredOutput
@@ -237,7 +237,7 @@ class ApiChatOpenAI(ChatOpenAI):
             raise
 
 
-def _anthropic(name: str, key: str, base_url: str | None) -> BaseChatModel:
+def _anthropic(name: str, key: str, base_url: str | None, effort: Effort | None) -> BaseChatModel:
     return ApiChatAnthropic(
         model_name=name,
         stop=None,
@@ -245,14 +245,15 @@ def _anthropic(name: str, key: str, base_url: str | None) -> BaseChatModel:
         base_url=base_url,
         max_retries=0,
         timeout=DEFAULT_TIMEOUT,
-        output_config={"effort": "medium"},
+        output_config={"effort": effort or "medium"},
         model_kwargs={"cache_control": {"type": "ephemeral"}},
     )
 
 
-def _openai(name: str, key: str, base_url: str | None) -> BaseChatModel:
+def _openai(name: str, key: str, base_url: str | None, effort: Effort | None) -> BaseChatModel:
     return ApiChatOpenAI(
         model=name,
+        reasoning_effort=effort,
         api_key=SecretStr(key),
         base_url=base_url,
         max_retries=0,
@@ -264,7 +265,7 @@ def _openai(name: str, key: str, base_url: str | None) -> BaseChatModel:
 @dataclass(frozen=True, slots=True)
 class ApiKind:
     key_variable: str
-    build: Callable[[str, str, str | None], BaseChatModel]
+    build: Callable[[str, str, str | None, Effort | None], BaseChatModel]
     structured_output: StructuredOutput
     million_token_models: frozenset[str] = frozenset()
 
@@ -330,7 +331,7 @@ class ApiProvider:
                 f"or run `muninn auth login {self.provider}`"
             )
         return ChatModel(
-            model=kind.build(spec.name, found.value, self.base_url),
+            model=kind.build(spec.name, found.value, self.base_url, spec.effort),
             billing=Billing.API,
             structured_output=kind.structured_output,
             summary_trigger_tokens=(
