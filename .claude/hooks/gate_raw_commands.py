@@ -287,6 +287,10 @@ def api_option(args: Sequence[str], index: int) -> tuple[str, str, int]:
     return (kind, attached, 1) if attached else (kind, following, 2)
 
 
+def matches_full_command_line(args: list[str]) -> bool:
+    return has_option(args, ("--full",), "f", "FGMNPTUdgstu")
+
+
 def writes_through_api(args: list[str]) -> bool:
     path = ""
     method = ""
@@ -337,6 +341,10 @@ _API = (
     "the text to a file, and name the files its numbers come from with `--source <evidence "
     "file>`), and a merge through `uv run python -m devgates.merge <PR>` (decision 0067). "
     "Milestones are let through."
+)
+_WAIT = (
+    "Such a wait matches its own shell, whose command line holds the text it looks for, and never "
+    "ends; wait for a file the job writes when it ends (`until [ -f <file> ]; do sleep 30; done`)."
 )
 _CAP = "There is no command to use instead: the spending cap is the owner's to set."
 
@@ -394,6 +402,20 @@ TABLE: tuple[RawCommand, ...] = (
         "carries a comment and posts it without the check",
         _CLOSE,
         carries_comment,
+    ),
+    *_entries(
+        "pgrep",
+        [()],
+        "matches the full command line",
+        _WAIT,
+        matches_full_command_line,
+    ),
+    *_entries(
+        "pkill",
+        [()],
+        "matches the full command line",
+        _WAIT,
+        matches_full_command_line,
     ),
     *_entries("gh", [("pr", "merge")], "merges without the check", _MERGE),
     *_entries("gh", [("api",)], "writes to GitHub without the check", _API, writes_through_api),
