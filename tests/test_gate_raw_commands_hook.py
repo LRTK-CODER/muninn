@@ -18,6 +18,7 @@ BLOCKED = 2
 ROUND = "devgates.round"
 POST = "devgates.post"
 MERGE = "devgates.merge"
+WAIT = "wait for a file the job writes when it ends"
 
 RAW_COMMANDS = {
     ROUND: [
@@ -56,6 +57,20 @@ RAW_COMMANDS = {
         "gh api repos/o/r/issues -fbody=x",
     ],
     MERGE: ["gh pr merge 5", "gh pr merge 5 --squash --delete-branch"],
+    WAIT: [
+        'pgrep -f "devgates.checks"',
+        'while pgrep -f "devgates.checks" >/dev/null; do sleep 20; done',
+        "until ! pgrep -f devgates.checks > /dev/null; do sleep 5; done",
+        "pgrep --full foo",
+        "pgrep -fl foo",
+        "pgrep -lf foo",
+        "pgrep -af foo",
+        "pgrep -u lrtk -f foo",
+        "pkill -f foo",
+        "pkill --full foo",
+        "pkill -9 -f foo",
+        "pkill -KILL -f foo",
+    ],
 }
 REFUSED = [(command, named) for named, commands in RAW_COMMANDS.items() for command in commands]
 
@@ -192,6 +207,16 @@ ALLOWED = [
     "uv run ruff check",
     "uv run mypy --strict",
     "uv sync",
+    "pgrep codex",
+    "pgrep -l codex",
+    "pgrep -x codex",
+    "pgrep -u lrtk codex",
+    "pgrep -F run.pid",
+    "pkill codex",
+    "pkill -9 codex",
+    "until [ -f run.done ]; do sleep 30; done",
+    'echo "pgrep -f foo"',
+    "grep -rn 'pgrep -f' .claude",
     "git commit -m 'docs: the hook refuses muninn run start and gh pr merge'",
     'git commit -m "x" -m "muninn run start vampi"',
     "git push origin feat/x",
