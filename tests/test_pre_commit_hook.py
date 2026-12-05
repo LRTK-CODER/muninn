@@ -42,7 +42,12 @@ def environment() -> dict[str, str]:
         if not name.startswith("GIT_") and name != "VIRTUAL_ENV"
     }
     tools = str(Path(sys.executable).parent)
-    return {**kept, "PATH": os.pathsep.join((tools, kept.get("PATH", "")))}
+    return {
+        **kept,
+        "PATH": os.pathsep.join((tools, kept.get("PATH", ""))),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
 
 
 def git(folder: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -137,3 +142,16 @@ def test_a_commit_on_main_is_still_refused(work_tree: Path) -> None:
     assert result.returncode != 0
     assert "do not commit on main" in result.stderr, result.stderr
     assert head(work_tree) == before, "a commit was made"
+
+
+def test_a_staged_python_file_with_unstaged_edits_is_not_committed(work_tree: Path) -> None:
+    before = head(work_tree)
+    (work_tree / "pkg" / "fine.py").write_text("VALUE = 1\n")
+    git(work_tree, "add", "pkg/fine.py")
+    (work_tree / "pkg" / "fine.py").write_text("VALUE = 2\n")
+
+    result = git(work_tree, "commit", "-q", "-m", "feat: change")
+
+    assert result.returncode != 0
+    assert "unstaged" in result.stderr
+    assert head(work_tree) == before
