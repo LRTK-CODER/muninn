@@ -4,6 +4,23 @@ if [ "$branch" = "main" ] && git rev-parse --verify -q HEAD >/dev/null; then
   echo "pre-commit: do not commit on main. Create a branch: git switch -c type/short-description" >&2
   exit 1
 fi
+if git diff --cached --name-only -z | tr '\0' '\n' | grep -q '\.py$'; then
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "pre-commit: uv is not installed, so ruff and mypy cannot run." >&2
+    exit 1
+  fi
+  cd "$(git rev-parse --show-toplevel)" || exit 1
+  failed=0
+  for check in "ruff check" "ruff format --check" "mypy --strict"; do
+    # shellcheck disable=SC2086
+    if ! output=$(uv run $check 2>&1); then
+      printf 'pre-commit: `%s` failed, so nothing was committed. Fix it and stage the result.\n%s\n' \
+        "$check" "$output" >&2
+      failed=1
+    fi
+  done
+  [ "$failed" = 0 ] || exit 1
+fi
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-commit: gitleaks is not installed. Install it with 'brew install gitleaks'." >&2
   exit 1
