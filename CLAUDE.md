@@ -105,6 +105,23 @@ LLM 에이전트가 소스 코드를 읽고 추론해서 취약점을 찾는 정
 - `secrets.md`: API 키와 토큰 다루기
 - `handoff.md`: 인수인계서를 언제, 어디에, 어떤 양식으로 쓰고 읽는지
 
+### 되풀이된 지적과 막는 장치
+
+운영자가 같은 실수를 두 번 이상 지적한 것과, 그것을 무엇이 막는지 적는다. 장치가 없는 줄은 판단에 맡긴 규칙이다. 지적을 받으면 실수를 고치고 줄을 더한다. 이미 있는 줄이 또 어겨졌으면 장치를 만든다(#383).
+
+| 규칙 | 막는 것 |
+|---|---|
+| 저장소를 바꾸기 전에 pstack을 연다 | `gate_raw_commands.py`, `devgates.pstack` (결정 0079) |
+| 실제 실행은 측정 실험으로만 띄운다 | `gate_raw_commands.py`, `devgates.round` |
+| GitHub 글의 숫자는 근거 파일에 있다 | `devgates.post` |
+| 머지는 검사 다섯 개, Codex 리뷰, 실패 테스트를 거친다 | `devgates.merge` |
+| ruff나 mypy가 거절한 코드는 커밋하지 않는다 | `.githooks/pre-commit` |
+| 백그라운드 대기는 `pgrep -f`가 아니라 끝날 때 쓰이는 파일을 기다린다 | `gate_raw_commands.py` |
+| 벤치마크 정답을 읽지 않는다 | `block_benchmark_data.py` |
+| 약한 모델이 Flow에서 실패하면 모델 설정(모델, effort)보다 하네스를 먼저 고친다 | 없음 (판단). 메모리의 지적 뒤 12-04에 effort로 다시 어김 |
+| 대화의 숫자와 표는 이번 차례에 읽은 파일에서 가져온다 | 없음 (판단). 11-27에 네 번, 12-03에 스킬의 하위 에이전트 수를 잘못 적음 |
+| "인수인계서 읽어줘"에는 요약만 하고 차례를 끝낸다 | 없음 (판단). 11-30에 두 번 |
+
 벤치마크 정답(`benchmarks/dev`, `benchmarks/holdout`)은 개발 에이전트가 읽을 수 없다. `Read` 금지 설정과 `.claude/hooks/block_benchmark_data.py` 훅이 막는다. 정답을 옮기는 사람이나 비개발 에이전트는 세션을 `MUNINN_BENCHMARK_DATA=allow`로 시작한다. 개발 세션은 정답 이전을 사람에게 넘기지 않고 비개발 에이전트에게 맡긴다. 별도 worktree에서 `MUNINN_BENCHMARK_DATA=allow claude -p`로 띄우고, 보고에는 파일 이름, 개수, 해시, 커밋만 담게 한다. 정답 내용은 보고하지 않는다. PR과 머지는 개발 세션이 한다. 정답 형식은 `tests/data/benchmark/FORMAT.md`에 있다.
 
 ## 처음 받았을 때
