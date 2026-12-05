@@ -345,7 +345,7 @@ _API = (
 _WAIT = (
     "Such a wait matches its own shell, whose command line holds the text it looks for, and never "
     "ends; wait for a file the job writes when it ends, with a deadline "
-    "(`for i in $(seq 240); do [ -f <file> ] && break; sleep 30; done`)."
+    "(`for i in $(seq 240); do [ -f <file> ] && break; sleep 30; done; [ -f <file> ]`)."
 )
 _CAP = "There is no command to use instead: the spending cap is the owner's to set."
 
